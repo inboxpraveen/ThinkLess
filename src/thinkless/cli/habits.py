@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import shutil
 from pathlib import Path
 from typing import Annotated
 
@@ -403,18 +402,21 @@ def reset(
     yes: Annotated[bool, typer.Option("--yes", help="Do not ask for confirmation.")] = False,
 ) -> None:
     """Forget the plan and the students, so every call goes to the LLM again."""
-    targets = [directory / "plan.json", directory / "models", directory / ".learning.lock"]
+    from ..habits.learn import LearningInProgressError, reset_plan
+
+    targets = [directory / "plan.json", directory / "models"]
     if calls:
         targets.append(directory / "calls")
     present = [t for t in targets if t.exists()]
-    if not present:
+    if not present and not (directory / ".learning.lock").exists():
         console.print("Nothing to reset.")
         return
     if not yes:
-        typer.confirm(f"Delete {', '.join(str(t) for t in present)}?", abort=True)
-    for target in present:
-        if target.is_dir():
-            shutil.rmtree(target)
-        else:
-            target.unlink()
+        targets_text = ", ".join(str(t) for t in present) or f"Habits state in {directory}"
+        typer.confirm(f"Reset {targets_text}?", abort=True)
+    try:
+        reset_plan(directory, calls=calls)
+    except LearningInProgressError as exc:
+        err.print(f"Reset could not proceed: {exc}. Retry after that learning run.")
+        raise typer.Exit(1) from exc
     console.print("Reset. Every call goes to the LLM until the next plan activates a site.")

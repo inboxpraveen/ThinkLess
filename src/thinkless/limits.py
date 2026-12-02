@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import threading
 import time
 from collections import deque
@@ -40,32 +41,48 @@ class SpendLimit:
     """
 
     def __init__(self, max_usd: float, *, window_s: float | None = None) -> None:
-        if max_usd < 0:
-            raise ValueError("max_usd must not be negative")
-        if window_s is not None and window_s <= 0:
-            raise ValueError("window_s must be positive")
+        if not math.isfinite(max_usd) or max_usd < 0:
+            raise ValueError("max_usd must be finite and non-negative")
+        if window_s is not None and (not math.isfinite(window_s) or window_s <= 0):
+            raise ValueError("window_s must be finite and positive")
         self.max_usd = max_usd
         self.window_s = window_s
         self._lock = threading.Lock()
         self._total = 0.0
         self._events: deque[tuple[float, float]] = deque()
+        self._unknown_at: float | None = None
 
     def _expire(self, now: float) -> None:
         if self.window_s is None:
             return
         horizon = now - self.window_s
+        if self._unknown_at is not None and self._unknown_at < horizon:
+            self._unknown_at = None
         while self._events and self._events[0][0] < horizon:
             self._total -= self._events.popleft()[1]
 
     def add(self, cost_usd: float) -> None:
         if cost_usd <= 0:
             return
-        now = time.monotonic()
         with self._lock:
+            now = time.monotonic()
             self._expire(now)
             self._total += cost_usd
             if self.window_s is not None:
                 self._events.append((now, cost_usd))
+
+    def record_unknown_cost(self) -> None:
+        """Stop admitting paid work while an unpriced call falls within this budget."""
+        with self._lock:
+            self._unknown_at = time.monotonic()
+
+    @property
+    def blocked_reason(self) -> str | None:
+        with self._lock:
+            self._expire(time.monotonic())
+            if self._unknown_at is not None:
+                return "unknown_cost"
+            return "spend_limit" if self._total >= self.max_usd else None
 
     @property
     def spent_usd(self) -> float:
@@ -75,11 +92,13 @@ class SpendLimit:
 
     @property
     def remaining_usd(self) -> float:
-        return max(self.max_usd - self.spent_usd, 0.0)
+        with self._lock:
+            self._expire(time.monotonic())
+            return 0.0 if self._unknown_at is not None else max(self.max_usd - self._total, 0.0)
 
     @property
     def exhausted(self) -> bool:
-        return self.spent_usd >= self.max_usd
+        return self.blocked_reason is not None
 
     def __repr__(self) -> str:
         window = "lifetime" if self.window_s is None else f"{self.window_s:g}s window"

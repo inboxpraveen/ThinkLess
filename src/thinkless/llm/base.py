@@ -66,6 +66,11 @@ class LLM(ABC):
     model: str = "unknown"
 
     @property
+    def required_price_model(self) -> str | None:
+        """Model to price before a capped call, when this backend never reports cost."""
+        return None
+
+    @property
     def name(self) -> str:
         return f"{self.provider}:{self.model}"
 

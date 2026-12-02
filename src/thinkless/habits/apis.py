@@ -62,6 +62,16 @@ class Api(Protocol):
     def collect_stream(self, chunks: Iterable[bytes]) -> dict[str, Any] | None: ...
 
 
+def completed_output(api: Api, call: Call, body: Any) -> Output | None:
+    """Read a completed teacher response. Malformed envelopes have no usable label."""
+    if not isinstance(body, Mapping) or not body:
+        return None
+    try:
+        return api.parse_response(call, body)
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError, OverflowError):
+        return None
+
+
 def _events(chunks: Iterable[bytes]) -> list[dict[str, Any]]:
     """The JSON payloads of a server-sent event stream."""
     text = b"".join(chunks).decode("utf-8", errors="replace")
@@ -338,10 +348,9 @@ class ResponsesApi:
 
     def collect_stream(self, chunks: Iterable[bytes]) -> dict[str, Any] | None:
         for event in reversed(_events(chunks)):
-            if event.get("type") == "response.completed" and isinstance(
-                event.get("response"), dict
-            ):
-                return dict(event["response"])
+            if event.get("type") in ("response.completed", "response.incomplete"):
+                response = event.get("response")
+                return dict(response) if isinstance(response, Mapping) else {}
         return None
 
 
@@ -583,15 +592,17 @@ class MessagesApi:
                 if isinstance(usage, Mapping):
                     message.setdefault("usage", {}).update(usage)
         # A stream the caller stopped reading, or that broke off, is not an answer.
-        if message is None or not stopped:
+        if not stopped:
             return None
+        if message is None:
+            return {}
         for index in sorted(blocks):
             block = blocks[index]
             if block.get("type") == "tool_use" and partial.get(index):
                 try:
                     block["input"] = json.loads("".join(partial[index]))
                 except json.JSONDecodeError:
-                    return None
+                    return {}
             message["content"].append(block)
         return message
 
@@ -804,6 +815,9 @@ class GeminiApi:
         calls: list[dict[str, Any]] = []
         finish = None
         for event in events:
+            feedback = _mapping(_either(event, "promptFeedback", "prompt_feedback"))
+            if _either(feedback, "blockReason", "block_reason"):
+                return event  # A completed prompt refusal has no candidates.
             for candidate in event.get("candidates") or []:
                 if not isinstance(candidate, Mapping) or candidate.get("index", 0) != 0:
                     continue

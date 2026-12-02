@@ -98,6 +98,7 @@ class ProviderResult(BaseModel):
         usage: Tokens consumed by the call.
         cost_usd: Cost reported by the backend for this call. When ``None``,
             the engine estimates it from the price table.
+        call_count: Provider calls represented by this result, including retries.
         meta: Structural details recorded on the trace span.
         content: Prompts and raw completions; recorded only when content
             capture is on.
@@ -109,6 +110,7 @@ class ProviderResult(BaseModel):
     model: str | None = None
     usage: Usage = Field(default_factory=Usage)
     cost_usd: float | None = None
+    call_count: int = Field(default=1, ge=1)
     meta: dict[str, Any] = Field(default_factory=dict)
     content: dict[str, Any] = Field(default_factory=dict)
 
@@ -134,6 +136,11 @@ class DecisionProvider(ABC):
     calibrated: ClassVar[bool] = True
     accepts_context: ClassVar[bool] = False
     price_key: str = "local"
+
+    @property
+    def required_price_model(self) -> str | None:
+        """Model to price before a capped call, when this provider never reports cost."""
+        return None
 
     def supports(self, question: Question) -> bool:
         return question.kind in self.kinds and question.allows(self.name)

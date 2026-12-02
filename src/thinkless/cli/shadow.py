@@ -38,7 +38,9 @@ def shadow_report(
     target: Annotated[
         float, typer.Option(help="Agreement the shadow must reach, as a 95% lower bound.")
     ] = 0.95,
-    min_calls: Annotated[int, typer.Option(help="Compared calls needed for a verdict.")] = 100,
+    min_calls: Annotated[
+        int, typer.Option(help="Accepted comparisons needed for a verdict.")
+    ] = 100,
     volume: Annotated[
         int | None, typer.Option(help="Decisions a month, to project the monthly saving.")
     ] = None,
@@ -64,12 +66,12 @@ def shadow_report(
     table = Table(title=f"Shadow report: {report.records} records")
     for column, justify in (
         ("question", "left"),
-        ("compared", "right"),
-        ("agreement (95% CI)", "right"),
+        ("accepted / all", "right"),
+        ("accepted agreement (95% CI)", "right"),
         ("without an LLM", "right"),
         ("agreement there", "right"),
         ("cost / 1k: now", "right"),
-        ("shadow", "right"),
+        ("rollout", "right"),
         ("p50: now", "right"),
         ("shadow", "right"),
         ("verdict", "left"),
@@ -78,17 +80,18 @@ def shadow_report(
     for q in report.questions:
         interval = (
             "n/a"
-            if q.agreement is None
-            else f"{_pct(q.agreement)} ({_pct(q.agreement_low)}-{_pct(q.agreement_high)})"
+            if q.accepted_agreement is None
+            else f"{_pct(q.accepted_agreement)} "
+            f"({_pct(q.accepted_agreement_low)}-{_pct(q.accepted_agreement_high)})"
         )
         table.add_row(
             q.question,
-            str(q.compared),
+            f"{q.accepted}/{q.records}",
             interval,
             _pct(q.shadow.fast_share, 0),
             _pct(q.fast_agreement),
-            _usd(q.primary.cost_per_1k_usd),
-            _usd(q.shadow.cost_per_1k_usd),
+            _usd(q.primary.cost_per_1k_usd if q.primary.cost_known == 1.0 else None),
+            _usd(q.rollout_cost_per_1k_usd),
             _ms(q.primary.latency_p50_ms),
             _ms(q.shadow.latency_p50_ms),
             q.verdict,
@@ -120,13 +123,14 @@ def shadow_report(
 
     if report.savings_per_1k_usd is None:
         console.print(
-            "\nNo saving is projected: some primary calls have no cost. Pass cost_usd= to "
-            "Shadow.watch, compare or observe to include them."
+            "\nSome calls have an unknown cost. Supply the primary cost with cost_usd= and "
+            "configure prices for paid providers to project savings."
         )
         return
     direction = "less" if report.savings_per_1k_usd >= 0 else "more"
     line = (
-        f"\nThe shadow costs {_usd(report.shadow_cost_per_1k_usd)} per 1,000 decisions against "
+        f"\nThe rollout including primary fallbacks costs {_usd(report.rollout_cost_per_1k_usd)} "
+        f"per 1,000 decisions against "
         f"{_usd(report.primary_cost_per_1k_usd)} now: {_usd(abs(report.savings_per_1k_usd))} "
         f"{direction} per 1,000"
     )

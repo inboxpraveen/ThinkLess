@@ -112,6 +112,10 @@ class SystemOne(DecisionProvider):
             meta={"endpoint": self._url},
         )
 
+    @property
+    def required_price_model(self) -> str:
+        return self.model
+
     def _post(self, payload: dict[str, Any], headers: dict[str, str]) -> dict[str, Any]:
         attempt = 0
         while True:

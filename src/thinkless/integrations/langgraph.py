@@ -20,6 +20,8 @@ Example:
 
 from __future__ import annotations
 
+import hashlib
+import json
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any
 
@@ -46,34 +48,38 @@ class GraphRouter(Router[str]):
         # keeps several routers on the same source node apart.
         self.__name__ = f"route_{self.question.key}"
 
-    def _stored(self, graph_state: Any) -> Mapping[str, Any] | None:
+    def _stored(self, graph_state: Any, payload: Any) -> Mapping[str, Any] | None:
         if self.key is None or not isinstance(graph_state, Mapping):
             return None
-        entries = graph_state.get(self.key) or {}
-        stored = entries.get(self.question.key)
-        if stored is None:
-            # A decision node may know the question under another name.
-            stored = next(
-                (
-                    entry
-                    for entry in entries.values()
-                    if isinstance(entry, Mapping) and entry.get("question") == self.question.key
-                ),
-                None,
-            )
-        return stored if isinstance(stored, Mapping) and "accepted" in stored else None
+        entries = graph_state.get(self.key)
+        if not isinstance(entries, Mapping):
+            return None
+        fingerprint = _input_hash(payload)
+        if fingerprint is None:
+            return None
+        for entry in entries.values():
+            if (
+                isinstance(entry, Mapping)
+                and entry.get("question") == self.question.key
+                and entry.get("input_hash") == fingerprint
+                and "accepted" in entry
+            ):
+                return entry
+        return None
 
     def __call__(self, graph_state: Any) -> str:
-        stored = self._stored(graph_state)
+        payload = self.state(graph_state) if self.state is not None else graph_state
+        stored = self._stored(graph_state, payload)
         if stored is not None:
             return self.pick_value(stored.get("value"), accepted=bool(stored["accepted"]))
-        return super().__call__(graph_state)
+        return self.pick(self.engine.decide(payload, self.question))
 
     async def aroute(self, graph_state: Any) -> str:
-        stored = self._stored(graph_state)
+        payload = self.state(graph_state) if self.state is not None else graph_state
+        stored = self._stored(graph_state, payload)
         if stored is not None:
             return self.pick_value(stored.get("value"), accepted=bool(stored["accepted"]))
-        return await super().aroute(graph_state)
+        return self.pick(await self.engine.adecide(payload, self.question))
 
 
 def router(
@@ -121,6 +127,27 @@ def decisions_update(decisions: Mapping[str, Decision]) -> dict[str, dict[str, A
     }
 
 
+def _input_hash(payload: Any) -> str | None:
+    try:
+        encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    except (TypeError, ValueError, RecursionError):
+        # Custom input can still be decided, even when it cannot be fingerprinted.
+        return None
+    return hashlib.sha256(encoded.encode("ascii")).hexdigest()
+
+
+def _node_update(
+    decisions: Mapping[str, Decision],
+    questions: Mapping[str, Question] | Sequence[Question],
+    fingerprint: str | None,
+) -> dict[str, dict[str, Any]]:
+    update = decisions_update(decisions)
+    named = questions.items() if isinstance(questions, Mapping) else ((q.key, q) for q in questions)
+    for name, question in named:
+        update[name].update(question=question.key, input_hash=fingerprint)
+    return update
+
+
 def decision_node(
     engine: Engine,
     questions: Mapping[str, Question] | Sequence[Question],
@@ -132,7 +159,7 @@ def decision_node(
 
     Each entry holds ``value``, ``status``, ``accepted``, ``confidence``,
     ``plane``, ``provider``, ``level`` and ``question`` (the question's own
-    name, which a :func:`router` on the same question looks for). Declare
+    name) and a fingerprint of the input. Declare
     the key in the state schema, for example ``decisions: dict[str, dict]``.
 
     Args:
@@ -145,12 +172,10 @@ def decision_node(
     extract = state or last_user_text
 
     def decide(graph_state: Any) -> dict[str, Any]:
-        decisions = engine.decide_many(extract(graph_state), questions)
-        update = decisions_update(decisions)
-        named = questions.items() if isinstance(questions, Mapping) else ()
-        for name, question in named:
-            update[name]["question"] = question.key
-        return {key: update}
+        payload = extract(graph_state)
+        fingerprint = _input_hash(payload)
+        decisions = engine.decide_many(payload, questions)
+        return {key: _node_update(decisions, questions, fingerprint)}
 
     decide.__name__ = f"decide_{key}"
     return decide
@@ -171,8 +196,10 @@ def adecision_node(
     extract = state or last_user_text
 
     async def decide(graph_state: Any) -> dict[str, Any]:
-        decisions = await engine.adecide_many(extract(graph_state), questions)
-        return {key: decisions_update(decisions)}
+        payload = extract(graph_state)
+        fingerprint = _input_hash(payload)
+        decisions = await engine.adecide_many(payload, questions)
+        return {key: _node_update(decisions, questions, fingerprint)}
 
     decide.__name__ = f"decide_{key}"
     return decide

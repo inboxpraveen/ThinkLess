@@ -165,6 +165,29 @@ def test_unaligned_tokens_give_no_probabilities() -> None:
     assert option_probabilities('{"b": true}', _tokens(('{"b": true}', 1.0, [])), "a", {}) is None
 
 
+@pytest.mark.parametrize(
+    ("question", "sample", "alternative", "value"),
+    [
+        (YesNo("Flag?", name="q"), "true", "false", True),
+        (Choice("Route?", ["a", "b"], name="q"), '"a"', '"b"', "a"),
+        (Score("Level?", ["low", "high"], name="q"), '"low"', '"high"', 0.0),
+    ],
+)
+def test_gate_uses_probability_of_sampled_answer(question, sample, alternative, value) -> None:
+    completion = {
+        "model": "test",
+        "text": '{"q":' + sample + "}",
+        "logprobs": _tokens(('{"q":', 1, []), (sample, 0.04, [(alternative, 0.96)]), ("}", 1, [])),
+    }
+    decision = Engine([LLMDecider(Replay(completion), logprobs=2)]).decide("x", question)
+    assert decision.status is Status.UNCERTAIN
+    assert decision.value == value
+    assert decision.probability == pytest.approx(0.04)
+    assert decision.confidence == 0.0
+    if isinstance(question, Score):
+        assert decision.level == "low"
+
+
 def test_client_retries_at_the_hosts_top_logprobs_limit() -> None:
     from types import SimpleNamespace
 

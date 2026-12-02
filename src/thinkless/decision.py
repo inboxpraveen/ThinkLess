@@ -71,6 +71,7 @@ class Answer(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     value: Any
+    level: str | None = None  # A specific level selected by a Score provider.
     probabilities: dict[str, float] | None = None
     confidence: float | None = None
     fields: dict[str, float | None] | None = None
@@ -105,7 +106,8 @@ class Decision(BaseModel):
             answering provider is not calibrated (a prompted LLM, for example).
         probability: Probability of the chosen answer, when known.
         probabilities: Full distribution over answers, when known.
-        level: For ``Score`` questions, the most likely level label.
+        level: For ``Score`` questions, the selected level, or the most likely
+            level for providers that return an expected index.
         threshold: The threshold that was applied.
         provider: Name of the provider whose answer was used.
         plane: Plane of that provider.
@@ -155,7 +157,7 @@ class Decision(BaseModel):
         designed, at no cost.
         """
         return any(
-            attempt.reason in ("below_threshold", "no_confidence")
+            attempt.reason in ("below_threshold", "no_confidence", "missing_required")
             or attempt.reason.startswith("error")
             for attempt in self.attempts[:-1]
         )

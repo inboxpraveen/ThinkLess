@@ -51,7 +51,9 @@ def _intent(state, question):
 
 
 def _urgent(state, question):
-    return Answer(value="now" in str(state), probabilities={"yes": 0.9, "no": 0.1})
+    urgent = "now" in str(state)
+    yes = 0.95 if urgent else 0.05
+    return Answer(value=urgent, probabilities={"yes": yes, "no": 1.0 - yes})
 
 
 STATES = ["refund please", "where is it", "refund now", "hello", "where now"]
@@ -283,7 +285,36 @@ def test_stop_fails_calls_still_queued() -> None:
     assert not wrapped._worker.is_alive()
 
 
-def test_server_batches_local_providers_and_restores_them() -> None:
+def test_timed_out_stop_still_ends_the_worker_and_fails_queued_calls() -> None:
+    entered, release = threading.Event(), threading.Event()
+
+    def blocked(state, question):
+        entered.set()
+        assert release.wait(3)
+        return _intent(state, question)
+
+    provider = Batched(FakeProvider("local", {"intent": blocked}))
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(provider.answer, "refund", {"intent": INTENT})
+        assert entered.wait(3)
+        queued = pool.submit(provider.answer, "queued", {"intent": INTENT})
+        try:
+            provider.stop(timeout_s=0)
+            with pytest.raises(RuntimeError, match="closed"):
+                queued.result(timeout=2)
+            assert provider._worker.is_alive()
+        finally:
+            release.set()
+        assert first.result(timeout=2).answers["intent"].value == "refund"
+    provider._worker.join(3)
+    assert not provider._worker.is_alive()
+    with pytest.raises(RuntimeError, match="closed"):
+        provider.answer_batch([("late", {"intent": INTENT})])
+
+
+def test_server_batches_local_providers_and_restores_them(monkeypatch) -> None:
     pytest.importorskip("fastapi")
     from fastapi.testclient import TestClient
 
@@ -292,6 +323,14 @@ def test_server_batches_local_providers_and_restores_them() -> None:
     local = BatchingFake("local", {"intent": _intent})
     plain = FakeProvider("rules", {})
     engine = Engine([plain, local], threshold=0.0, tracer=Tracer())
+    stopped = []
+    original_stop = Batched.stop
+
+    def stop(provider, timeout_s=10.0):
+        stopped.append(timeout_s)
+        return original_stop(provider, timeout_s)
+
+    monkeypatch.setattr(Batched, "stop", stop)
     app = create_app(engine, [INTENT])
     with TestClient(app) as client:
         assert isinstance(engine.providers[1], Batched)
@@ -301,6 +340,7 @@ def test_server_batches_local_providers_and_restores_them() -> None:
         body = client.post("/v1/decide", json={"state": "refund", "questions": ["intent"]}).json()
         assert body["decisions"]["intent"]["value"] == "refund"
     assert engine.providers == [plain, local]
+    assert stopped == [None]
 
     unbatched = create_app(engine, [INTENT], batching=False)
     with TestClient(unbatched):

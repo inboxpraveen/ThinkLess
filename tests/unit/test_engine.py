@@ -231,6 +231,23 @@ def test_extract_shorthand(make_engine) -> None:
     assert decision.value == {"order_id": "123"}
 
 
+@pytest.mark.parametrize("threshold", [0.0, 0.8])
+def test_llm_cannot_accept_an_incomplete_required_extraction(make_engine, threshold) -> None:
+    from thinkless.providers import LLMDecider
+
+    question = Extract(fields={"id": "identifier"}, required=["id"], name="order")
+    llm = LLMDecider(ScriptedLLM(['{"order": {"id": null}}']))
+    incomplete = make_engine([llm], threshold=threshold).decide("x", question)
+    assert incomplete.status is Status.UNCERTAIN
+    assert incomplete.attempts[0].reason == "missing_required"
+    assert incomplete.confidence == 0.0
+    fallback = FakeProvider("other", {"order": Answer(value={"id": "123"}, confidence=1.0)})
+    resolved = make_engine([llm, fallback], threshold=threshold).decide("x", question)
+    assert resolved.accepted
+    assert resolved.value == {"id": "123"}
+    assert resolved.escalated
+
+
 def test_generate_records_llm_span(make_engine, memory) -> None:
     llm = ScriptedLLM(["Sorry about that. The refund is on its way."])
     engine = make_engine([], llm=llm)

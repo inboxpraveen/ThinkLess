@@ -11,8 +11,8 @@ authors:
     given-names: Praveen
 repository-code: https://github.com/inboxpraveen/ThinkLess
 license: Apache-2.0
-version: 0.7.0
-date-released: 2026-11-23
+version: 0.7.1
+date-released: 2026-12-03
 keywords:
   - agents
   - large language models

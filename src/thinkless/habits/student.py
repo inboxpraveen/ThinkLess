@@ -18,6 +18,7 @@ confidences), which is what the gate thresholds.
 from __future__ import annotations
 
 import json
+import os
 import re
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
@@ -36,6 +37,16 @@ Features = Mapping[int, float]
 
 class TrainingStopped(Exception):  # noqa: N818 - a signal, not an error
     """Raised inside training when its ``stop`` callback says to stop."""
+
+
+def sync_directory(directory: Path) -> None:
+    """Persist renamed directory entries on systems that support directory fsync."""
+    if os.name != "nt":
+        fd = os.open(directory, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
 
 
 def _arrays(example: Features) -> tuple[np.ndarray, np.ndarray]:
@@ -450,12 +461,19 @@ class SiteModel:
             meta[name] = {"prefix": prefix, **model.meta()}
         npz = target.with_name(target.name + ".npz")
         tmp_npz = npz.with_suffix(".tmp.npz")
-        np.savez_compressed(tmp_npz, **arrays)
+        with tmp_npz.open("wb") as weights:
+            np.savez_compressed(weights, **arrays)
+            weights.flush()
+            os.fsync(weights.fileno())
         tmp_npz.replace(npz)
         meta_path = target.with_name(target.name + ".json")
         tmp_meta = meta_path.with_suffix(".tmp")
-        tmp_meta.write_text(json.dumps({"fields": meta}, ensure_ascii=False), encoding="utf-8")
+        with tmp_meta.open("w", encoding="utf-8") as metadata:
+            json.dump({"fields": meta}, metadata, ensure_ascii=False)
+            metadata.flush()
+            os.fsync(metadata.fileno())
         tmp_meta.replace(meta_path)
+        sync_directory(target.parent)
 
     @classmethod
     def load(cls, path: str | Path) -> SiteModel:

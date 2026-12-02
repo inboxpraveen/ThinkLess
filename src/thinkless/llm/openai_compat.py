@@ -7,6 +7,7 @@ import re
 import time
 from collections.abc import Mapping, Sequence
 from typing import Any
+from urllib.parse import urlsplit
 
 from ..decision import Usage
 from ..logs import get_logger
@@ -82,6 +83,13 @@ class OpenAICompatibleLLM(LLM):
     ) -> None:
         self.model = model
         self.provider = provider
+        endpoint = base_url or (getattr(client, "base_url", None) if client is not None else None)
+        # An injected SDK client may target a compatible service that reports billed cost.
+        host = getattr(endpoint, "host", None)
+        if not isinstance(host, str):
+            url = endpoint if isinstance(endpoint, str) else os.environ.get("OPENAI_BASE_URL")
+            host = urlsplit(url).hostname if url else "api.openai.com"
+        self._direct_openai = provider == "openai" and host == "api.openai.com"
         self._token_param = token_param or ("max_tokens" if base_url else "max_completion_tokens")
         self._json_mode = supports_json_mode
         self._extra_body = dict(extra_body or {})
@@ -105,6 +113,10 @@ class OpenAICompatibleLLM(LLM):
             default_headers=dict(default_headers) if default_headers else None,
         )
         self._client = self._new_client()
+
+    @property
+    def required_price_model(self) -> str | None:
+        return self.model if self._direct_openai else None
 
     def complete(
         self,

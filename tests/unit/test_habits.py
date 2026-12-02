@@ -2196,6 +2196,275 @@ def test_confirm_calls_zero_skips_probation(tmp_path: Path) -> None:
     habits.close()
 
 
+@pytest.mark.parametrize("probation", [True, False])
+def test_completed_teacher_failures_count_against_confident_answers(
+    tmp_path: Path, probation: bool
+) -> None:
+    from itertools import cycle
+
+    habits = Habits(
+        tmp_path, learn_every=None, audit=1, seed=0, confirm_calls=100 if probation else 0
+    )
+    rng = random.Random(3)
+    with client_for(habits, FakeLLM()) as client:
+        _run(client, rng, 250)
+    (site,) = habits.learn()["sites"].values()
+    assert site["status"] == ("probation" if probation else "active")
+    refused = completion(None)
+    refused["choices"][0]["message"]["refusal"] = "Unable to classify"
+    replies = cycle(
+        [
+            httpx.Response(200, json=refused),
+            httpx.Response(200, json=completion("{broken")),
+            httpx.Response(200, content=b"invalid envelope"),
+            httpx.Response(200, json=[]),
+        ]
+    )
+    sync, _ = transport_classes("httpx")
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        if request.headers.get("simulate") == "disconnect":
+            raise httpx.ReadError("connection dropped")
+        if request.headers.get("simulate") == "busy":
+            return httpx.Response(503)
+        return next(replies)
+
+    with httpx.Client(
+        base_url="https://example.test", transport=sync(habits, inner=httpx.MockTransport(reply))
+    ) as client:
+        body = request_body(ticket(rng)[0])
+        with pytest.raises(httpx.ReadError):
+            client.post("/chat/completions", json=body, headers={"simulate": "disconnect"})
+        assert (
+            client.post("/chat/completions", json=body, headers={"simulate": "busy"}).status_code
+            == 503
+        )
+        _run(client, rng, 150)
+    observed = list(read_calls([tmp_path / "calls"]))
+    assert len(observed) == 400
+    checked = [o for o in observed if o.local and o.local["confident"]]
+    assert checked
+    assert all(o.agreement is False for o in checked)
+    if probation:
+        (result,) = habits.learn()["sites"].values()
+        assert result["status"] != "active"
+        assert result["last_probation"]["calls"] == 100
+        assert result["last_probation"]["agreed"] == 0
+    else:
+        assert next(iter(habits.plan["sites"].values()))["status"] == "suspended"
+        assert 20 <= habits.counts["audit"] < 150
+    habits.close()
+
+
+def test_named_sites_cannot_serve_across_contracts_or_apis(tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    from thinkless.habits.apis import RESPONSES
+    from thinkless.habits.sites import base_key
+
+    headers = {"x-thinkless-site": "support"}
+    habits = Habits(tmp_path, learn_every=None, confirm_calls=0, audit=0, seed=0)
+    rng = random.Random(3)
+    with client_for(habits, FakeLLM()) as client:
+        for _ in range(250):
+            client.post("/chat/completions", json=request_body(ticket(rng)[0]), headers=headers)
+    (site,) = habits.learn()["sites"].values()
+    assert site["status"] == "active"
+    body = request_body(ticket(rng)[0])
+    original = habits.begin(body, headers)
+    assert original is not None
+    assert original.site == site["id"]
+    other = request_body(
+        body["messages"][-1]["content"],
+        response_format={
+            "type": "json_schema",
+            "json_schema": {"name": "Route", "schema": {"type": "boolean"}},
+        },
+    )
+    changed = habits.begin(other, headers)
+    assert changed is not None
+    assert changed.site is None
+    assert not changed.answered_locally
+    responses = habits.begin(
+        {"model": body["model"], "input": body["messages"]}, headers, api=RESPONSES
+    )
+    assert responses is not None
+    assert responses.site is None
+    # The explicit API dimension also separates identical contract hashes.
+    assert base_key(original.call) != base_key(replace(original.call, api="responses"))
+    habits.close()
+
+
+def test_legacy_named_plan_must_requalify_but_anonymous_plan_can_serve(tmp_path: Path) -> None:
+    from thinkless.habits.learn import PLAN_SCHEMA, save_plan
+    from thinkless.habits.wire import fingerprint
+
+    named = {
+        "id": "named",
+        "name": "route",
+        "model": "m",
+        "base": fingerprint(["named", "route", "m"]),
+        "status": "active",
+    }
+    anonymous = {
+        "id": "auto",
+        "name": "route",
+        "model": "m",
+        "base": fingerprint(["m", "contract", "user"]),
+        "status": "active",
+    }
+    save_plan(
+        {"schema": "thinkless-habits-plan/1", "sites": {"named": named, "auto": anonymous}},
+        tmp_path,
+    )
+    migrated = load_plan(tmp_path)
+    assert migrated is not None
+    assert migrated["schema"] == PLAN_SCHEMA
+    assert migrated["sites"] == {"auto": anonymous}
+
+
+def test_reset_reaches_workers_and_delayed_audits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess
+    import sys
+
+    from thinkless.habits import runtime
+
+    rng = random.Random(3)
+    trainer = Habits(tmp_path, learn_every=None, confirm_calls=0, audit=0, seed=0)
+    with client_for(trainer, FakeLLM()) as client:
+        _run(client, rng, 250)
+    (first,) = trainer.learn()["sites"].values()
+    worker = Habits(tmp_path, learn_every=None, audit=0)
+    auditor = Habits(tmp_path, learn_every=None, audit=1)
+    monkeypatch.setattr(runtime, "PLAN_CHECK_S", 0)
+    body = request_body(ticket(rng)[0])
+    assert worker.begin(body).answered_locally
+    delayed = auditor.begin(body)
+    assert delayed.audit
+    reset = subprocess.run(
+        [sys.executable, "-m", "thinkless", "habits", "reset", "--dir", str(tmp_path), "--yes"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert reset.returncode == 0, reset.stderr
+    assert not worker.begin(body).answered_locally
+    assert not worker._models
+    assert not auditor.begin(body).answered_locally
+    (second,) = trainer.learn()["sites"].values()
+    assert second["student"] != first["student"]
+    assert auditor.begin(body).audit
+    auditor.finish(delayed, completion("{broken"))
+    assert not auditor._audits
+    assert worker.begin(body).answered_locally
+    for h in (trainer, worker, auditor):
+        h.close()
+
+
+def test_failed_plan_commit_keeps_previous_student_on_disk(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    trainer = Habits(tmp_path, learn_every=None, confirm_calls=0, audit=0, seed=0)
+    rng = random.Random(3)
+    with client_for(trainer, FakeLLM()) as client:
+        _run(client, rng, 250)
+    first = trainer.learn()
+    (serving,) = first["sites"].values()
+
+    original_replace = Path.replace
+
+    def fail(path: Path, target: Path) -> Path:
+        if target == tmp_path / "plan.json":
+            candidate = json.loads(path.read_text(encoding="utf-8"))
+            assert next(iter(candidate["sites"].values()))["student"] != serving["student"]
+            raise OSError("simulated storage failure")
+        return original_replace(path, target)
+
+    monkeypatch.setattr(Path, "replace", fail)
+    with pytest.raises(OSError, match="simulated storage failure"):
+        trainer.learn()
+    assert load_plan(tmp_path) == first
+    # A cold worker must be able to load the previous plan and both model files.
+    worker = Habits(tmp_path, learn_every=None, audit=0)
+    assert worker.begin(request_body(ticket(rng)[0])).answered_locally
+    worker.close()
+    trainer.close()
+
+
+def test_reset_cannot_remove_an_active_learning_lock(tmp_path: Path) -> None:
+    from thinkless.habits.learn import LearningInProgressError, _learning_lock, reset_plan
+
+    with _learning_lock(tmp_path):
+        lock = tmp_path / ".learning.lock"
+        owner = lock.read_text()
+        with pytest.raises(LearningInProgressError):
+            reset_plan(tmp_path, calls=False)
+        assert lock.read_text() == owner
+
+
+def test_only_one_worker_can_reclaim_a_stale_learning_marker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import importlib
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    module = importlib.import_module("thinkless.habits.learn")
+    (tmp_path / ".learning.lock").write_text("abandoned")
+    inspecting, release = threading.Event(), threading.Event()
+
+    def stale(path: Path) -> bool:
+        if not inspecting.is_set():
+            inspecting.set()
+            assert release.wait(5)
+        return True
+
+    monkeypatch.setattr(module, "_lock_is_stale", stale)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(module.reset_plan, tmp_path, calls=False)
+        try:
+            assert inspecting.wait(5)
+            with pytest.raises(module.LearningInProgressError):
+                module.reset_plan(tmp_path, calls=False)
+        finally:
+            release.set()
+        first.result(timeout=5)
+
+
+def test_reset_calls_rotates_a_live_workers_log(tmp_path: Path) -> None:
+    from thinkless.habits.learn import reset_plan
+
+    habits = Habits(tmp_path, learn_every=None)
+    with client_for(habits, FakeLLM()) as client:
+        client.post("/chat/completions", json=request_body("refund the first charge"))
+        reset_plan(tmp_path, calls=True)
+        client.post("/chat/completions", json=request_body("cancel the second order"))
+    (remaining,) = read_calls([tmp_path / "calls"])
+    assert remaining.call.messages[-1].text == "cancel the second order"
+    habits.close()
+
+
+def test_streamed_refusals_have_a_terminal_teacher_response() -> None:
+    from thinkless.habits.apis import GEMINI, MESSAGES, completed_output
+    from thinkless.habits.wire import parse_response
+
+    call = parse_request(request_body("classify this"))
+    assert call is not None
+    choice = {"index": 0, "delta": {"refusal": "Unable to classify"}, "finish_reason": "stop"}
+    completed = collect_stream([f"data: {json.dumps({'choices': [choice]})}\n\n".encode()])
+    assert completed is not None
+    assert parse_response(call, completed) is None
+    assert collect_stream([b"data: invalid-json\n\ndata: [DONE]\n\n"]) == {}
+    assert collect_stream([b"data: invalid-json\n\n"]) is None
+    blocked = {"promptFeedback": {"blockReason": "SAFETY"}}
+    assert GEMINI.collect_stream([f"data: {json.dumps(blocked)}\n\n".encode()]) == blocked
+    assert completed_output(GEMINI, call, blocked) is None
+    assert MESSAGES.collect_stream([b'data: {"type":"message_stop"}\n\n']) == {}
+
+
 # Regressions from the 0.5.1 review
 
 

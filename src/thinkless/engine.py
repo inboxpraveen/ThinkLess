@@ -4,15 +4,17 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import math
 import threading
 import time
 from collections import defaultdict
 from collections.abc import Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from dataclasses import dataclass
 from typing import Any, Literal
 
-from .confidence import from_distribution, from_yes_probability
+from .confidence import from_selected_probability
 from .decision import Answer, Attempt, Decision, Plane, Status, Usage
 from .errors import ConfigurationError
 from .limits import SpendLimit, SpendLimitError, _run_limit
@@ -20,7 +22,8 @@ from .llm.base import LLM, Completion, Message, as_messages
 from .logs import get_logger
 from .pricing import LOCAL_PROVIDERS, PriceTable, default_prices
 from .providers.base import BatchItem, DecisionProvider, ProviderResult, State
-from .questions import Extract, Kind, Question, Score
+from .providers.llm import _meter_completions
+from .questions import Choice, Extract, Kind, Question, Score
 from .tracing.span import Span
 from .tracing.summary import TraceSummary, summarize
 from .tracing.tracer import Tracer
@@ -77,6 +80,17 @@ class _Item:
         self.best: dict[str, Decision] = {}
         self.attempts: dict[str, list[Attempt]] = defaultdict(list)
         self.latency: dict[str, float] = defaultdict(float)
+
+
+@dataclass
+class _Call:
+    result: ProviderResult | None = None
+    error: Exception | None = None
+    skipped: str | None = None
+    elapsed: float = 0.0
+    cost: float = 0.0
+    source: str = "unknown"
+    count: int = 0
 
 
 class Run:
@@ -346,8 +360,8 @@ class Engine:
                 one after another. Higher values cut the wall time of hosted
                 calls roughly by that factor; the provider must be safe to
                 call from several threads, which the bundled ones are. Spend
-                limits are checked before each provider level, so concurrent
-                calls can pass a limit by up to ``concurrency`` calls' cost,
+                limits are checked before dispatching each paid call, so
+                calls in flight can pass a limit by up to ``concurrency`` calls' cost,
                 and with ``on_error="raise"`` calls already in flight finish
                 before the first error is raised.
 
@@ -434,11 +448,9 @@ class Engine:
                 "generate() needs an LLM: pass llm= to Engine or to generate()"
             )
         messages = as_messages(prompt)
-        paid = model.provider not in LOCAL_PROVIDERS
-        if paid:
-            limit = self._exhausted_limit()
-            if limit is not None:
-                raise SpendLimitError(f"generate() refused: {limit!r} is used up")
+        reason = self._spend_reason(model.provider, model.required_price_model)
+        if reason is not None:
+            raise SpendLimitError(f"generate() refused for {model.name}: {reason}")
         with self.tracer.span(
             "llm", name, plane="llm", provider=model.provider, model=model.model
         ) as span:
@@ -450,7 +462,7 @@ class Engine:
             cost, source = self._cost(
                 model.provider, completion.model, completion.usage, completion.cost_usd
             )
-            self._charge(cost)
+            self._charge(cost, source)
             span.set(
                 model=completion.model,
                 usage=completion.usage.model_dump(),
@@ -512,14 +524,17 @@ class Engine:
             state: Sample input for the warmup rounds.
             rounds: Warmup passes per provider.
         """
-        for provider in self.providers:
+        providers = [
+            p for p in self.providers if not self._limits() or p.price_key in LOCAL_PROVIDERS
+        ]
+        for provider in providers:
             provider.warmup()
-        if self.llm is not None:
+        if self.llm is not None and (not self._limits() or self.llm.provider in LOCAL_PROVIDERS):
             self.llm.warmup()
         if questions is None:
             return
         batch = self._as_mapping(questions)
-        for provider in self.providers:
+        for provider in providers:
             if provider.plane is Plane.LLM:
                 continue
             asked = {k: q for k, q in batch.items() if provider.supports(q)}
@@ -562,21 +577,37 @@ class Engine:
         A cost reported by the backend wins over the price table: it is what
         was actually billed.
         """
-        if reported is not None:
+        if reported is not None and math.isfinite(reported) and reported >= 0:
             return reported, "reported"
         cost, known = self.prices.cost(provider, model, usage)
-        return cost, "price_table" if known else "unknown"
+        return (
+            (cost, "price_table")
+            if known and math.isfinite(cost) and cost >= 0
+            else (0.0, "unknown")
+        )
 
     def _limits(self) -> list[SpendLimit]:
         engine_limit = [self.spend_limit] if self.spend_limit is not None else []
         return [*engine_limit, *_run_limit.get()]
 
-    def _exhausted_limit(self) -> SpendLimit | None:
-        return next((lim for lim in self._limits() if lim.exhausted), None)
+    def _spend_reason(self, provider: str, required_price_model: str | None) -> str | None:
+        if provider in LOCAL_PROVIDERS:
+            return None
+        limits = self._limits()
+        for limit in limits:
+            reason = limit.blocked_reason
+            if reason:
+                return reason
+        if limits and self.prices.missing_price(provider, required_price_model):
+            return "unknown_price"
+        return None
 
-    def _charge(self, cost: float) -> None:
+    def _charge(self, cost: float, source: str) -> None:
         for limit in self._limits():
-            limit.add(cost)
+            if source == "unknown":
+                limit.record_unknown_cost()
+            else:
+                limit.add(cost)
 
     def _threshold(self, key: str, question: Question, provider: str | None = None) -> float:
         # Most specific first: a calibrated threshold for this question on this
@@ -588,19 +619,37 @@ class Engine:
         return self.thresholds.get(key, self.threshold)
 
     @staticmethod
-    def _confidence(question: Question, answer: Answer) -> float | None:
-        if answer.probabilities:
-            if question.kind is Kind.YES_NO:
-                return from_yes_probability(answer.probabilities.get("yes", 0.0))
-            return from_distribution(answer.probabilities)
+    def _chosen(question: Question, answer: Answer) -> tuple[float | None, int, str | None]:
+        """The probability of the returned answer, number of outcomes, and score level."""
+        probs = answer.probabilities or {}
+        if question.kind is Kind.YES_NO and "yes" in probs:
+            p = probs["yes"]
+            return (p if answer.value else 1.0 - p), 2, None
+        if isinstance(question, Choice):
+            return probs.get(str(answer.value)), len(question.options), None
+        if isinstance(question, Score):
+            level = answer.level
+            if level is None and probs:
+                # System One supplies a fractional expected score and its distribution.
+                level = max(probs, key=probs.__getitem__)
+            if level is None and answer.value is not None:
+                index = min(max(round(float(answer.value)), 0), len(question.levels) - 1)
+                level = question.levels[index]
+            return probs.get(level) if level is not None else None, len(question.levels), level
+        return None, 0, None
+
+    @staticmethod
+    def _confidence(
+        question: Question, answer: Answer, probability: float | None, outcomes: int
+    ) -> float | None:
+        if answer.probabilities and outcomes >= 2:
+            return from_selected_probability(probability or 0.0, outcomes)
         if (
             question.kind is Kind.EXTRACT
             and answer.fields is not None
             and isinstance(question, Extract)
         ):
             values = answer.value if isinstance(answer.value, Mapping) else {}
-            if any(values.get(field) is None for field in question.required):
-                return 0.0
             found = [answer.fields.get(f) for f, v in values.items() if v is not None]
             if any(c is None for c in found):
                 return None
@@ -629,22 +678,10 @@ class Engine:
         result: ProviderResult,
         cost: float,
         status: Status,
+        probability: float | None,
+        level: str | None,
     ) -> Decision:
-        probability = None
-        level = None
         probs = answer.probabilities
-        if probs:
-            if question.kind is Kind.YES_NO:
-                p_yes = probs.get("yes", 0.0)
-                probability = p_yes if answer.value else 1.0 - p_yes
-            elif question.kind is Kind.CHOICE:
-                probability = probs.get(str(answer.value))
-            elif question.kind is Kind.SCORE:
-                level = max(probs, key=probs.__getitem__)
-                probability = probs[level]
-        if isinstance(question, Score) and level is None and answer.value is not None:
-            index = min(max(round(float(answer.value)), 0), len(question.levels) - 1)
-            level = question.levels[index]
         return Decision(
             name=key,
             kind=question.kind,
@@ -679,9 +716,7 @@ class Engine:
     ) -> str | None:
         if deadline_ms is not None and (time.perf_counter() - started) * 1000.0 >= deadline_ms:
             return "deadline"
-        if provider.price_key not in LOCAL_PROVIDERS and self._exhausted_limit() is not None:
-            return "spend_limit"
-        return None
+        return self._spend_reason(provider.price_key, provider.required_price_model)
 
     def _cascade(
         self, state: State, batch: dict[str, Question], deadline_ms: float | None = None
@@ -751,25 +786,23 @@ class Engine:
                     batch,
                     span,
                     concurrency,
+                    cascade_started,
+                    deadline_ms,
                 )
-                failures = [error for _, error, _ in calls if error is not None]
+                failures = [call.error for call in calls if call.error is not None]
                 if failures:
-                    span.fail(failures[0])
-                    for failure in dict.fromkeys(failures):
-                        logger.warning("provider %s failed: %s", provider.name, failure)
-                costs: list[float] = []
-                sources: list[str] = []
-                for result, _, _ in calls:
-                    if result is None:
-                        costs.append(0.0)
-                        continue
-                    cost, source = self._cost(
-                        provider.price_key, result.model, result.usage, result.cost_usd
+                    span.fail(
+                        failures[0] if self.tracer.capture_content else type(failures[0]).__name__
                     )
-                    self._charge(cost)
-                    costs.append(cost)
-                    sources.append(source)
-                results = [r for r, _, _ in calls if r is not None]
+                    for failure in dict.fromkeys(failures):
+                        logger.warning(
+                            "provider %s failed: %s",
+                            provider.name,
+                            failure if self.tracer.capture_content else type(failure).__name__,
+                        )
+                span.set(call_count=sum(call.count for call in calls))
+                sources = [call.source for call in calls if call.result is not None]
+                results = [call.result for call in calls if call.result is not None]
                 if results:
                     usage = results[0].usage
                     if len(results) > 1:
@@ -780,23 +813,22 @@ class Engine:
                     span.set(
                         model=results[0].model,
                         usage=usage.model_dump(),
-                        cost_usd=sum(costs),
+                        cost_usd=sum(call.cost for call in calls),
                         cost_known=all(src != "unknown" for src in sources),
                         cost_source=sources[0] if len(set(sources)) == 1 else "mixed",
                         **results[0].meta,
                     )
                     if self.tracer.capture_content and results[0].content and not many:
-                        span.set(
+                        span.set_content(
                             **{k: self.tracer.content(v) for k, v in results[0].content.items()}
                         )
 
                 accepted: list[str] = []
                 outcomes: list[dict[str, Any]] = []
-                for (index, item, asked), (result, error, elapsed), cost in zip(
-                    active, calls, costs, strict=True
-                ):
+                for (index, item, asked), call in zip(active, calls, strict=True):
                     tag: dict[str, Any] = {"item": index} if many else {}
-                    if result is None:
+                    result, elapsed = call.result, call.elapsed
+                    if result is None or call.error is not None:
                         for key in asked:
                             item.latency[key] += elapsed
                             item.attempts[key].append(
@@ -804,9 +836,13 @@ class Engine:
                                     provider=provider.name,
                                     plane=provider.plane,
                                     latency_ms=elapsed,
-                                    reason=f"error: {type(error).__name__}",
+                                    reason=call.skipped or f"error: {type(call.error).__name__}",
                                 )
                             )
+                            if call.skipped:
+                                outcomes.append(
+                                    {"name": key, **tag, "accepted": False, "reason": call.skipped}
+                                )
                         continue
                     for key, question in asked.items():
                         item.latency[key] += elapsed
@@ -824,9 +860,15 @@ class Engine:
                                 {"name": key, **tag, "accepted": False, "reason": "abstained"}
                             )
                             continue
-                        confidence = self._confidence(question, answer)
+                        probability, num_outcomes, level = self._chosen(question, answer)
+                        confidence = self._confidence(question, answer, probability, num_outcomes)
                         threshold = self._threshold(key, question, provider.name)
-                        if confidence is not None:
+                        if isinstance(question, Extract) and any(
+                            not isinstance(answer.value, Mapping) or answer.value.get(f) is None
+                            for f in question.required
+                        ):
+                            confidence, ok, reason = 0.0, False, "missing_required"
+                        elif confidence is not None:
                             ok = confidence >= threshold
                             reason = "met_threshold" if ok else "below_threshold"
                         else:
@@ -846,6 +888,7 @@ class Engine:
                         outcomes.append(
                             {
                                 "name": key,
+                                "kind": question.kind.value,
                                 **tag,
                                 "value": self._trace_value(question.kind, answer.value),
                                 "confidence": None if confidence is None else round(confidence, 4),
@@ -862,8 +905,10 @@ class Engine:
                             threshold,
                             provider,
                             result,
-                            cost,
+                            call.cost,
                             Status.ACCEPTED if ok else Status.UNCERTAIN,
+                            probability,
+                            level,
                         )
                         if ok:
                             item.resolved[key] = candidate
@@ -900,36 +945,74 @@ class Engine:
         active: Sequence[tuple[_Item, dict[str, Question]]],
         batch: Mapping[str, Question],
         span: Span,
-        concurrency: int = 1,
-    ) -> list[tuple[ProviderResult | None, Exception | None, float]]:
-        """Ask one provider for every active item: a result or an error, and the wall time."""
-        calls: list[tuple[ProviderResult | None, Exception | None, float]] = [
-            (None, None, 0.0)
-        ] * len(active)
+        concurrency: int,
+        cascade_started: float,
+        deadline_ms: float | None,
+    ) -> list[_Call]:
+        """Admit and account for each call before its worker can dispatch another."""
+        calls = [_Call(skipped="cancelled") for _ in active]
+        stop_on_error = threading.Event()
+        capped_paid = bool(self._limits()) and provider.price_key not in LOCAL_PROVIDERS
         shared: list[int] = []
         single: list[int] = []
         for position, (item, _) in enumerate(active):
             context = bool(self.escalation_context and provider.accepts_context and item.resolved)
-            if len(active) > 1 and provider.batches and not context:
+            if len(active) > 1 and provider.batches and not context and not capped_paid:
                 shared.append(position)
             else:
                 single.append(position)
 
-        def one(position: int) -> tuple[ProviderResult | None, Exception | None, float]:
+        def completed(result: ProviderResult, elapsed: float, count: int) -> _Call:
+            cost, source = self._cost(
+                provider.price_key, result.model, result.usage, result.cost_usd
+            )
+            self._charge(cost, source)
+            return _Call(result=result, elapsed=elapsed, cost=cost, source=source, count=count)
+
+        def charge_completion(completion: Completion) -> tuple[float, str]:
+            cost, source = self._cost(
+                provider.price_key, completion.model, completion.usage, completion.cost_usd
+            )
+            self._charge(cost, source)
+            return cost, source
+
+        def one(position: int) -> _Call:
             item, asked = active[position]
             context = bool(self.escalation_context and provider.accepts_context and item.resolved)
+            if stop_on_error.is_set():
+                return _Call(skipped="cancelled")
+            skip = self._skip_reason(provider, cascade_started, deadline_ms)
+            if skip:
+                return _Call(skipped=skip)
             started = time.perf_counter()
-            try:
-                if context:
-                    settled = {k: (batch[k], d) for k, d in item.resolved.items()}
-                    if len(active) == 1:
-                        span.set(context_from=list(settled))
-                    result = provider.answer(item.state, asked, context=settled)  # type: ignore[call-arg]
-                else:
-                    result = provider.answer(item.state, asked)
-                return result, None, (time.perf_counter() - started) * 1000.0
-            except Exception as exc:
-                return None, exc, (time.perf_counter() - started) * 1000.0
+            call = _Call()
+            with _meter_completions(
+                provider,
+                charge_completion,
+                lambda: self._skip_reason(provider, cascade_started, deadline_ms),
+            ) as meter:
+                try:
+                    if context:
+                        settled = {k: (batch[k], d) for k, d in item.resolved.items()}
+                        if len(active) == 1:
+                            span.set(context_from=list(settled))
+                        call.result = provider.answer(item.state, asked, context=settled)  # type: ignore[call-arg]
+                    else:
+                        call.result = provider.answer(item.state, asked)
+                except Exception as exc:
+                    if self.on_error == "raise":
+                        stop_on_error.set()
+                    call.error = exc
+            call.elapsed = (time.perf_counter() - started) * 1000.0
+            if meter is not None and meter.count:
+                call.cost, call.source, call.count = meter.cost, meter.source, meter.count
+                if call.result is None and meter.model is not None:
+                    call.result = ProviderResult(answers={}, model=meter.model, usage=meter.usage)
+            elif call.result is not None:
+                return completed(call.result, call.elapsed, call.result.call_count)
+            else:
+                call.count = 1
+            return call
 
         if concurrency > 1 and len(single) > 1:
             # Each call runs in a copy of this context, so spans it opens nest
@@ -946,9 +1029,14 @@ class Engine:
         else:
             for position in single:
                 calls[position] = one(position)
-                if calls[position][1] is not None and self.on_error == "raise":
+                if stop_on_error.is_set():
                     break
-        if shared:
+        if shared and not stop_on_error.is_set():
+            skip = self._skip_reason(provider, cascade_started, deadline_ms)
+            if skip:
+                for position in shared:
+                    calls[position] = _Call(skipped=skip)
+                return calls
             requests: list[BatchItem] = [(active[p][0].state, active[p][1]) for p in shared]
             started = time.perf_counter()
             try:
@@ -960,9 +1048,11 @@ class Engine:
                     )
                 elapsed = (time.perf_counter() - started) * 1000.0
                 for position, result in zip(shared, results, strict=True):
-                    calls[position] = (result, None, elapsed)
+                    calls[position] = completed(result, elapsed, int(position == shared[0]))
             except Exception as exc:
                 elapsed = (time.perf_counter() - started) * 1000.0
                 for position in shared:
-                    calls[position] = (None, exc, elapsed)
+                    calls[position] = _Call(
+                        error=exc, elapsed=elapsed, count=int(position == shared[0])
+                    )
         return calls

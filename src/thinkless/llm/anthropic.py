@@ -49,6 +49,10 @@ class AnthropicLLM(LLM):
 
     provider = "anthropic"
 
+    @property
+    def required_price_model(self) -> str:
+        return self.model
+
     def __init__(
         self,
         model: str = "claude-opus-5",

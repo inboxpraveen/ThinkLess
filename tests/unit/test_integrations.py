@@ -332,15 +332,64 @@ def test_llamaindex_gated_tool_keeps_its_schema() -> None:
     assert calls == [("4471", 40)]
 
 
-def test_router_finds_a_decision_stored_under_another_name() -> None:
-    pytest.importorskip("langgraph")
-    from thinkless.integrations.langgraph import decision_node, router
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_router_finds_a_decision_stored_under_another_name(asynchronous) -> None:
+    from thinkless.integrations.langgraph import adecision_node, decision_node, router
 
     unnamed = INTENT.model_copy(update={"name": None})
     engine = _intent_engine()
-    triage = decision_node(engine, {"intent": unnamed})
     state = {"messages": [{"role": "user", "content": "Where is my order?"}]}
-    state.update(triage(state))
     route_to = router(engine, unnamed, {"order_status": "tracking"}, default="agent")
-    assert route_to(state) == "tracking"
+    if asynchronous:
+        state.update(asyncio.run(adecision_node(engine, {"intent": unnamed})(state)))
+        assert asyncio.run(route_to.aroute(state)) == "tracking"
+    else:
+        state.update(decision_node(engine, {"intent": unnamed})(state))
+        assert route_to(state) == "tracking"
     assert len(engine.providers[0].calls) == 1
+
+
+def test_router_rechecks_checkpoint_on_new_turn() -> None:
+    pytest.importorskip("langgraph")
+    from langgraph.checkpoint.memory import InMemorySaver
+    from langgraph.graph import END, START, MessagesState, StateGraph
+
+    from thinkless.integrations.langgraph import decision_node, router
+
+    class State(MessagesState):
+        decisions: dict
+
+    engine = _intent_engine()
+    edge = router(engine, INTENT, {"order_status": "tracking"}, default="agent")
+    graph = StateGraph(State)
+    graph.add_conditional_edges(START, edge, edge.destinations)
+    graph.add_node("tracking", decision_node(engine, [INTENT]))
+    graph.add_node("agent", lambda s: {"messages": [("assistant", "fallback")]})
+    graph.add_edge("tracking", END)
+    graph.add_edge("agent", END)
+    app = graph.compile(checkpointer=InMemorySaver())
+    config = {"configurable": {"thread_id": "test"}}
+    first = app.invoke({"messages": [("user", "Where is my order?")]}, config)
+    assert first["decisions"]["intent"]["value"] == "order_status"
+    second = app.invoke({"messages": [("user", "Tell me a story")]}, config)
+    assert second["messages"][-1].content == "fallback"
+
+
+def test_router_checks_custom_input_and_legacy_checkpoint() -> None:
+    from thinkless.integrations.langgraph import decision_node, router
+
+    engine = _intent_engine()
+
+    def extract(s):
+        return {"text": s["text"]}
+
+    state = {"text": "Where is my order?"}
+    state.update(decision_node(engine, [INTENT], state=extract)(state))
+    edge = router(engine, INTENT, {"order_status": "tracking"}, default="agent", state=extract)
+    assert edge(state) == "tracking"
+    del state["decisions"]["intent"]["input_hash"]
+    assert edge(state) == "tracking"
+    assert len(engine.providers[0].calls) == 2
+    state.update(decision_node(engine, [INTENT], state=extract)(state))
+    state["text"] = "Tell me a story"
+    assert asyncio.run(edge.aroute(state)) == "agent"

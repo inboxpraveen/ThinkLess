@@ -14,7 +14,9 @@ The workflow is `.github/workflows/release.yml`. Pushing a tag such as
 4. installs the wheel into a clean virtual environment and runs
    `thinkless --version`, `thinkless doctor`, `examples/01_rules_only.py`
    and `thinkless habits demo`,
-5. uploads to PyPI from a job bound to the `pypi` environment.
+5. runs the unit tests shipped in the source archive against the installed wheel,
+6. uploads to PyPI from the `pypi` environment once the full CI workflow on
+   the tagged commit and the distribution checks have passed.
 
 The CI workflow runs the same wheel install and smoke test on Linux, macOS and
 Windows for every push, so packaging problems show up before a tag is pushed.

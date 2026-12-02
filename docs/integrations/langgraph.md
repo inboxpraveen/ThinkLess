@@ -93,12 +93,16 @@ Each entry looks like this, so it survives any checkpointer:
 ```python
 state["decisions"]["intent"]
 # {"value": "refund", "status": "accepted", "accepted": True,
-#  "confidence": 0.97, "plane": "model", "provider": "gliner", "level": None}
+#  "confidence": 0.97, "plane": "model", "provider": "gliner", "level": None,
+#  "question": "intent", "input_hash": "..."}
 ```
 
-A router placed after the decision node reads the stored answer instead of
-asking again, so the batch is the only decision call in the turn. Pass
-`key=None` to the router to always ask.
+A router reuses the stored answer when the question and its input match the
+decision node's record. A new user message, a change to an input assembled by
+`state=`, or an older checkpoint without an input fingerprint makes it ask
+again. Use the same `state=` function on the node and router to share results
+for custom inputs. Inputs that cannot be encoded as JSON are decided afresh.
+Pass `key=None` to always ask.
 
 Nodes downstream read the values directly, and should check `accepted`
 before acting on one:

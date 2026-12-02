@@ -40,8 +40,10 @@ thinkless calibrate handoff.jsonl --provider laya --kind yes_no \
     --question "Does the customer ask to talk to a human?" --target 0.95
 ```
 
-The output is a sweep: for every threshold, the share of inputs the provider
-would answer alone and the accuracy of those answers. The recommendation is
+The output shows the share of all inputs the provider would answer at each
+threshold and the accuracy of those answers. Abstentions and answers without
+a confidence score stay in the coverage denominator. Calibration error uses
+only scored answers. The recommendation is
 the lowest threshold that meets the target, which leaves the most work to the
 cheap provider:
 

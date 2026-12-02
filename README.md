@@ -233,12 +233,16 @@ for name, d in decisions.items():
 print(run.summary().decisions_by_plane)      # which plane answered what
 ```
 
-Prefer a hosted model? Put `OPENROUTER_API_KEY=...` in `.env` and swap one
-line; OpenRouter reaches Qwen, Gemini, GPT and Claude models with one key:
+For a hosted fallback, install `pip install "thinkless[openai]"` alongside
+the decision providers you use. Put `OPENROUTER_API_KEY=...` in `.env` in
+your working directory. Replace the local LLM constructor above with this
+Python snippet:
 
 ```python
+from thinkless import load_env
 from thinkless.llm import OpenRouterLLM
 
+load_env()
 llm = OpenRouterLLM("qwen/qwen3.7-flash", reasoning={"enabled": False})
 ```
 

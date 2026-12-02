@@ -50,11 +50,17 @@ class Span:
     error: str | None = None
     attributes: dict[str, Any] = field(default_factory=dict)
     _t0: float = field(default_factory=time.perf_counter, repr=False)
+    content_keys: set[str] = field(default_factory=set, repr=False, kw_only=True)
 
     def set(self, **attributes: Any) -> Span:
         """Attach attributes. Later values overwrite earlier ones."""
         self.attributes.update({k: jsonable(v) for k, v in attributes.items()})
         return self
+
+    def set_content(self, **attributes: Any) -> Span:
+        """Mark provider-defined content so each sink can apply its capture policy."""
+        self.content_keys.update(attributes)
+        return self.set(**attributes)
 
     def fail(self, error: BaseException | str) -> None:
         self.status = "error"

@@ -134,9 +134,9 @@ class Choice(Question):
 class Score(Question):
     """Place the input on an ordered scale.
 
-    Levels are ordered from lowest to highest. The decision value is the
-    expected level index (a float between 0 and ``len(levels) - 1``) and the
-    most likely level is available as ``Decision.level``.
+    Levels are ordered from lowest to highest. A distributional provider returns
+    the expected index and its most likely level. A provider that selects one
+    level returns its index and label. ``Decision.level`` holds the label in both cases.
     """
 
     kind: ClassVar[Kind] = Kind.SCORE

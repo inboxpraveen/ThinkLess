@@ -267,6 +267,10 @@ A student goes through three checks.
    default target and confidence (the number is fixed in advance, and those
    calls were never used before). Only a student that passes this test
    answers anything.
+   When the student would answer and the teacher refuses or returns an
+   unusable answer, that comparison counts as a disagreement. Live audits
+   use the same rule. Transport failures, unsuccessful HTTP requests and
+   interrupted streams provide no teacher answer to compare.
 3. **Audits, for as long as it serves.** A student that passed keeps serving
    until a newer one passes the gate or audits suspend the site. Audits
    compare a random share of its answers with the LLM on live traffic and
@@ -361,6 +365,11 @@ apart. ThinkLess removes the header before the request is sent:
 client.chat.completions.create(..., extra_headers={"x-thinkless-site": "intent-router"})
 ```
 
+A name distinguishes callers within the same API, model, output contract
+and conversation shape. Changing the schema or forced tool creates a new
+site that must qualify before answering. On upgrade, named sites from the
+older plan format must qualify again. Existing call logs can train them.
+
 ## Data, privacy and operations
 
 - **Everything stays on your disk.** Calls, students and the plan live in
@@ -385,8 +394,11 @@ client.chat.completions.create(..., extra_headers={"x-thinkless-site": "intent-r
 - **Retention.** Learning reads the last 30 days of calls and at most the
   10,000 most recent answered calls per site. Delete old files in
   `calls/` whenever you like.
-- **Starting over.** `thinkless habits reset` forgets the plan and the
-  students; every call goes to the LLM until a site is proven again.
+- **Starting over.** `thinkless habits reset` removes the plan and students.
+  Running workers stop serving the removed plan on their next refresh,
+  within two seconds of requests. Calls then go to the LLM until a site
+  qualifies again. If learning is in progress, reset reports that the
+  directory is busy and can be retried after the learning run finishes.
 
 ## Results
 

@@ -14,8 +14,8 @@ request ──► your existing code ──► answer returned to the user (unch
 After a few days of traffic, `thinkless shadow report` reads the log and
 states, per decision:
 
-- how many calls were compared,
-- the agreement rate, with a 95% confidence interval,
+- how many calls the candidate accepted out of all recorded calls,
+- agreement on accepted answers, with a 95% confidence interval,
 - the share ThinkLess settled without an LLM, and the agreement on that share,
 - cost per 1,000 decisions and p50 latency, today and in the shadow,
 - a threshold for each small model, fitted on your traffic,
@@ -93,17 +93,17 @@ thinkless shadow report shadow/intent.jsonl --volume 2000000
 ```
 
 ```text
-question  compared  agreement (95% CI)   without an LLM  agreement there  cost / 1k: now  shadow   verdict
-intent    4,812     97.9% (97.4-98.3%)   81%             98.4%            $0.3100         $0.0620  ready: agreement is at least 97.4% ...
+question  accepted / all  accepted agreement (95% CI)  without an LLM  agreement there  cost / 1k: now  rollout  verdict
+intent    4,812/5,000     97.9% (97.4-98.3%)           81%             98.4%            $0.3100         $0.0620  ready
 
 intent@gliner: threshold 0.85 would settle 79.2% of the 4,120 calls it saw at 98.6% agreement.
 
-The shadow costs $0.0620 per 1,000 decisions against $0.3100 now: $0.2480 less per 1,000 (80.0%).
+The rollout including primary fallbacks costs $0.0620 per 1,000 decisions against $0.3100 now: $0.2480 less per 1,000 (80.0%).
 At 2,000,000 decisions a month that is $496.00 less a month.
 ```
 
 (Illustrative numbers.) `--target` sets the agreement the lower bound must
-reach for `ready` (default 95%), `--min-calls` the number of compared calls
+reach for `ready` (default 95%), `--min-calls` the number of accepted answers compared
 before any verdict (default 100), and `--json` prints everything for a
 dashboard.
 
@@ -116,9 +116,18 @@ How to read it:
 - **Use the lower bound.** A 98% agreement on 50 calls can be 90% on the
   next 5,000. The verdict uses the 95% lower bound for that reason, and so do
   the fitted thresholds.
-- **"Without an LLM" is where the saving comes from.** The rest of the
-  candidate's calls reach the same kind of LLM you use today, so the saving
-  is roughly that share, less the cost of the fast planes.
+- **Check the accepted count.** Only accepted answers with a comparable primary
+  answer qualify for the verdict. The JSON fields `compared` and `agreement`
+  also include comparable guesses below threshold. `accepted_compared` and
+  `accepted_agreement` describe the comparisons used for the verdict.
+- **Read the costs per recorded call.** Every call incurs the candidate's cost.
+  An uncertain answer, abstention or candidate failure also incurs that call's
+  primary cost, because the rollout runs the existing system as its fallback.
+  `rollout_cost_per_1k_usd` includes both. `shadow_cost_per_1k_usd` measures
+  the candidate alone. A missing required price leaves savings and the monthly
+  projection unavailable. Older engine logs can also have ambiguous totals
+  when several providers could have incurred charges or a zero could mean an
+  unpriced call.
 - **Thresholds come from the calls each model actually saw.** A model later
   in the cascade only sees what earlier providers passed on.
 
@@ -154,7 +163,7 @@ exports a single question from a log that holds several.
 | Setting | Default | Why |
 |---|---|---|
 | `sample` | 1.0 | shadow a share of calls; the candidate's LLM calls cost real money |
-| `max_cost_usd` | none | stop shadowing once the candidate has spent this much |
+| `max_cost_usd` | none | stop queued and future runs when the budget is exhausted or a paid call returns an unknown cost. The candidate checks the budget before each paid provider. Concurrent calls already in flight can finish. |
 | `max_pending` | 256 | drop and count calls when the queue is full, so a slow candidate never builds a backlog |
 | `workers` | 2 | threads for background runs |
 | `capture_content` | the candidate tracer's setting | when off, the log keeps a fingerprint of the input, never the input itself |
@@ -198,7 +207,7 @@ One JSON object per line, schema version 1:
 | `question`, `kind`, `spec` | the question and its definition |
 | `state`, `state_sha` | the input (or `[redacted]`) and a 16-character fingerprint |
 | `primary` | the current system's answer: `value`, `cost_usd`, `latency_ms`, and plane details when it is an engine |
-| `shadow` | the candidate's decision: `value`, `status`, `plane`, `provider`, `confidence`, `cost_usd`, `latency_ms`, every `attempt`; or `error` |
+| `shadow` | the candidate's decision and attempts, or the error type on failure. `cost_usd` counts known spend across attempts. `cost_known` says whether it covers every attempt. With content capture enabled, errors include the provider's message. |
 | `agree` | whether they agree, `null` when either side has no answer |
 | `fields` | per-field agreement for `Extract` questions |
 

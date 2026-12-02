@@ -10,7 +10,7 @@ shape of the conversation. Inside each group, lines that recur across many
 calls are the template (instructions, few-shot examples, fixed labels) and
 the other lines are the input. Calls with the same template lines form one
 site. A caller can also name the site with the ``x-thinkless-site`` header,
-which overrides the grouping.
+which distinguishes callers that otherwise share a contract and template.
 
 Each field of a site's answers is then profiled. A field whose answers come
 from a small closed set is a decision (``choice``, ``yes_no`` or ``score``);
@@ -60,7 +60,9 @@ EXAMPLES = 3
 def base_key(call: Call) -> str:
     """The group a call belongs to before template lines are considered."""
     if call.site_name:
-        return fingerprint(["named", call.site_name, call.model])
+        return fingerprint(
+            ["named", call.site_name, call.api, call.model, call.contract_id, call.roles]
+        )
     return fingerprint([call.model, call.contract_id, call.roles])
 
 

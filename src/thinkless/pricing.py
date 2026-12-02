@@ -9,7 +9,7 @@ from importlib import resources
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from .decision import Usage
 
@@ -39,8 +39,8 @@ LOCAL_PROVIDERS = frozenset(
 class Price(BaseModel):
     provider: str
     model: str
-    input: float
-    output: float
+    input: float = Field(ge=0, allow_inf_nan=False)
+    output: float = Field(ge=0, allow_inf_nan=False)
     match: str = "exact"
     source: str | None = None
 
@@ -79,6 +79,14 @@ class PriceTable:
             if price.matches(provider, model):
                 return price
         return None
+
+    def missing_price(self, provider: str, required_model: str | None) -> bool:
+        """Whether a backend that requires a table price has no matching entry."""
+        return (
+            required_model is not None
+            and provider not in LOCAL_PROVIDERS
+            and self.find(provider, required_model) is None
+        )
 
     def cost(self, provider: str, model: str | None, usage: Usage) -> tuple[float, bool]:
         """Dollar cost of ``usage`` and whether the price was known.

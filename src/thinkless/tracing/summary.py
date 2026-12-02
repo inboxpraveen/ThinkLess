@@ -120,7 +120,7 @@ def summarize(spans: Iterable[Mapping[str, Any]]) -> TraceSummary:
         elif kind == "attempt" and not attrs.get("skipped"):
             inp, out = _usage(attrs)
             if plane == "llm":
-                summary.llm_calls += 1
+                summary.llm_calls += int(attrs.get("call_count", 1))
                 summary.llm_input_tokens += inp
                 summary.llm_output_tokens += out
             elif plane == "model":

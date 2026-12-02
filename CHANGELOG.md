@@ -4,6 +4,30 @@ All notable changes are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [semantic versioning](https://semver.org/).
 
+## Unreleased
+
+## 0.7.1 - 2026-12-03
+
+### Fixed
+
+- Habits counts provider refusals and broken output contracts when checking a
+  student's agreement. Named sites learn a fresh student when the output
+  contract changes. Running workers pick up a reset, and failed publication
+  preserves the previously active model.
+- Typed decisions check confidence for the answer being returned and enforce
+  required extraction fields. Paid batches and truncation retries check the
+  spend limit before each new call. A failed retry preserves the first
+  completion's usage and cost. Capped engines detect missing hosted prices.
+- Shadow reports measure rollout readiness on accepted answers and include
+  fallback costs when projecting savings. Redaction covers failed shadow
+  runs and nested extraction values in OpenTelemetry.
+- LangGraph routers verify the input before reusing a saved decision.
+  Calibration includes abstentions when measuring coverage. The hosted
+  quickstart includes Python environment setup, and the local LLM extra
+  requires Transformers 4.51 or later for the default Qwen model.
+- Releases run CI on the tagged commit and run the tests shipped in the
+  source archive against the installed wheel.
+
 ## 0.7.0 - 2026-11-23
 
 ### Added

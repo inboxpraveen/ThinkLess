@@ -50,7 +50,7 @@ MISSING = "~missing"
 """Label for a JSON key the model left out. It cannot collide with a JSON value."""
 
 
-def agrees(local: Mapping[str, str], llm: Mapping[str, str]) -> bool:
+def agrees(local: Mapping[str, str], llm: Mapping[str, str] | None) -> bool:
     """Whether a student's answer matches the LLM's, field by field.
 
     Every field the student answered must hold the same label in the LLM's
@@ -58,6 +58,8 @@ def agrees(local: Mapping[str, str], llm: Mapping[str, str]) -> bool:
     must not have answered a field the student did not. The runtime, the
     probation check and the reports all use this one rule.
     """
+    if llm is None:
+        return False  # The teacher refused or its completed answer broke the contract.
     return all(llm.get(name, MISSING) == label for name, label in local.items()) and set(
         llm
     ) <= set(local)
@@ -379,6 +381,8 @@ def make_output(
             return None
         fields, order = _json_fields(value, call.schema)
         return Output(fields=fields, key_order=order, text=text, **common)
+    if not text.strip():
+        return None
     return Output(fields={TEXT_FIELD: label_of(normalize_text(text))}, text=text, **common)
 
 
@@ -391,7 +395,7 @@ def output_from_message(
     usage: tuple[int, int, float | None] = (0, 0, None),
 ) -> Output | None:
     """Read a Chat Completions assistant message. ``None`` for refusals and broken contracts."""
-    if message.get("refusal"):
+    if message.get("refusal") or finish_reason == "content_filter":
         return None
     text, _ = _content_text(message.get("content"))
     tool_calls = []
@@ -536,6 +540,7 @@ def collect_stream(chunks: Iterable[bytes]) -> dict[str, Any] | None:
     """
     buffer = b"".join(chunks).decode("utf-8", errors="replace")
     content: list[str] = []
+    refusal: list[str] = []
     tool_calls: dict[int, dict[str, Any]] = {}
     finish_reason = None
     model = None
@@ -555,6 +560,8 @@ def collect_stream(chunks: Iterable[bytes]) -> dict[str, Any] | None:
             event = json.loads(data)
         except json.JSONDecodeError:
             continue
+        if not isinstance(event, Mapping):
+            continue
         seen = True
         model = event.get("model") or model
         if isinstance(event.get("usage"), Mapping):
@@ -565,6 +572,8 @@ def collect_stream(chunks: Iterable[bytes]) -> dict[str, Any] | None:
             delta = choice.get("delta") or {}
             if delta.get("content"):
                 content.append(delta["content"])
+            if delta.get("refusal"):
+                refusal.append(str(delta["refusal"]))
             for part in delta.get("tool_calls") or []:
                 slot = tool_calls.setdefault(
                     int(part.get("index", 0)),
@@ -578,9 +587,13 @@ def collect_stream(chunks: Iterable[bytes]) -> dict[str, Any] | None:
                 if function.get("arguments"):
                     slot["function"]["arguments"] += function["arguments"]
             finish_reason = choice.get("finish_reason") or finish_reason
-    if not seen or (finish_reason is None and not done):
+    if not seen and done:
+        return {}  # A terminal event arrived without a usable response.
+    if finish_reason is None and not done:
         return None
     message: dict[str, Any] = {"role": "assistant", "content": "".join(content) or None}
+    if refusal:
+        message["refusal"] = "".join(refusal)
     if tool_calls:
         message["tool_calls"] = [tool_calls[i] for i in sorted(tool_calls)]
     body: dict[str, Any] = {

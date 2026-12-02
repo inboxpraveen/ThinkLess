@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from thinkless import Choice, Engine, MemorySink, Tracer, Usage, load_env
+from thinkless import Choice, Engine, MemorySink, SpendLimit, Tracer, Usage, load_env
 from thinkless.llm import LLM, Completion, Message, OpenRouterLLM, from_spec
 from thinkless.llm.openai_compat import OpenAICompatibleLLM, reported_cost
 from thinkless.providers import LLMDecider
@@ -228,3 +228,40 @@ def test_truncation_retry_can_be_disabled() -> None:
         "retried": False,
     }
     assert len(llm.budgets) == 1
+
+
+@pytest.mark.parametrize("cap", [0.0005, 0.002])
+def test_cap_is_checked_between_truncated_reply_and_retry(cap) -> None:
+    llm = _TruncatingLLM()
+    limit = SpendLimit(cap)
+    engine = Engine([LLMDecider(llm)], spend_limit=limit)
+    with engine.run("ticket") as run:
+        result = engine.decide("x", Choice("Intent?", ["refund", "other"], name="intent"))
+    if cap < 0.001:
+        assert not result.accepted
+        assert len(llm.budgets) == 1
+        assert limit.spent_usd == pytest.approx(0.001)
+    else:
+        assert result.accepted
+        assert len(llm.budgets) == 2
+        assert limit.spent_usd == pytest.approx(0.0015)
+    assert run.summary().llm_calls == len(llm.budgets)
+    assert run.summary().cost_usd == pytest.approx(limit.spent_usd)
+
+
+def test_failed_retry_keeps_first_completions_usage_and_cost() -> None:
+    class FailingRetry(_TruncatingLLM):
+        def complete(self, *args, **kwargs):
+            if self.budgets:
+                raise RuntimeError("retry failed")
+            return super().complete(*args, **kwargs)
+
+    limit = SpendLimit(0.01)
+    engine = Engine([LLMDecider(FailingRetry())], spend_limit=limit)
+    with engine.run("ticket") as run:
+        result = engine.decide("x", Choice("Intent?", ["refund", "other"], name="intent"))
+    assert result.attempts[0].reason == "error: RuntimeError"
+    assert run.summary().llm_calls == 2
+    assert run.summary().llm_input_tokens == 500
+    assert run.summary().cost_usd == pytest.approx(0.001)
+    assert limit.spent_usd == pytest.approx(0.001)

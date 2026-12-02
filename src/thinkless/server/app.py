@@ -122,7 +122,7 @@ def create_app(
             # model that is being closed, then close the models once.
             for provider in engine.providers:
                 if isinstance(provider, Batched) and provider not in original:
-                    provider.stop()
+                    provider.stop(timeout_s=None)
             engine.providers = original
             engine.close()
 
