@@ -5,8 +5,8 @@ import json
 import pytest
 from typer.testing import CliRunner
 
-from tests.conftest import FakeProvider, choice_answer
-from thinkless import Choice, Engine, JSONLSink, MemorySink, Tracer, YesNo
+from tests.conftest import FakeProvider, choice_answer, yes_answer
+from thinkless import Answer, Choice, Engine, Extract, JSONLSink, MemorySink, Tracer, YesNo
 from thinkless.cli.main import app
 from thinkless.tracing.viewer import build_viewer, collect_traces
 
@@ -98,6 +98,67 @@ def test_calibrate_command(tmp_path, monkeypatch) -> None:
     )
     assert result.exit_code == 0, result.stdout
     assert "Recommended threshold" in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("answers", "expected"),
+    [
+        (
+            [yes_answer(0.99), yes_answer(0.99), None],
+            ("66.7%", "100.0%", "1 abstained", "Recommended threshold"),
+        ),
+        ([Answer(value=True), Answer(value=True), None], ("no calibrated confidence",)),
+        ([None, None, None], ("abstained on every input",)),
+    ],
+)
+def test_calibrate_handles_abstentions(tmp_path, monkeypatch, answers, expected) -> None:
+    rows = [{"text": str(i), "label": True} for i in range(3)]
+    path = tmp_path / "labels.jsonl"
+    path.write_text("\n".join(map(json.dumps, rows)), encoding="utf-8")
+    provider = FakeProvider("model", {"label": lambda text, q: answers[int(text)]})
+    monkeypatch.setattr("thinkless.bench.intents.build_provider", lambda *a, **kw: provider)
+    result = runner.invoke(app, ["calibrate", str(path), "--kind", "yes_no"])
+    assert result.exit_code == 0, result.exception
+    for part in expected:
+        assert part in result.stdout
+
+
+@pytest.mark.parametrize("include_content", [False, True])
+def test_otel_export_controls_nested_extractions_and_errors(include_content) -> None:
+    pytest.importorskip("opentelemetry.sdk")
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    from thinkless.tracing.otel import OTelSink
+
+    marker = "private-synthetic-case-id"
+    exporter = InMemorySpanExporter()
+    otel = TracerProvider()
+    otel.add_span_processor(SimpleSpanProcessor(exporter))
+    tracer = Tracer([OTelSink(otel, include_content=include_content)], capture_content=True)
+
+    class Extractor(FakeProvider):
+        def answer(self, state, questions):
+            result = super().answer(state, questions)
+            result.content = {"support_ticket": marker}
+            return result
+
+    provider = Extractor("model", {"lookup": Answer(value={"id": marker}, confidence=1.0)})
+    Engine([provider], tracer=tracer).decide(marker, Extract(name="lookup", fields={"id": "ID"}))
+    with pytest.raises(ValueError), tracer.span("tool", "example"):
+        raise ValueError(marker)
+
+    attempt, decision, failure = exporter.get_finished_spans()
+    for span, attribute in ((attempt, "thinkless.results"), (decision, "thinkless.decisions")):
+        (row,) = json.loads(span.attributes[attribute])
+        assert row["name"] == "lookup"
+        assert row["confidence"] == 1.0
+        assert ("value" in row) == include_content
+        assert (marker in str(dict(span.attributes))) == include_content
+    assert ("thinkless.support_ticket" in attempt.attributes) == include_content
+    assert (marker in (failure.status.description or "")) == include_content
+    otel.shutdown()
 
 
 def test_otel_sink_exports_spans() -> None:

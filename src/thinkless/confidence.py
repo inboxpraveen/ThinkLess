@@ -10,21 +10,26 @@ ThinkLess computes one confidence from each provider's probability
 distribution and applies thresholds to that number only. The provider's own
 fields are kept untouched in ``Decision.raw``.
 
-The formula is the normalized maximum probability, the same one TypeSafe
-documents for Jev::
+For a returned option of probability ``p`` among ``k`` options, the formula is::
 
-    confidence = (k * p_max - 1) / (k - 1)
+    confidence = max(0, (k * p - 1) / (k - 1))
 
-It is 0 for a uniform distribution over ``k`` outcomes and 1 when all mass sits
-on one outcome. For a yes/no question (``k = 2``) it reduces to
-``2 * max(p, 1 - p) - 1``, so a threshold of 0.8 requires ``p >= 0.9``.
+It is zero at or below uniform probability and one when all mass sits
+on the returned option. For a provider returning the most probable option
+this equals normalized maximum probability. A binary answer at a threshold
+of 0.8 needs at least 0.9 probability on the value it returns.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
 
-__all__ = ["from_distribution", "from_yes_probability", "normalize_distribution"]
+__all__ = [
+    "from_distribution",
+    "from_selected_probability",
+    "from_yes_probability",
+    "normalize_distribution",
+]
 
 
 def _clip(value: float) -> float:
@@ -52,8 +57,14 @@ def from_distribution(probabilities: Mapping[str, float]) -> float:
         return 0.0
     if k == 1:
         return 1.0
-    p_max = max(probabilities.values())
-    return _clip((k * p_max - 1.0) / (k - 1.0))
+    return from_selected_probability(max(probabilities.values()), k)
+
+
+def from_selected_probability(probability: float, outcomes: int) -> float:
+    """Normalize the mass on the returned outcome, with uniform mass at zero."""
+    if outcomes < 2:
+        raise ValueError("at least two outcomes are required")
+    return _clip((outcomes * probability - 1.0) / (outcomes - 1.0))
 
 
 def from_yes_probability(p_yes: float) -> float:

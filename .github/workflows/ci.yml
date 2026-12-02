@@ -9,6 +9,7 @@ on:
   schedule:
     - cron: "17 6 * * 1"
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -67,6 +68,21 @@ jobs:
       - run: uv pip install --system --resolution lowest-direct -e .
       - run: python -m pytest -p no:cacheprovider tests/unit
 
+  local-llm-floor:
+    name: Local Qwen generation at the Transformers minimum
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - run: python -m pip install ".[local-llm]" "transformers==4.51.0" pytest
+      - run: python -m pytest -m local tests/local/test_transformers_compat.py
+        env:
+          HF_HUB_OFFLINE: "1"
+
   package:
     name: Install the built wheel (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -98,7 +114,9 @@ jobs:
           # The Habits demo needs nothing beyond the base install.
           "$BIN/thinkless" habits demo
           # Habits under the OpenAI SDK, offline.
-          "$BIN/python" -m pip install openai
+          wheel=(dist/*.whl)
+          "$BIN/python" -m pip install "${wheel[0]}[openai]" pytest
+          "$BIN/python" -m pytest tests/unit/test_hosted_quickstart.py
           "$BIN/python" examples/10_habits.py
           "$BIN/thinkless" habits --help
 

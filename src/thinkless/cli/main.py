@@ -446,7 +446,7 @@ def calibrate(
     """
     _setup(verbose)
     from ..bench.intents import build_provider, evaluate_question
-    from ..bench.metrics import expected_calibration_error, recommend_threshold, threshold_sweep
+    from ..bench.metrics import recommend_threshold
     from ..questions import Choice, Question, YesNo
 
     rows = [
@@ -488,14 +488,24 @@ def calibrate(
         text_field=text_field,
         label_field=field,
     )
-    if any(c is None for c in evaluation.confidences):
+    points, ece = evaluation.calibration()
+    abstained = evaluation.predictions.count(None)
+    if ece is None:
+        reason = (
+            "abstained on every input"
+            if abstained == len(rows)
+            else "reports no calibrated confidence"
+        )
         console.print(
-            f"[yellow]{provider} reports no calibrated confidence, so there is no threshold to tune.[/] "
-            f"Accuracy {evaluation.accuracy * 100:.1f}%."
+            f"[yellow]{provider} {reason}. No threshold to tune.[/] Accuracy {evaluation.accuracy * 100:.1f}%."
         )
         raise typer.Exit()
-    confidences = [float(c) for c in evaluation.confidences if c is not None]
-    points = threshold_sweep(confidences, evaluation.correct)
+    unscored = evaluation.confidences.count(None) - abstained
+    if abstained or unscored:
+        console.print(
+            f"Coverage includes all {len(rows)} inputs ({abstained} abstained, "
+            f"{unscored} answered without a confidence score)."
+        )
     best = recommend_threshold(points, target)
     table = Table(title=f"{provider} on {data.name}: {asked.key} ({len(rows)} rows)")
     for column in ("threshold", "answers alone", "accuracy of those answers"):
@@ -511,7 +521,7 @@ def calibrate(
     console.print(table)
     console.print(
         f"overall accuracy {evaluation.accuracy * 100:.1f}%, "
-        f"ECE {expected_calibration_error(confidences, evaluation.correct):.3f}, "
+        f"ECE {ece:.3f}, "
         f"p50 latency {evaluation.latency_p50_ms:.1f} ms"
     )
     if best:

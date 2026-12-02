@@ -11,11 +11,14 @@ from __future__ import annotations
 import json
 import math
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from typing import Any, ClassVar
 
-from ..decision import Answer, Decision, Plane
-from ..llm.base import LLM
+from ..decision import Answer, Decision, Plane, Usage
+from ..llm.base import LLM, Completion
 from ..logs import get_logger
 from ..questions import Choice, Extract, Kind, Question, Score, YesNo
 from .base import DecisionProvider, ProviderResult, State, render_state
@@ -35,6 +38,49 @@ SYSTEM_PROMPT = (
 
 _YES = {"yes", "true", "y", "1"}
 _NO = {"no", "false", "n", "0"}
+
+
+@dataclass
+class _CompletionMeter:
+    """Per-dispatch accounting, including successful completions before a failed retry."""
+
+    charge: Callable[[Completion], tuple[float, str]]
+    retry_reason: Callable[[], str | None]
+    count: int = 0
+    cost: float = 0.0
+    sources: set[str] = field(default_factory=set)
+    usage: Usage = field(default_factory=Usage)
+    model: str | None = None
+
+    def record(self, completion: Completion) -> None:
+        cost, source = self.charge(completion)
+        self.cost += cost
+        self.sources.add(source)
+        self.usage += completion.usage
+        self.model = completion.model
+
+    @property
+    def source(self) -> str:
+        if not self.sources or "unknown" in self.sources:
+            return "unknown"
+        return next(iter(self.sources)) if len(self.sources) == 1 else "mixed"
+
+
+@contextmanager
+def _meter_completions(
+    provider: DecisionProvider,
+    charge: Callable[[Completion], tuple[float, str]],
+    retry_reason: Callable[[], str | None],
+) -> Iterator[_CompletionMeter | None]:
+    if not isinstance(provider, LLMDecider):
+        yield None
+        return
+    meter = _CompletionMeter(charge, retry_reason)
+    token = provider._meter.set(meter)
+    try:
+        yield meter
+    finally:
+        provider._meter.reset(token)
 
 
 def _describe(key: str, question: Question, number: int) -> tuple[str, str]:
@@ -177,14 +223,14 @@ def _coerce(question: Question, value: Any) -> Answer | None:
                 return None
             index = round(float(value))
             return (
-                Answer(value=float(index), raw={"level": levels[index]})
+                Answer(value=float(index), level=levels[index], raw={"level": levels[index]})
                 if 0 <= index < len(levels)
                 else None
             )
         wanted = _normalize(str(value))
         for index, level in enumerate(levels):
             if _normalize(level) == wanted:
-                return Answer(value=float(index), raw={"level": level})
+                return Answer(value=float(index), level=level, raw={"level": level})
         return None
     if isinstance(question, YesNo):
         if isinstance(value, bool):
@@ -269,23 +315,29 @@ class LLMDecider(DecisionProvider):
         if logprobs is not None:
             self.calibrated = True  # type: ignore[misc]
         self._warned_no_logprobs = False
+        self._meter: ContextVar[_CompletionMeter | None] = ContextVar(
+            "completion_meter", default=None
+        )
 
     def close(self) -> None:
         """Close the LLM: its HTTP client, or a local model's weights."""
         self.llm.close()
 
-    def _complete(self, messages: list[dict[str, str]], budget: int) -> Any:
-        if self.logprobs is None:
-            return self.llm.complete(
-                messages, system=SYSTEM_PROMPT, max_tokens=budget, json_mode=True
-            )
-        return self.llm.complete(
-            messages,
-            system=SYSTEM_PROMPT,
-            max_tokens=budget,
-            json_mode=True,
-            logprobs=self.logprobs,
+    @property
+    def required_price_model(self) -> str | None:
+        return self.llm.required_price_model
+
+    def _complete(self, messages: list[dict[str, str]], budget: int) -> Completion:
+        meter = self._meter.get()
+        if meter is not None:
+            meter.count += 1
+        options: dict[str, Any] = {"logprobs": self.logprobs} if self.logprobs is not None else {}
+        completion = self.llm.complete(
+            messages, system=SYSTEM_PROMPT, max_tokens=budget, json_mode=True, **options
         )
+        if meter is not None:
+            meter.record(completion)
+        return completion
 
     def _with_probabilities(
         self, completion: Any, questions: Mapping[str, Question], answers: dict[str, Answer | None]
@@ -340,6 +392,7 @@ class LLMDecider(DecisionProvider):
         cost = completion.cost_usd
         truncated = completion.stop_reason in TRUNCATED and bool(invalid)
         retried = False
+        retry_skip = None
         if truncated:
             logger.warning(
                 "%s stopped at the %d token limit with %d of %d answers missing; if the model "
@@ -349,7 +402,10 @@ class LLMDecider(DecisionProvider):
                 len(invalid),
                 len(questions),
             )
-            if self._retry_on_truncation:
+            meter = self._meter.get()
+            if self._retry_on_truncation and meter is not None:
+                retry_skip = meter.retry_reason()
+            if self._retry_on_truncation and retry_skip is None:
                 retried = True
                 completion = self._complete(messages, budget * 3)
                 answers = parse_reply(completion.text, questions)
@@ -366,11 +422,13 @@ class LLMDecider(DecisionProvider):
             model=completion.model,
             usage=usage,
             cost_usd=cost,
+            call_count=2 if retried else 1,
             meta={
                 "invalid": invalid,
                 "stop_reason": completion.stop_reason,
                 "truncated": truncated,
                 "retried": retried,
+                **({"retry_skipped": retry_skip} if retry_skip else {}),
             },
             content={"system": SYSTEM_PROMPT, "prompt": prompt, "completion": completion.text},
         )

@@ -33,7 +33,7 @@ from pathlib import Path
 from typing import Any
 
 from ..logs import get_logger
-from .apis import APIS, CHAT, RESPONSES, Api
+from .apis import APIS, CHAT, RESPONSES, Api, completed_output
 from .calls import CallLog
 from .gate import binomial_upper_bound
 from .learn import (
@@ -42,6 +42,7 @@ from .learn import (
     LearnOptions,
     learn,
     load_plan,
+    plan_lock,
     save_plan,
 )
 from .sites import base_key, call_lines, variable_text
@@ -167,9 +168,9 @@ class Habits:
         # between sites first so it releases its lock and leaves no half run.
         atexit.register(_close_at_exit, weakref.ref(self))
         self._lock = threading.RLock()
-        self._plan_write = threading.Lock()
+        self._refresh_lock = threading.Lock()
         self._plan: dict[str, Any] | None = None
-        self._plan_mtime: float | None = None
+        self._plan_mtime: int | None = None
         self._plan_checked = 0.0
         self._models: dict[str, SiteModel | None] = {}
         self._by_base: dict[str, list[dict[str, Any]]] = {}
@@ -192,18 +193,26 @@ class Habits:
         return self._plan
 
     def _refresh_plan(self, force: bool = False) -> None:
-        now = time.monotonic()
-        if not force and now - self._plan_checked < PLAN_CHECK_S:
+        if not force and time.monotonic() - self._plan_checked < PLAN_CHECK_S:
             return
-        self._plan_checked = now
+        with self._refresh_lock:
+            now = time.monotonic()
+            if not force and now - self._plan_checked < PLAN_CHECK_S:
+                return
+            self._plan_checked = now
+            self._reload_plan(force=force)
+
+    def _reload_plan(self, *, force: bool) -> None:
         path = self.directory / "plan.json"
         try:
-            mtime = path.stat().st_mtime
+            mtime: int | None = path.stat().st_mtime_ns
+        except FileNotFoundError:
+            mtime = None
         except OSError:
             return
         if not force and mtime == self._plan_mtime:
             return
-        plan = load_plan(self.directory)
+        plan = load_plan(self.directory) if mtime is not None else None
         # Built aside and published in one assignment: request threads read
         # it without the lock and must never see it half filled.
         by_base: dict[str, list[dict[str, Any]]] = {}
@@ -221,13 +230,17 @@ class Habits:
             if stem and entry.get("status") in SCORED and stem not in models:
                 models[stem] = loaded[stem] if stem in loaded else self._load_model(str(stem))
         with self._lock:
-            if not force and self._plan_mtime is not None and mtime < self._plan_mtime:
-                return  # another thread already published a newer plan
             self._plan = plan
             self._plan_mtime = mtime
             self._models = models
             self._by_base = by_base
-            for entry in (plan or {}).get("sites", {}).values():
+            sites = (plan or {}).get("sites", {})
+            for site_id in self._serving.keys() - sites.keys():
+                self._serving.pop(site_id)
+                self._audits.pop(site_id, None)
+                self._suspended.pop(site_id, None)
+                self._suspended_student.pop(site_id, None)
+            for entry in sites.values():
                 # Audits measure one student; a new one starts a new window.
                 if self._serving.get(entry["id"]) != entry.get("student"):
                     self._audits.pop(entry["id"], None)
@@ -360,14 +373,14 @@ class Habits:
     def finish(self, ticket: Ticket, response: Any, *, status_code: int = 200) -> None:
         """Record what the LLM answered for a forwarded call."""
         latency_ms = (time.perf_counter() - ticket.started) * 1000
-        if status_code != 200 or not isinstance(response, Mapping):
+        if status_code != 200 or (ticket.call.stream and response is None):
             with self._lock:
                 self.counts["passthrough"] += 1
             return
-        output = APIS[ticket.call.api].parse_response(ticket.call, response)
+        output = completed_output(APIS[ticket.call.api], ticket.call, response)
         agreed: bool | None = None
-        if ticket.local is not None and output is not None:
-            agreed = agrees(ticket.local[0], output.fields)
+        if ticket.local is not None:
+            agreed = agrees(ticket.local[0], output.fields if output is not None else None)
         local = (
             {
                 "fields": ticket.local[0],
@@ -380,7 +393,7 @@ class Habits:
         )
         self._log.write(
             ticket.body,
-            response,
+            response if isinstance(response, Mapping) else None,
             answered_by="audit" if ticket.audit else "llm",
             site=ticket.site,
             latency_ms=latency_ms,
@@ -392,10 +405,10 @@ class Habits:
         )
         with self._lock:
             self.counts["audit" if ticket.audit else "llm"] += 1
-            if output is not None:
+            if output is not None or agreed is not None:
                 self._since_learn += 1
         if ticket.audit and agreed is not None and ticket.site is not None:
-            self._record_audit(ticket.site, agreed)
+            self._record_audit(ticket.site, agreed, ticket.extra.get("student"))
         self._maybe_learn()
 
     # Responses answered locally
@@ -458,8 +471,11 @@ class Habits:
 
     # Audits and suspension
 
-    def _record_audit(self, site_id: str, agreed: bool) -> None:
+    def _record_audit(self, site_id: str, agreed: bool, student: str | None = None) -> None:
         with self._lock:
+            current = self._serving.get(site_id)
+            if current is None or (student is not None and current != student):
+                return  # An audit can return after its student was reset or replaced.
             window = self._audits.setdefault(site_id, deque(maxlen=AUDIT_WINDOW))
             window.append(agreed)
             n, k = len(window), sum(window)
@@ -474,9 +490,11 @@ class Habits:
             self._suspended_student[site_id] = self._serving.get(site_id)
             self._audits.pop(site_id, None)
         # The files after, outside it, so other requests do not wait on disk.
-        self._suspend(site_id, stamp, n, k, upper)
+        self._suspend(site_id, current, stamp, n, k, upper)
 
-    def _suspend(self, site_id: str, stamp: str, audits: int, agreed: int, upper: float) -> None:
+    def _suspend(
+        self, site_id: str, student: str, stamp: str, audits: int, agreed: int, upper: float
+    ) -> None:
         logger.warning(
             "suspended site %s: %d of %d audits agreed with the LLM "
             "(upper bound %.1f%%, target %.1f%%)",
@@ -497,16 +515,17 @@ class Habits:
         )
         # Its own lock: request threads never wait on this file I/O, but two
         # suspensions never overwrite each other's change to the plan.
-        with self._plan_write:
+        with plan_lock(self.directory):
             plan = load_plan(self.directory)
             if plan and site_id in plan.get("sites", {}):
                 entry = plan["sites"][site_id]
-                entry["status"] = "suspended"
-                entry["suspended_at"] = stamp
-                entry["reason"] = (
-                    f"audits fell below the target: {agreed} of {audits} agreed with the LLM"
-                )
-                save_plan(plan, self.directory)
+                if entry.get("student") == student and entry.get("status") == "active":
+                    entry["status"] = "suspended"
+                    entry["suspended_at"] = stamp
+                    entry["reason"] = (
+                        f"audits fell below the target: {agreed} of {audits} agreed with the LLM"
+                    )
+                    save_plan(plan, self.directory)
         self._refresh_plan(force=True)
 
     def _event(self, event: Mapping[str, Any]) -> None:
@@ -550,24 +569,7 @@ class Habits:
     def learn(self) -> dict[str, Any]:
         """Learn from every recorded call now, and switch to the new plan."""
         before = self.plan or {}
-        started = _now()
         plan = learn(self.directory, options=self.options, cancel=self._cancel)
-        with self._lock:
-            # A suspension that happened while learning ran wins over the new plan.
-            changed = False
-            for site_id, stamp in list(self._suspended.items()):
-                entry = plan["sites"].get(site_id)
-                if entry is None:
-                    continue
-                if stamp >= started and entry.get("status") == "active":
-                    entry["status"] = "suspended"
-                    entry["suspended_at"] = stamp
-                    changed = True
-                elif entry.get("status") == "active":
-                    del self._suspended[site_id]
-                    self._suspended_student.pop(site_id, None)
-            if changed:
-                save_plan(plan, self.directory)
         for site_id, entry in plan["sites"].items():
             was = (before.get("sites", {}).get(site_id) or {}).get("status")
             if entry.get("status") == "probation" and was != "probation":

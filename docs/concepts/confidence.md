@@ -21,22 +21,19 @@ answer.
 
 ## One definition for every provider
 
-ThinkLess ignores each provider's own confidence field for thresholding and
-computes a single normalized confidence from the probability distribution:
+When a provider supplies a probability distribution, ThinkLess uses the
+probability of the returned label or score level, `p`, and the number of
+possible answers, `k`, to compute confidence.
 
 ```text
-confidence = (k * p_max - 1) / (k - 1)
+confidence = max(0, (k * p - 1) / (k - 1))
 ```
 
-where `k` is the number of possible answers and `p_max` the probability of the
-most likely one. It is the formula TypeSafe documents for Jev, applied
-uniformly:
-
-- 0 for a uniform distribution, 1 when all probability sits on one answer.
-- For a yes/no question it reduces to `2 * max(p, 1 - p) - 1`. A threshold of
-  0.8 therefore requires `p >= 0.9`, and 0.5 requires `p >= 0.75`.
-- For a large choice it is close to `p_max`: with 77 options, `p_max = 0.8`
-  gives a confidence of 0.797.
+If the provider returns its most likely answer, this agrees with the Jev
+formula above. A sampled answer can have much less probability. For example,
+when an LLM returns `true` at 4% probability, its yes/no confidence is zero.
+A threshold of 0.8 requires at least 90% probability on the returned boolean.
+With 77 choices, a returned label at 80% probability has confidence 0.797.
 
 Providers that emit independent per-label scores (GLiNER's sigmoid outputs)
 have their scores normalized into a distribution first. The provider's own
@@ -70,9 +67,10 @@ Set thresholds by the cost of a wrong answer, then verify them on data.
 
 Thresholds resolve in this order:
 
-1. `threshold=` on the question itself.
-2. `Engine(thresholds={"name": value})`.
-3. `Engine(threshold=...)`, default 0.8.
+1. `Engine(thresholds={"name@provider": value})`.
+2. `threshold=` on the question itself.
+3. `Engine(thresholds={"name": value})`.
+4. `Engine(threshold=...)`, default 0.8.
 
 ## What happens below threshold
 

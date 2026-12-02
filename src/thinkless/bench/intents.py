@@ -158,6 +158,18 @@ class ChoiceEvaluation(BaseModel):
     def latency_p50_ms(self) -> float:
         return percentile(self.latencies_ms, 50)
 
+    def calibration(self) -> tuple[list[ThresholdPoint], float | None]:
+        """Sweep over all inputs and measure calibration error on scored answers."""
+        scored = [
+            (score, hit)
+            for score, hit in zip(self.confidences, self.correct, strict=True)
+            if score is not None
+        ]
+        if not scored:
+            return [], None
+        error = expected_calibration_error([s for s, _ in scored], [hit for _, hit in scored])
+        return threshold_sweep(self.confidences, self.correct), error
+
 
 def evaluate_question(
     provider: DecisionProvider,
@@ -355,15 +367,11 @@ def run_intents_benchmark(
 
         evaluation = evaluate_choice(provider, question, sample, progress=tick)
         evaluations[name] = evaluation
-        calibrated = all(c is not None for c in evaluation.confidences)
-        confidences = [c if c is not None else 1.0 for c in evaluation.confidences]
-        sweep = threshold_sweep(confidences, evaluation.correct) if calibrated else []
+        sweep, ece = evaluation.calibration()
         reports[name] = ProviderEval(
             provider=name,
             accuracy=round(evaluation.accuracy, 4),
-            ece=round(expected_calibration_error(confidences, evaluation.correct), 4)
-            if calibrated
-            else None,
+            ece=round(ece, 4) if ece is not None else None,
             latency_p50_ms=round(evaluation.latency_p50_ms, 2),
             latency_p95_ms=round(percentile(evaluation.latencies_ms, 95), 2),
             mean_input_tokens=round(sum(evaluation.input_tokens) / len(sample), 1),

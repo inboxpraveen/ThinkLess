@@ -23,7 +23,9 @@ from pydantic import BaseModel
 
 from .._json import jsonable
 from ..decision import Decision
-from ..engine import Engine
+from ..engine import Engine, Run
+from ..limits import SpendLimit, _run_limit
+from ..pricing import LOCAL_PROVIDERS
 from ..questions import Kind, Question
 from ..tracing.tracer import REDACTED
 from .compare import agree
@@ -139,6 +141,25 @@ def _comparable_value(question: Question, side: dict[str, Any]) -> Any:
     return side.get("value")
 
 
+def _run_cost(engine: Engine, run: Run) -> tuple[float, bool]:
+    """Sum all attempted providers, including paid attempts before a fallback or failure."""
+    local = {
+        provider.name for provider in engine.providers if provider.price_key in LOCAL_PROVIDERS
+    }
+    known = True
+    cost = 0.0
+    for span in run.spans:
+        attrs = span["attributes"]
+        cost += float(attrs.get("cost_usd") or 0.0)
+        if (
+            span["kind"] in ("attempt", "llm")
+            and not attrs.get("skipped")
+            and attrs.get("call_count") != 0
+        ):
+            known = known and bool(attrs.get("cost_known", span["name"] in local))
+    return cost, known
+
+
 def _fingerprint(state: Any) -> str:
     payload = json.dumps(jsonable(state), sort_keys=True, ensure_ascii=False, default=str)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
@@ -219,6 +240,7 @@ class Shadow:
         self.background = background
         self.max_pending = max_pending
         self.max_cost_usd = max_cost_usd
+        self._budget = SpendLimit(max_cost_usd) if max_cost_usd is not None else None
         self.capture_content = (
             engine.tracer.capture_content if capture_content is None else capture_content
         )
@@ -265,8 +287,11 @@ class Shadow:
         """
         key = name or question.key
         if isinstance(primary, Engine):
-            decision = primary.decide(state, question, name=key)
-            self._submit(state, question, key, side_from_decision(decision))
+            with primary.run("shadow_primary") as run:
+                decision = primary.decide(state, question, name=key)
+            side = side_from_decision(decision)
+            side["cost_usd"], side["cost_known"] = _run_cost(primary, run)
+            self._submit(state, question, key, side)
             return decision
         started = time.perf_counter()
         result = primary()
@@ -287,8 +312,11 @@ class Shadow:
         """Async form of :meth:`compare` for a coroutine-returning primary."""
         key = name or question.key
         if isinstance(primary, Engine):
-            decision = await primary.adecide(state, question, name=key)
-            self._submit(state, question, key, side_from_decision(decision))
+            with primary.run("shadow_primary") as run:
+                decision = await primary.adecide(state, question, name=key)
+            side = side_from_decision(decision)
+            side["cost_usd"], side["cost_known"] = _run_cost(primary, run)
+            self._submit(state, question, key, side)
             return decision
         started = time.perf_counter()
         result = await primary()
@@ -315,6 +343,8 @@ class Shadow:
         side: dict[str, Any]
         if isinstance(value, Decision):
             side = side_from_decision(value)
+            if cost_usd is not None:
+                side.update(cost_usd=cost_usd, cost_known=True)
         else:
             side = {
                 "source": "observed",
@@ -440,7 +470,11 @@ class Shadow:
         to_value: Callable[[Any], Any] | None,
     ) -> dict[str, Any]:
         if isinstance(result, Decision) and to_value is None:
-            return side_from_decision(result, source="callable")
+            side = side_from_decision(result, source="callable")
+            if cost_usd is not None:
+                price = _cost(cost_usd, result)
+                side.update(cost_usd=price, cost_known=price is not None)
+            return side
         value = to_value(result) if to_value is not None else result
         return {
             "source": "callable",
@@ -466,8 +500,8 @@ class Shadow:
         try:
             side = self._side(result, latency_ms, cost_usd, to_value)
             self._submit(pick(args, kwargs), question, key, side)
-        except Exception:
-            logger.exception("shadow could not record a call to %s", key)
+        except Exception as exc:
+            logger.warning("shadow could not record a call to %s: %s", key, self._error(exc))
             with self._lock:
                 self._stats.errors += 1
 
@@ -482,7 +516,7 @@ class Shadow:
             if self.sample < 1.0 and self._random.random() >= self.sample:
                 self._stats.skipped += 1
                 return
-            if self.max_cost_usd is not None and self._stats.spent_usd >= self.max_cost_usd:
+            if self._budget is not None and self._budget.exhausted:
                 self._stats.capped += 1
                 return
             if self._executor is not None and len(self._pending) >= self.max_pending:
@@ -513,6 +547,15 @@ class Shadow:
             self._pending.discard(future)
 
     def _run(self, state: Any, question: Question, key: str, primary: dict[str, Any]) -> None:
+        if self._budget is not None:
+            if self._budget.exhausted:
+                # This worker can start long after the call was sampled.
+                with self._lock:
+                    self._stats.capped += 1
+                return
+            # _submit runs each job inside a fresh Context, including inline jobs.
+            # The engine enforces this shared budget during the candidate run only.
+            _run_limit.set((self._budget,))
         record: dict[str, Any] = {
             "v": SCHEMA_VERSION,
             "ts": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
@@ -523,30 +566,44 @@ class Shadow:
             "state_sha": _fingerprint(state),
             "primary": primary,
         }
+        run = None
         try:
             with self.engine.run(self.name, shadow=True, question=key) as run:
                 decision = self.engine.decide(state, question, name=key)
-            # The whole cascade, including paid attempts that were not accepted.
-            spent = run.summary().cost_usd
         except Exception as exc:
-            logger.warning("shadow run for %s failed: %s", key, exc)
-            record["shadow"] = {"source": "engine", "error": f"{type(exc).__name__}: {exc}"}
+            error = self._error(exc)
+            spent, known = _run_cost(self.engine, run) if run is not None else (0.0, False)
+            if not known and self._budget is not None:
+                self._budget.record_unknown_cost()
+            logger.warning("shadow run for %s failed: %s", key, error)
+            record["shadow"] = {
+                "source": "engine",
+                "error": error,
+                "cost_usd": spent,
+                "cost_known": known,
+                "attempts": [
+                    {"provider": span["name"], "plane": span["plane"], "reason": "called"}
+                    for span in (run.spans if run is not None else [])
+                    if span["kind"] == "attempt"
+                    and not span["attributes"].get("skipped")
+                    and span["attributes"].get("call_count") != 0
+                ],
+            }
             record["agree"] = None
             with self._lock:
                 self._stats.errors += 1
+                self._stats.spent_usd += spent
             self._write(record)
             return
         side = side_from_decision(decision)
+        spent, known = _run_cost(self.engine, run)
+        if not known and self._budget is not None:
+            self._budget.record_unknown_cost()
         side["cost_usd"] = spent
+        side["cost_known"] = known
         agreed, fields = agree(
             question, _comparable_value(question, primary), _comparable_value(question, side)
         )
-        if not self.capture_content and question.kind is Kind.EXTRACT:
-            # Extracted values are user content; keep only whether they agree.
-            primary["value"] = REDACTED if primary.get("value") is not None else None
-            side["value"] = REDACTED if side.get("value") is not None else None
-            for attempt in side["attempts"]:
-                attempt["value"] = REDACTED if attempt["value"] is not None else None
         record["shadow"] = side
         record["agree"] = agreed
         if fields is not None:
@@ -556,8 +613,17 @@ class Shadow:
             self._stats.recorded += 1
         self._write(record)
 
+    def _error(self, exc: Exception) -> str:
+        name = type(exc).__name__
+        return f"{name}: {exc}" if self.capture_content else name
+
     def _write(self, record: dict[str, Any]) -> None:
+        if not self.capture_content and record["kind"] == Kind.EXTRACT.value:
+            for side in (record["primary"], record["shadow"]):
+                for answer in (side, *side.get("attempts", ())):
+                    if answer.get("value") is not None:
+                        answer["value"] = REDACTED
         try:
             self.log.write(record)
-        except Exception:
-            logger.exception("shadow log write failed")
+        except Exception as exc:
+            logger.warning("shadow log write failed: %s", self._error(exc))

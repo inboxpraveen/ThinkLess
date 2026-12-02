@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from typing import Any, TypeVar, overload
 
 from .._json import jsonable
+from ..settings import Settings
 from .span import Span, _current_span, _current_tracer, current_tracer, new_span_id, new_trace_id
 
 __all__ = ["REDACTED", "Tracer", "jsonable", "tool"]
@@ -33,9 +34,13 @@ class Tracer:
     Sink failures are logged and never propagate into application code.
     """
 
-    def __init__(self, sinks: Sequence[Any] | None = None, *, capture_content: bool = True) -> None:
+    def __init__(
+        self, sinks: Sequence[Any] | None = None, *, capture_content: bool | None = None
+    ) -> None:
         self.sinks: list[Any] = list(sinks or [])
-        self.capture_content = capture_content
+        self.capture_content = (
+            Settings().capture_content if capture_content is None else capture_content
+        )
 
     def add_sink(self, sink: Any) -> None:
         self.sinks.append(sink)
@@ -64,7 +69,7 @@ class Tracer:
         try:
             yield span
         except BaseException as exc:
-            span.fail(exc)
+            span.fail(exc if self.capture_content else type(exc).__name__)
             raise
         finally:
             span.finish()

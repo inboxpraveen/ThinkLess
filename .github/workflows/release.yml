@@ -11,6 +11,10 @@ permissions:
   contents: read
 
 jobs:
+  ci:
+    name: Verify tagged commit
+    uses: ./.github/workflows/ci.yml
+
   build:
     name: Build and check
     runs-on: ubuntu-latest
@@ -38,6 +42,14 @@ jobs:
           /tmp/smoke/bin/thinkless doctor
           /tmp/smoke/bin/python examples/01_rules_only.py
           /tmp/smoke/bin/thinkless habits demo
+      - name: Run the shipped tests from the source archive
+        run: |
+          wheel=(dist/*.whl)
+          /tmp/smoke/bin/python -m pip install "${wheel[0]}[dev,openai,anthropic,otel]"
+          mkdir "$RUNNER_TEMP/sdist"
+          tar -xzf dist/*.tar.gz -C "$RUNNER_TEMP/sdist"
+          cd "$RUNNER_TEMP"/sdist/thinkless-*
+          /tmp/smoke/bin/python -m pytest
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist
@@ -45,7 +57,7 @@ jobs:
 
   publish:
     name: Publish to PyPI
-    needs: build
+    needs: [ci, build]
     runs-on: ubuntu-latest
     environment: pypi
     permissions:

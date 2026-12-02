@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 from ..._json import jsonable
 from ..._version import __version__
 from ...engine import Engine
+from ...errors import ConfigurationError
 from ...limits import SpendLimit
 from ...providers.base import DecisionProvider
 from ...questions import Question
@@ -252,7 +253,13 @@ def run_benchmark(
     """
     limit_usd = SpendLimit(max_cost_usd)
     engine = Engine([provider], threshold=0.0, tracer=Tracer(), spend_limit=limit_usd)
-    provider.warmup()
+    model_to_price = provider.required_price_model
+    if engine.prices.missing_price(provider.price_key, model_to_price):
+        raise ConfigurationError(
+            f"The benchmark spend cap needs a price for {provider.price_key}/{model_to_price}. "
+            "Configure THINKLESS_PRICING before running it."
+        )
+    engine.warmup()
     results: dict[str, TaskResult] = {}
     model: str | None = None
     for task in load_tasks(tasks):

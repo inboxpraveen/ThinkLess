@@ -48,6 +48,17 @@ def test_errors_are_recorded_and_reraised() -> None:
     assert "KeyError" in memory.spans[0].error
 
 
+def test_tracer_honors_content_environment_and_explicit_override(monkeypatch) -> None:
+    monkeypatch.setenv("THINKLESS_CAPTURE_CONTENT", "false")
+    memory = MemorySink()
+    tracer = Tracer([memory])
+    with pytest.raises(ValueError), tracer.span("run", "example"):
+        raise ValueError("private input")
+    assert not tracer.capture_content
+    assert memory.spans[0].error == "ValueError"
+    assert Tracer(capture_content=True).capture_content
+
+
 def test_jsonl_sink_writes_one_file_per_trace(tmp_path) -> None:
     sink = JSONLSink(tmp_path)
     tracer = Tracer([sink])

@@ -7,6 +7,7 @@ import threading
 import time
 from collections.abc import Mapping, Sequence
 from concurrent.futures import Future
+from concurrent.futures import TimeoutError as FutureTimeoutError
 from typing import Any
 
 from ..errors import ConfigurationError
@@ -80,8 +81,12 @@ class Batched(DecisionProvider):
         self.calls_batched = 0
         self._queue: queue.SimpleQueue[Any] = queue.SimpleQueue()
         self._worker: threading.Thread | None = None
-        self._lock = threading.Lock()
+        self._lock = threading.Condition()
+        self._bulk_calls = 0
+        self._worker_busy = False
         self._closed = False
+        self._close_inner = False
+        self._inner_closed = False
 
     # The engine passes settled decisions only to providers that take them,
     # and a batch has no single context to pass.
@@ -94,6 +99,10 @@ class Batched(DecisionProvider):
     def supports(self, question: Question) -> bool:
         return self.inner.supports(question)
 
+    @property
+    def required_price_model(self) -> str | None:
+        return self.inner.required_price_model
+
     def warmup(self) -> None:
         self.inner.warmup()
 
@@ -104,17 +113,32 @@ class Batched(DecisionProvider):
                 raise RuntimeError(f"{self.name} is closed")
             self._start()
             self._queue.put((state, questions, future))
-        return future.result(timeout=self.timeout_s)
+        try:
+            return future.result(timeout=self.timeout_s)
+        except FutureTimeoutError:
+            future.cancel()  # skip queued work whose caller has gone away
+            raise
 
     def answer_batch(self, items: Sequence[BatchItem]) -> list[ProviderResult]:
-        # Already a batch (Engine.decide_batch): no queue needed.
-        return self.inner.answer_batch(items)
+        # A bulk request is already batched. Let the provider size its own forward passes.
+        with self._lock:
+            if self._closed:
+                raise RuntimeError(f"{self.name} is closed")
+            self._bulk_calls += 1
+        try:
+            return self.inner.answer_batch(items)
+        finally:
+            with self._lock:
+                self._bulk_calls -= 1
+                self._lock.notify_all()
+            self._finish_close()
 
     def _start(self) -> None:
-        if self._worker is None or not self._worker.is_alive():
+        if not self._worker_busy:
             self._worker = threading.Thread(
                 target=self._run, name=f"thinkless-batch-{self.name}", daemon=True
             )
+            self._worker_busy = True
             self._worker.start()
 
     def _collect(self, first: Any) -> tuple[list[Any], bool]:
@@ -137,6 +161,15 @@ class Batched(DecisionProvider):
         return pending, False
 
     def _run(self) -> None:
+        try:
+            self._process_queue()
+        finally:
+            with self._lock:
+                self._fail_waiting(RuntimeError(f"{self.name} batch worker stopped"))
+                self._worker_busy = False
+            self._finish_close()
+
+    def _process_queue(self) -> None:
         stopping = False
         while not stopping:
             first = self._queue.get()
@@ -170,8 +203,6 @@ class Batched(DecisionProvider):
                         future.set_exception(exc)
                 if not isinstance(exc, Exception):
                     raise
-        # Calls queued behind the stop are failed rather than left waiting.
-        self._fail_waiting(RuntimeError(f"{self.name} is closed"))
 
     def _fail_waiting(self, error: Exception) -> None:
         while True:
@@ -182,27 +213,46 @@ class Batched(DecisionProvider):
             if item is not _STOP and item[2].set_running_or_notify_cancel():
                 item[2].set_exception(error)
 
-    def stop(self, timeout_s: float = 10.0) -> None:
+    def stop(self, timeout_s: float | None = 10.0) -> None:
         """Finish the batch in progress, fail queued calls and end the worker thread.
 
         The wrapped provider stays loaded; :meth:`close` also closes it.
         """
+        deadline = None if timeout_s is None else time.monotonic() + timeout_s
         with self._lock:
-            if self._closed:
-                return
-            self._closed = True
+            if not self._closed:
+                self._closed = True
+                self._fail_waiting(RuntimeError(f"{self.name} is closed"))
+                self._queue.put(_STOP)
             worker = self._worker
-            self._queue.put(_STOP)
         if worker is not None:
             worker.join(timeout_s)
             if worker.is_alive():
                 logger.warning(
                     "%s: the batch worker did not stop within %.0f s", self.name, timeout_s
                 )
-        self._fail_waiting(RuntimeError(f"{self.name} is closed"))
+        with self._lock:
+            remaining = None if deadline is None else max(0.0, deadline - time.monotonic())
+            if not self._lock.wait_for(lambda: self._bulk_calls == 0, timeout=remaining):
+                logger.warning("%s: a bulk call is still running at shutdown", self.name)
 
     def close(self) -> None:
+        with self._lock:
+            self._close_inner = True
         self.stop()
+        self._finish_close()
+
+    def _finish_close(self) -> None:
+        with self._lock:
+            if (
+                not self._closed
+                or not self._close_inner
+                or self._inner_closed
+                or self._worker_busy
+                or self._bulk_calls
+            ):
+                return
+            self._inner_closed = True
         self.inner.close()
 
     def __repr__(self) -> str:

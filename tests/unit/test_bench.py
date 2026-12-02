@@ -73,6 +73,15 @@ def test_cascade_simulation() -> None:
     assert points[1.01].llm_share == 1.0
 
 
+def test_threshold_sweep_routes_abstentions_to_the_fallback_at_zero() -> None:
+    (point,) = threshold_sweep(
+        [0.0, None], [False, False], fallback_correct=[False, True], thresholds=[0.0]
+    )
+    assert point.coverage == 0.5
+    assert point.accuracy == 0.0
+    assert point.cascade_accuracy == 0.5
+
+
 def test_support_benchmark_end_to_end(tmp_path) -> None:
     def factory(tracer):
         return Engine([support_rules(), Oracle()], llm=ScriptedLLM(_reply), tracer=tracer)

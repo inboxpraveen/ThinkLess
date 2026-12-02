@@ -72,27 +72,30 @@ class ThresholdPoint(BaseModel):
 
 
 def threshold_sweep(
-    confidences: Sequence[float],
+    confidences: Sequence[float | None],
     correct: Sequence[bool],
     fallback_correct: Sequence[bool] | None = None,
     thresholds: Sequence[float] | None = None,
 ) -> list[ThresholdPoint]:
     """Coverage and accuracy of a model across thresholds.
 
-    With ``fallback_correct``, also reports the accuracy of a cascade that
-    sends every input below threshold to the fallback.
+    An input without a confidence stays in the coverage denominator and goes
+    to the fallback at every threshold, including zero.
     """
     grid = thresholds or [round(x * 0.05, 2) for x in range(0, 20)] + [0.97, 0.99]
     points = []
     n = len(confidences)
     for threshold in grid:
-        accepted = [i for i in range(n) if confidences[i] >= threshold]
+        accepted = [
+            i for i, score in enumerate(confidences) if score is not None and score >= threshold
+        ]
         coverage = len(accepted) / n if n else 0.0
         accuracy = sum(correct[i] for i in accepted) / len(accepted) if accepted else None
         cascade = None
         if fallback_correct is not None and n:
             hits = sum(
-                correct[i] if confidences[i] >= threshold else fallback_correct[i] for i in range(n)
+                correct[i] if score is not None and score >= threshold else fallback_correct[i]
+                for i, score in enumerate(confidences)
             )
             cascade = hits / n
         points.append(

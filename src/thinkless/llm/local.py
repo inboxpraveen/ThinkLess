@@ -94,7 +94,7 @@ class TransformersLLM(LLM):
             started = time.perf_counter()
             ensure_downloaded(self.model)
             tokenizer = AutoTokenizer.from_pretrained(self.model)
-            model: Any = AutoModelForCausalLM.from_pretrained(self.model, dtype=dtype)
+            model: Any = AutoModelForCausalLM.from_pretrained(self.model, torch_dtype=dtype)
             model.to(device)
             model.eval()
             config: Any = copy.deepcopy(model.generation_config)

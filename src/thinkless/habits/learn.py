@@ -15,15 +15,19 @@ LLM and say how many more calls they need.
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import random
+import shutil
+import sys
 import tempfile
 import threading
 import time
+import uuid
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -43,8 +47,8 @@ from .gate import (
     select_threshold,
 )
 from .sites import SiteProfile, discover
-from .student import SiteModel, TrainingStopped
-from .wire import agrees
+from .student import SiteModel, TrainingStopped, sync_directory
+from .wire import fingerprint
 
 __all__ = [
     "PLAN_SCHEMA",
@@ -59,7 +63,7 @@ __all__ = [
 
 logger = get_logger("habits.learn")
 
-PLAN_SCHEMA = "thinkless-habits-plan/1"
+PLAN_SCHEMA = "thinkless-habits-plan/2"
 LOCK_STALE_S = 1800.0
 PLAN_REPLACE_TRIES = 40
 
@@ -119,14 +123,12 @@ def _lock_is_stale(lock: Path) -> bool:
         text = lock.read_text(encoding="utf-8", errors="replace").strip()
     except OSError:
         return True
-    if age > LOCK_STALE_S:
-        return True
     pid, _, host = text.partition(" ")
     if not pid.isdigit():
         # Just created; the owner has not written its id yet.
         return age > 60.0
     if host != _host():
-        return False
+        return age > LOCK_STALE_S
     if int(pid) == os.getpid():
         # A restarted container often gets its old process id back (1, say).
         return str(lock) not in _HELD
@@ -142,7 +144,16 @@ def _host() -> str:
 @contextmanager
 def _learning_lock(directory: Path) -> Iterator[None]:
     """One learning run per directory at a time, across processes."""
-    directory.mkdir(parents=True, exist_ok=True)
+    directory = directory.resolve()
+    # Hold the OS lock through cleanup. Two workers reclaiming the same
+    # abandoned marker must never unlink each other's newly acquired lock.
+    with _file_lock(directory / ".learning.guard", wait=False), _learning_marker(directory):
+        yield
+
+
+@contextmanager
+def _learning_marker(directory: Path) -> Iterator[None]:
+    """Honor running learners from older installations that use the PID marker."""
     lock = directory / ".learning.lock"
     for _ in range(2):
         try:
@@ -167,6 +178,56 @@ def _learning_lock(directory: Path) -> Iterator[None]:
         os.close(handle)
         lock.unlink(missing_ok=True)
         _HELD.discard(str(lock))
+
+
+@contextmanager
+def _file_lock(path: Path, *, wait: bool = True) -> Iterator[None]:
+    """The OS owns the lock for this open handle and releases it on process exit."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a+b") as handle:
+        handle.seek(0)
+        try:
+            if sys.platform == "win32":
+                import msvcrt
+
+                msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK if wait else msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(handle, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            if wait or exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                raise
+            raise LearningInProgressError(f"another process is learning in {path.parent}") from exc
+        yield
+
+
+def plan_lock(directory: Path) -> AbstractContextManager[None]:
+    """Serialize short publications and suspensions across workers."""
+    return _file_lock(directory / ".plan.lock")
+
+
+def reset_plan(directory: Path, *, calls: bool) -> None:
+    """Forget a plan before removing its students, without racing a publisher."""
+    with _learning_lock(directory), plan_lock(directory):
+        (directory / "plan.json").unlink(missing_ok=True)
+        sync_directory(directory)
+        models = directory / "models"
+        if models.exists():
+            shutil.rmtree(models)
+        records = directory / "calls"
+        if calls and records.exists():
+            # Rotate first so deletion cannot swallow a new worker's append.
+            retired = directory / f".reset-calls-{uuid.uuid4().hex}"
+            for attempt in range(PLAN_REPLACE_TRIES):
+                try:
+                    records.rename(retired)
+                    break
+                except PermissionError:
+                    if attempt == PLAN_REPLACE_TRIES - 1:
+                        raise
+                    time.sleep(0.05)
+            shutil.rmtree(retired)
 
 
 @dataclass(frozen=True)
@@ -327,15 +388,6 @@ def _serving(entry: Mapping[str, Any]) -> bool:
     )
 
 
-def _next_model(site_id: str, before: Mapping[str, Any]) -> str:
-    stem = str(before.get("student") or "")
-    try:
-        version = int(stem.rsplit("-", 1)[1]) + 1 if stem.startswith(site_id) else 1
-    except (IndexError, ValueError):
-        version = 1
-    return f"{site_id}-{version}"
-
-
 def _newest_within(
     site: SiteProfile, options: LearnOptions, needed: int
 ) -> tuple[list[Observation], list[str]]:
@@ -405,7 +457,8 @@ def _train_and_gate(
         scores = [scores[i] for i in recent]
         agreed = [agreed[i] for i in recent]
     gate = select_threshold(scores, agreed, target=options.target, confidence=options.confidence)
-    stem = _next_model(site.id, before)
+    # Workers can miss an intervening reset, so a published name is never reused.
+    stem = f"{site.id}-{uuid.uuid4().hex}"
     model.save(root / "models" / stem)
     entry["student"] = stem
     entry["trained_on"] = len(answered)
@@ -453,12 +506,13 @@ def _confirm(
     outcomes: list[bool] = []
     for observation in site.observations:
         local = observation.local or {}
-        output = observation.output
-        if not observation.teacher or output is None or (observation.ts or "") <= since:
+        if (observation.ts or "") <= since:
             continue
         if local.get("student") != student or not local.get("confident"):
             continue
-        outcomes.append(agrees(local.get("fields") or {}, output.fields))
+        agreement = observation.agreement
+        if agreement is not None:
+            outcomes.append(agreement)
     needed = _confirm_size(options)
     kept = ("student", "threshold", "evidence", "probation_since", "trained_on", "learned_at")
     if len(outcomes) < needed:
@@ -561,7 +615,6 @@ def learn_sites(
                 entry[key] = before.get(key)
             entry["reason"] = before.get("reason")
             entry["candidate"] = waiting
-    _prune_models(root, entries)
     return {
         "schema": PLAN_SCHEMA,
         "created_at": _now(),
@@ -593,6 +646,8 @@ def save_plan(plan: Mapping[str, Any], directory: str | Path) -> Path:
     try:
         with os.fdopen(handle, "w", encoding="utf-8") as out:
             out.write(json.dumps(plan, indent=2, ensure_ascii=False))
+            out.flush()
+            os.fsync(out.fileno())
         for attempt in range(PLAN_REPLACE_TRIES):
             try:
                 tmp.replace(path)
@@ -601,12 +656,19 @@ def save_plan(plan: Mapping[str, Any], directory: str | Path) -> Path:
                 if attempt == PLAN_REPLACE_TRIES - 1:
                     raise
                 time.sleep(0.05)
+        sync_directory(path.parent)
     finally:
         tmp.unlink(missing_ok=True)
     return path
 
 
-def _keep_suspensions(plan: dict[str, Any], current: Mapping[str, Any] | None, since: str) -> None:
+def _keep_suspensions(
+    plan: dict[str, Any],
+    current: Mapping[str, Any] | None,
+    since: str,
+    *,
+    previous: Mapping[str, Any] | None = None,
+) -> None:
     """Carry over suspensions written while a learning run was busy.
 
     A process whose audits fail writes ``suspended`` into the plan without
@@ -618,7 +680,11 @@ def _keep_suspensions(plan: dict[str, Any], current: Mapping[str, Any] | None, s
         stamp = str(now.get("suspended_at") or "")
         if entry is None or now.get("status") != "suspended" or stamp < since:
             continue
-        if entry.get("status") == "active" and entry.get("student") == now.get("student"):
+        before = ((previous or {}).get("sites") or {}).get(site_id, {})
+        if entry.get("status") == "active" and now.get("student") in (
+            entry.get("student"),
+            before.get("student"),
+        ):
             entry["status"] = "suspended"
             entry["suspended_at"] = now["suspended_at"]
             entry["reason"] = now.get("reason") or entry.get("reason")
@@ -626,10 +692,21 @@ def _keep_suspensions(plan: dict[str, Any], current: Mapping[str, Any] | None, s
 
 def load_plan(directory: str | Path) -> dict[str, Any] | None:
     path = Path(directory) / "plan.json"
-    if not path.exists():
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
         return None
-    data: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
-    if data.get("schema") != PLAN_SCHEMA:
+    data: dict[str, Any] = json.loads(raw)
+    if data.get("schema") == "thinkless-habits-plan/1":
+        # Old named sites pooled different contracts. Anonymous sites already
+        # incorporated the contract in their identity and can continue serving.
+        data["sites"] = {
+            key: entry
+            for key, entry in data["sites"].items()
+            if entry["base"] != fingerprint(["named", entry["name"], entry["model"]])
+        }
+        data["schema"] = PLAN_SCHEMA
+    elif data.get("schema") != PLAN_SCHEMA:
         return None
     return data
 
@@ -688,9 +765,10 @@ def learn(
         if cancel is not None and cancel.is_set():
             raise LearningCancelledError("learning was stopped")
         started = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
-        plan = learn_sites(
-            discover(observations), root, options, previous=load_plan(root), cancel=cancel
-        )
-        _keep_suspensions(plan, load_plan(root), started)
-        save_plan(plan, root)
+        previous = load_plan(root)
+        plan = learn_sites(discover(observations), root, options, previous=previous, cancel=cancel)
+        with plan_lock(root):
+            _keep_suspensions(plan, load_plan(root), started, previous=previous)
+            save_plan(plan, root)
+        _prune_models(root, plan["sites"])
     return plan

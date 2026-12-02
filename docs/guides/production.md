@@ -69,9 +69,9 @@ answer every input still open at their level in one call: 2 to 3 times the
 throughput of a loop over `decide_many` on a GPU, with the same answers apart
 from rare close calls (see [serving](serving.md#running-it) for measurements).
 Hosted providers are asked once per input. Pass `concurrency=8` (or what
-your rate limit allows) to ask them about several inputs at once; spend
-limits are checked before each provider level, so concurrent calls can pass
-a limit by up to that many calls' cost.
+your rate limit allows) to ask them about several inputs at once. Each
+worker checks the budget before dispatch and charges the result before
+taking its next input. Calls already in flight can take the total past the cap.
 
 **Serve one engine to many agents.** `thinkless serve` puts an engine behind
 HTTP, with a System One compatible endpoint, and `thinkless mcp` exposes its
@@ -107,6 +107,24 @@ reason `spend_limit`), rules and local models keep answering, and
 `engine.generate` raises `SpendLimitError`. The check runs before each paid
 call, so the call that crosses the limit completes. `limit.spent_usd` and
 `limit.remaining_usd` feed a dashboard.
+The LLM decider charges a truncated completion before it considers a retry.
+If that retry fails, the first completion still counts toward the budget.
+
+For a capped call to direct OpenAI, Anthropic, or hosted System One, configure
+a matching model price in the bundled table or in `THINKLESS_PRICING`. Without
+a price, decisions skip that provider with reason `unknown_price`, and
+`generate` raises before sending the request. Capped warmup runs local
+providers only.
+
+OpenRouter and custom providers can report the billed cost in their result.
+If an admitted paid call returns neither a usable cost nor a matching model
+price, its trace records `cost_source="unknown"`. Each active budget then
+blocks further paid work with reason `unknown_cost`. `spent_usd` still shows
+the known charges, `remaining_usd` is zero, and `blocked_reason` identifies
+the missing charge. A rolling budget reopens when the unpriced call leaves
+its window. For a lifetime budget, reconcile the charge and configure a
+replacement budget with the remaining allowance. Uncapped calls continue
+to run when prices are unavailable.
 
 ## Observability
 

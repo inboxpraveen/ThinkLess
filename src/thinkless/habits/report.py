@@ -16,7 +16,6 @@ from ..decision import Usage
 from ..pricing import PriceTable, default_prices
 from .calls import Observation
 from .sites import SiteProfile, discover
-from .wire import agrees
 
 __all__ = ["FieldSummary", "Report", "SiteSummary", "build_report", "estimate_cost"]
 
@@ -232,11 +231,10 @@ def _summary(
             llm_costs.append(cost)
         if observation.latency_ms is not None:
             latencies.append(observation.latency_ms)
-        local = observation.local
         if observation.answered_by == "audit":
             summary.audits += 1
-        if local and observation.output is not None:
-            agreed = agrees(local.get("fields") or {}, observation.output.fields)
+        agreed = observation.agreement
+        if agreed is not None:
             if observation.answered_by == "audit":
                 summary.audit_agreed += agreed
             else:

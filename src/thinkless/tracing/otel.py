@@ -44,6 +44,7 @@ CONTENT_KEYS = frozenset(
         "arguments",
         "result",
         "reply",
+        "value",
         "values",
     }
 )
@@ -121,7 +122,8 @@ class OTelSink:
         if span.status == "error":
             from opentelemetry.trace import Status, StatusCode
 
-            otel_span.set_status(Status(StatusCode.ERROR, span.error or "error"))
+            description = span.error if self._include_content else None
+            otel_span.set_status(Status(StatusCode.ERROR, description))
         end_ms = span.start_ms + (span.duration_ms or 0.0)
         otel_span.end(end_time=int(end_ms * 1_000_000))
 
@@ -133,21 +135,34 @@ class OTelSink:
         }
         if span.plane:
             attrs["thinkless.plane"] = span.plane
-        for key, value in span.attributes.items():
-            if key in CONTENT_KEYS and not self._include_content:
-                continue
+        attributes = span.attributes
+        if not self._include_content:
+            private = CONTENT_KEYS | span.content_keys
+            attributes = {k: v for k, v in attributes.items() if k not in private}
+        for key, value in attributes.items():
+            if key in ("decisions", "results") and not self._include_content:
+                # A missing kind (older attempt spans) may also be an extraction.
+                if not isinstance(value, list):
+                    continue
+                value = [
+                    row
+                    if row.get("kind") in ("choice", "score", "yes_no")
+                    else {k: v for k, v in row.items() if k != "value"}
+                    for row in value
+                    if isinstance(row, dict)
+                ]
             if value is None:
                 continue
             attrs[f"thinkless.{key}"] = _attr_value(value)
 
-        usage = span.attributes.get("usage") or {}
+        usage = attributes.get("usage") or {}
         is_generative = span.kind == "llm" or (span.kind == "attempt" and span.plane == "llm")
         if is_generative:
             attrs["gen_ai.operation.name"] = "chat"
-        if span.attributes.get("model"):
-            attrs["gen_ai.request.model"] = str(span.attributes["model"])
-        if span.attributes.get("provider"):
-            attrs["gen_ai.provider.name"] = str(span.attributes["provider"])
+        if attributes.get("model"):
+            attrs["gen_ai.request.model"] = str(attributes["model"])
+        if attributes.get("provider"):
+            attrs["gen_ai.provider.name"] = str(attributes["provider"])
         if usage:
             attrs["gen_ai.usage.input_tokens"] = int(usage.get("input_tokens") or 0)
             attrs["gen_ai.usage.output_tokens"] = int(usage.get("output_tokens") or 0)

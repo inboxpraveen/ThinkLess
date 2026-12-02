@@ -166,6 +166,48 @@ def test_sampling_spend_cap_and_backpressure(tmp_path) -> None:
     assert busy.stats.recorded == 2
 
 
+@pytest.mark.parametrize("billed", [0.01, None])
+def test_shadow_budget_rechecks_queued_work_and_stays_out_of_primary(tmp_path, billed) -> None:
+    started, release = threading.Event(), threading.Event()
+
+    class Paid(FakeProvider):
+        price_key = "unknown-provider"
+
+        def answer(self, state, questions):
+            result = super().answer(state, questions)
+            started.set()
+            assert release.wait(5)
+            return result.model_copy(update={"cost_usd": billed})
+
+    paid = Paid("paid", {"intent": Answer(value="refund", confidence=1.0)})
+    engine = Engine([paid], tracer=Tracer())
+    log = tmp_path / "budget.jsonl"
+    with Shadow(engine, log=log, workers=1, max_cost_usd=0.01) as shadow:
+        shadow.observe("first", INTENT, "refund")
+        assert started.wait(5)
+        for i in range(3):
+            shadow.observe(str(i), INTENT, "refund")
+        release.set()
+        shadow.flush()
+        shadow.observe("later", INTENT, "refund")
+    assert shadow.stats.capped == 4
+    assert len(paid.calls) == 1
+    (row,) = read_log(log)
+    assert row["shadow"]["cost_known"] is (billed is not None)
+    assert engine.decide("primary", INTENT).accepted
+    assert len(paid.calls) == 2
+
+
+def test_shadow_without_budget_continues_after_unpriced_call(tmp_path) -> None:
+    engine = _candidate()
+    engine.providers[0].price_key = "unknown-provider"
+    with Shadow(engine, log=tmp_path / "s.jsonl", background=False) as shadow:
+        shadow.observe("first", INTENT, "refund")
+        shadow.observe("second", INTENT, "refund")
+    assert shadow.stats.recorded == 2
+    assert shadow.stats.capped == 0
+
+
 def test_close_with_a_timeout_cancels_queued_runs(tmp_path) -> None:
     import time
 
@@ -272,6 +314,7 @@ def _synthetic_log(path, n: int, agree_every: int, confidence_split: bool = Fals
                     "plane": "model" if i % 5 else "llm",
                     "provider": "fake",
                     "confidence": conf,
+                    "cost_known": True,
                     "cost_usd": 0.0 if i % 5 else 0.0005,
                     "latency_ms": 20,
                     "attempts": [
@@ -329,6 +372,132 @@ def test_report_without_primary_cost_projects_no_saving(tmp_path) -> None:
         shadow.observe("x", INTENT, "refund")
     report = build_report(read_log(log))
     assert report.savings_per_1k_usd is None
+
+
+def test_uncertain_matches_cannot_qualify_or_save_money(tmp_path) -> None:
+    log = tmp_path / "s.jsonl"
+    engine = _candidate("refund", p=0.6)
+    with Shadow(engine, log=log, background=False) as shadow:
+        for i in range(100):
+            shadow.observe(f"ticket {i}", INTENT, "refund", cost_usd=0.001)
+    report = build_report(read_log(log), monthly_volume=100_000)
+    (q,) = report.questions
+    assert q.agreement == 1.0
+    assert q.accepted == q.accepted_compared == 0
+    assert q.accepted_agreement is None
+    assert q.ready is False
+    assert q.shadow.fast_share == 0
+    assert q.fast_agreement is None
+    assert report.rollout_cost_per_1k_usd == pytest.approx(1)
+    assert report.monthly_savings_usd == pytest.approx(0)
+
+
+def test_readiness_uses_only_comparable_accepted_answers(tmp_path) -> None:
+    log = tmp_path / "s.jsonl"
+    _synthetic_log(log, n=400, agree_every=50)
+    rows = list(read_log(log))
+    for row in rows:
+        if row["agree"]:
+            row["shadow"]["status"] = "uncertain"
+    q = build_report(rows, min_calls=8).questions[0]
+    assert q.agreement == 0.98
+    assert q.accepted_compared == 8
+    assert q.accepted_agreement == 0
+    assert q.ready is False
+
+
+def test_rollout_cost_prices_fallback_per_row_and_counts_errors(tmp_path) -> None:
+    log = tmp_path / "s.jsonl"
+    _synthetic_log(log, n=4, agree_every=100)
+    rows = list(read_log(log))
+    for i, row in enumerate(rows):
+        row["primary"]["cost_usd"] = float(i + 1)
+        row["shadow"].update(plane="model", cost_usd=0.1)
+    rows[0]["shadow"]["status"] = "accepted"
+    rows[1]["shadow"]["status"] = "uncertain"
+    rows[2]["shadow"].update(status="abstained", value=None)
+    rows[2]["agree"] = None
+    rows[3]["shadow"] = {"error": "RuntimeError", "cost_usd": 0.1, "cost_known": True}
+    report = build_report(rows, min_calls=2)
+    (q,) = report.questions
+    assert q.errors == 1
+    assert q.accepted == 1
+    assert q.shadow.fast_share == 0.25
+    assert q.ready is False
+    assert q.shadow.cost_per_1k_usd == pytest.approx(100)
+    assert report.rollout_cost_per_1k_usd == pytest.approx(2350)
+    assert report.savings_per_1k_usd == pytest.approx(150)
+    # Historical errors didn't carry a cost. A distinct, fully priced question
+    # must not turn that missing cost into an aggregate savings projection.
+    del rows[3]["shadow"]["cost_usd"]
+    rows[0]["question"] = "other"
+    report = build_report(rows, monthly_volume=500)
+    assert report.rollout_cost_per_1k_usd is None
+    assert report.monthly_savings_usd is None
+    rows[3]["shadow"]["cost_usd"] = 0.1
+    rows[3]["primary"]["cost_usd"] = None
+    report = build_report(rows, monthly_volume=500)
+    assert report.savings_per_1k_usd is None
+    assert report.primary_cost_per_1k_usd is None
+
+
+def test_missing_model_price_survives_shadow_recording(tmp_path) -> None:
+    engine = _candidate()
+    engine.providers[0].price_key = "unpriced_provider"
+    log = tmp_path / "s.jsonl"
+    with Shadow(engine, log=log, background=False) as shadow:
+        shadow.observe("test", INTENT, "refund", cost_usd=0.001)
+    (record,) = read_log(log)
+    assert record["shadow"]["cost_known"] is False
+    assert build_report([record]).savings_per_1k_usd is None
+    # Old records did not distinguish a zero price from a missing one.
+    del record["shadow"]["cost_known"]
+    assert build_report([record]).savings_per_1k_usd is None
+    record["shadow"]["cost_usd"] = 0.002
+    record["shadow"]["attempts"].append({"provider": "other", "plane": "llm"})
+    assert build_report([record]).savings_per_1k_usd is None
+    record["shadow"]["cost_usd"] = 0.0
+    for attempt in record["shadow"]["attempts"]:
+        attempt["provider"] = "gliner"
+    assert build_report([record]).savings_per_1k_usd == pytest.approx(1)
+
+
+@pytest.mark.parametrize("reason", ["unknown_price", "unknown_cost", "deadline", "spend_limit"])
+def test_skipped_llm_does_not_count_as_a_paid_attempt(reason) -> None:
+    record = {
+        "question": "intent",
+        "kind": "choice",
+        "primary": {"cost_usd": 0.001},
+        "shadow": {
+            "status": "abstained",
+            "cost_usd": 0.0,
+            "attempts": [{"provider": "llm", "plane": "llm", "reason": reason}],
+        },
+    }
+    report = build_report([record])
+    assert report.questions[0].shadow.llm_share == 0
+    assert report.rollout_cost_per_1k_usd == 1.0
+    assert report.savings_per_1k_usd == 0.0
+
+
+@pytest.mark.parametrize("failed", [True, False])
+def test_capture_off_redacts_primary_attempts_and_errors(tmp_path, caplog, failed) -> None:
+    marker = "SYNTHETIC-ORDER-72941"
+    answer = {"order": Answer(value={"order_id": marker}, confidence=1.0)}
+    candidate = FakeProvider("candidate", answer, error=ValueError(marker) if failed else None)
+    primary = Engine([FakeProvider("primary", answer)], tracer=Tracer(capture_content=False))
+    engine = Engine([candidate], tracer=Tracer(capture_content=False), on_error="raise")
+    log = tmp_path / "s.jsonl"
+    with Shadow(engine, log=log, background=False) as shadow:
+        shadow.compare(marker, ORDER, primary)
+    (record,) = read_log(log)
+    assert marker not in json.dumps(record)
+    assert record["primary"]["attempts"][0]["value"] == "[redacted]"
+    if failed:
+        assert record["shadow"]["error"] == "ValueError"
+        assert marker not in caplog.text
+    else:
+        assert record["agree"] is True
 
 
 def test_export_labels_feeds_calibration(tmp_path) -> None:

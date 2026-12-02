@@ -24,8 +24,8 @@ from pathlib import Path
 from typing import Any
 
 from ..logs import get_logger
-from .apis import APIS, CHAT, api_for_record
-from .wire import Call, Message, Output, output_from_message
+from .apis import APIS, CHAT, api_for_record, completed_output
+from .wire import Call, Message, Output, agrees, output_from_message
 
 __all__ = ["CALL_SCHEMA", "CallLog", "Observation", "iter_files", "local_answers", "read_calls"]
 
@@ -65,6 +65,13 @@ class Observation:
         """Whether the answer came from the model, so it can be learned from."""
         return self.answered_by in ("llm", "audit") and self.output is not None
 
+    @property
+    def agreement(self) -> bool | None:
+        """Compare a recorded student prediction with the completed teacher response."""
+        if self.local is None or self.answered_by not in ("llm", "audit"):
+            return None
+        return agrees(self.local.get("fields") or {}, self.output.fields if self.output else None)
+
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
@@ -79,23 +86,6 @@ class CallLog:
     def __init__(self, directory: str | Path) -> None:
         self.directory = Path(directory)
         self._lock = threading.Lock()
-        self._handle: Any = None
-        self._day: str | None = None
-        self._pid: int | None = None
-
-    def _file(self) -> Any:
-        day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-        pid = os.getpid()
-        # A forked worker gets a file of its own, not the parent's.
-        if self._handle is None or day != self._day or pid != self._pid:
-            if self._handle is not None:
-                self._handle.close()
-            self.directory.mkdir(parents=True, exist_ok=True)
-            path = self.directory / f"{day}-{pid}.jsonl"
-            self._handle = path.open("a", encoding="utf-8")
-            self._day = day
-            self._pid = pid
-        return self._handle
 
     def write(
         self,
@@ -111,10 +101,11 @@ class CallLog:
         site_name: str | None = None,
         api: str = "chat",
     ) -> None:
+        timestamp = _now()
         record = {
             "schema": CALL_SCHEMA,
             "api": api,
-            "ts": _now(),
+            "ts": timestamp,
             "host": host,
             "site": site,
             "site_name": site_name,
@@ -126,16 +117,22 @@ class CallLog:
             "agreed": agreed,
         }
         line = json.dumps(record, ensure_ascii=False, default=str)
+        path = self.directory / f"{timestamp[:10]}-{os.getpid()}.jsonl"
+        # A reset can rotate calls/ while workers run. Open for this append
+        # so Windows releases it and a Unix worker never keeps writing an unlinked file.
         with self._lock:
-            handle = self._file()
-            handle.write(line + "\n")
-            handle.flush()
+            try:
+                handle = path.open("a", encoding="utf-8")
+            except FileNotFoundError:
+                self.directory.mkdir(parents=True, exist_ok=True)
+                handle = path.open("a", encoding="utf-8")
+            with handle:
+                handle.write(line + "\n")
 
     def close(self) -> None:
+        """Wait until an append already in progress has closed its file."""
         with self._lock:
-            if self._handle is not None:
-                self._handle.close()
-                self._handle = None
+            pass
 
 
 def _slim(
@@ -176,7 +173,7 @@ def _from_record(
         return None
     site = record.get("site")
     response = record.get("response")
-    output = api.parse_response(call, response) if isinstance(response, Mapping) else None
+    output = completed_output(api, call, response)
     call, output = _slim(call, output, shared)
     cost = None
     if output is not None:

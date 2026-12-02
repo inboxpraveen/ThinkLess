@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from collections import defaultdict
 from collections.abc import Iterable, Iterator, Sequence
 from pathlib import Path
@@ -11,6 +12,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from ..bench.metrics import percentile, threshold_sweep, wilson_interval
+from ..pricing import LOCAL_PROVIDERS
 from ..questions import Kind, Question, question_from_spec
 from .compare import agree
 
@@ -26,7 +28,7 @@ __all__ = [
 ]
 
 FAST_PLANES = ("rule", "model")
-SKIPPED = ("deadline", "spend_limit")
+SKIPPED = ("deadline", "spend_limit", "unknown_price", "unknown_cost", "cancelled")
 
 
 class SideStats(BaseModel):
@@ -93,6 +95,11 @@ class QuestionReport(BaseModel):
     agreement: float | None
     agreement_low: float | None
     agreement_high: float | None
+    accepted: int = 0
+    accepted_compared: int = 0
+    accepted_agreement: float | None = None
+    accepted_agreement_low: float | None = None
+    accepted_agreement_high: float | None = None
     fast_agreement: float | None = None
     fast_agreement_low: float | None = None
     errors: int = 0
@@ -101,6 +108,7 @@ class QuestionReport(BaseModel):
     by_plane: dict[str, PlaneAgreement] = Field(default_factory=dict)
     primary_by_plane: dict[str, PlaneAgreement] = Field(default_factory=dict)
     field_agreement: dict[str, float] | None = None
+    rollout_cost_per_1k_usd: float | None = None
     savings_per_1k_usd: float | None = None
     savings_share: float | None = None
     thresholds: list[ThresholdAdvice] = Field(default_factory=list)
@@ -118,6 +126,7 @@ class ShadowReport(BaseModel):
     questions: list[QuestionReport]
     primary_cost_per_1k_usd: float | None
     shadow_cost_per_1k_usd: float | None
+    rollout_cost_per_1k_usd: float | None = None
     savings_per_1k_usd: float | None
     savings_share: float | None
     monthly_volume: int | None = None
@@ -155,39 +164,62 @@ def _comparable(question: Question | None, side: dict[str, Any]) -> Any:
     return side.get("value")
 
 
-def _side_stats(sides: Sequence[dict[str, Any]]) -> SideStats:
-    present = [s for s in sides if s and "error" not in s]
-    if not present:
+def _cost(side: dict[str, Any]) -> float | None:
+    value = side.get("cost_usd")
+    if value is None or side.get("cost_known") is False:
+        return None
+    price = float(value)
+    if not math.isfinite(price) or price < 0:
+        return None
+    if "cost_known" not in side and "status" in side:
+        # Old logs combine unpriced calls (represented by zero) with known costs.
+        # One positive total cannot establish that several paid attempts were priced.
+        attempts = side.get("attempts", [side])
+        possibly_paid = sum(
+            a.get("reason") not in SKIPPED
+            and a.get("plane") != "rule"
+            and a.get("provider") not in LOCAL_PROVIDERS
+            for a in attempts
+        )
+        if possibly_paid > 1 or (possibly_paid and price == 0):
+            return None
+    return price
+
+
+def _reached_llm(side: dict[str, Any]) -> bool:
+    return side.get("plane") == "llm" or any(
+        a.get("plane") == "llm" and a.get("reason") not in SKIPPED
+        for a in side.get("attempts") or ()
+    )
+
+
+def _accepted(side: dict[str, Any]) -> bool:
+    return "error" not in side and side.get("status") == "accepted"
+
+
+def _side_stats(sides: Sequence[dict[str, Any]], *, candidate: bool = False) -> SideStats:
+    if not sides:
         return SideStats()
-    costs = [float(s["cost_usd"]) for s in present if s.get("cost_usd") is not None]
-    latencies = [float(s["latency_ms"]) for s in present if s.get("latency_ms") is not None]
-    planes = [s.get("plane") for s in present if "status" in s]
+    costs = [cost for side in sides if (cost := _cost(side)) is not None]
+    latencies = [float(s["latency_ms"]) for s in sides if s.get("latency_ms") is not None]
+    typed = sides if candidate else [s for s in sides if "status" in s]
     stats = SideStats(
-        calls=len(present),
-        cost_known=len(costs) / len(present),
+        calls=len(sides),
+        cost_known=len(costs) / len(sides),
         cost_per_1k_usd=sum(costs) / len(costs) * 1000 if costs else None,
         latency_p50_ms=percentile(latencies, 50) if latencies else None,
         latency_p95_ms=percentile(latencies, 95) if latencies else None,
     )
-    if planes:
+    if typed:
         counts: dict[str, int] = defaultdict(int)
-        for plane in planes:
+        for side in typed:
+            plane = side.get("plane") if _accepted(side) else None
             counts[plane or "unresolved"] += 1
-        stats.planes = {plane: n / len(planes) for plane, n in sorted(counts.items())}
-        stats.fast_share = sum(counts.get(p, 0) for p in FAST_PLANES) / len(planes)
-        reached_llm = sum(
-            1
-            for s in present
-            if "status" in s
-            and (
-                s.get("plane") == "llm"
-                or any(
-                    a.get("plane") == "llm" and a.get("reason") not in SKIPPED
-                    for a in s.get("attempts") or ()
-                )
-            )
-        )
-        stats.llm_share = reached_llm / len(planes)
+        stats.planes = {plane: n / len(typed) for plane, n in sorted(counts.items())}
+        stats.fast_share = sum(
+            _accepted(s) and s.get("plane") in FAST_PLANES and not _reached_llm(s) for s in typed
+        ) / len(typed)
+        stats.llm_share = sum(_reached_llm(s) for s in typed) / len(typed)
     return stats
 
 
@@ -252,11 +284,18 @@ def _question_report(
     kind = str(records[-1].get("kind", ""))
     errors = sum(1 for r in records if "error" in (r.get("shadow") or {}))
     outcomes: list[bool] = []
+    accepted_outcomes: list[bool] = []
+    fast: list[bool] = []
+    rollout_costs: list[float] = []
     by_plane: dict[str, list[bool]] = defaultdict(list)
     primary_by_plane: dict[str, list[bool]] = defaultdict(list)
     fields: dict[str, list[bool]] = defaultdict(list)
     for record in records:
         shadow, primary = record.get("shadow") or {}, record.get("primary") or {}
+        candidate_cost = _cost(shadow)
+        fallback_cost = 0.0 if _accepted(shadow) else _cost(primary)
+        if candidate_cost is not None and fallback_cost is not None:
+            rollout_costs.append(candidate_cost + fallback_cost)
         if "error" in shadow:
             continue
         agreed = record.get("agree")
@@ -267,8 +306,12 @@ def _question_report(
         if agreed is None:
             continue
         outcomes.append(bool(agreed))
-        by_plane[shadow.get("plane") or "unresolved"].append(bool(agreed))
-        if "status" in primary:
+        if _accepted(shadow):
+            accepted_outcomes.append(bool(agreed))
+            by_plane[shadow.get("plane") or "unresolved"].append(bool(agreed))
+            if shadow.get("plane") in FAST_PLANES and not _reached_llm(shadow):
+                fast.append(bool(agreed))
+        if _accepted(primary):
             primary_by_plane[primary.get("plane") or "unresolved"].append(bool(agreed))
         for name, ok in (record.get("fields") or {}).items():
             fields[name].append(bool(ok))
@@ -276,30 +319,41 @@ def _question_report(
     compared = len(outcomes)
     hits = sum(outcomes)
     low, high = wilson_interval(hits, compared) if compared else (None, None)
-    fast = [ok for plane in FAST_PLANES for ok in by_plane.get(plane, [])]
     fast_low = wilson_interval(sum(fast), len(fast))[0] if fast else None
+    compared_accepted = len(accepted_outcomes)
+    accepted_hits = sum(accepted_outcomes)
+    accepted_rate = accepted_hits / compared_accepted if compared_accepted else None
+    accepted_low, accepted_high = (
+        wilson_interval(accepted_hits, compared_accepted) if compared_accepted else (None, None)
+    )
 
     primary_stats = _side_stats([r.get("primary") or {} for r in records])
-    shadow_stats = _side_stats([r.get("shadow") or {} for r in records])
+    shadow_stats = _side_stats([r.get("shadow") or {} for r in records], candidate=True)
+    rollout_cost = (
+        sum(rollout_costs) * 1000 / len(records) if len(rollout_costs) == len(records) else None
+    )
     savings = share = None
     if (
         primary_stats.cost_per_1k_usd is not None
-        and shadow_stats.cost_per_1k_usd is not None
+        and rollout_cost is not None
         and primary_stats.cost_known == 1.0
     ):
-        savings = primary_stats.cost_per_1k_usd - shadow_stats.cost_per_1k_usd
+        savings = primary_stats.cost_per_1k_usd - rollout_cost
         if primary_stats.cost_per_1k_usd > 0:
             share = savings / primary_stats.cost_per_1k_usd
 
-    if compared < min_calls or compared == 0:
-        verdict = f"collect more: {compared} of {max(min_calls, 1)} compared calls"
+    if compared_accepted < min_calls or compared_accepted == 0:
+        verdict = f"collect more: {compared_accepted} of {max(min_calls, 1)} accepted comparisons"
         ready = False
-    elif low is not None and low >= target:
-        verdict, ready = f"ready: agreement is at least {low * 100:.1f}% at 95% confidence", True
+    elif accepted_low is not None and accepted_low >= target:
+        verdict = (
+            f"ready: accepted answers agree at least {accepted_low * 100:.1f}% at 95% confidence"
+        )
+        ready = True
     else:
         verdict = (
-            f"not yet: agreement {hits / compared * 100:.1f}%, "
-            f"lower bound {(low or 0.0) * 100:.1f}% is under the {target * 100:.0f}% target"
+            f"not yet: agreement on accepted answers {(accepted_rate or 0.0) * 100:.1f}%, "
+            f"lower bound {(accepted_low or 0.0) * 100:.1f}% is under the {target * 100:.0f}% target"
         )
         ready = False
 
@@ -311,6 +365,11 @@ def _question_report(
         agreement=hits / compared if compared else None,
         agreement_low=low,
         agreement_high=high,
+        accepted=sum(_accepted(r.get("shadow") or {}) for r in records),
+        accepted_compared=compared_accepted,
+        accepted_agreement=accepted_rate,
+        accepted_agreement_low=accepted_low,
+        accepted_agreement_high=accepted_high,
         fast_agreement=sum(fast) / len(fast) if fast else None,
         fast_agreement_low=fast_low,
         errors=errors,
@@ -320,6 +379,7 @@ def _question_report(
         primary_by_plane=_plane_agreement(primary_by_plane),
         field_agreement={name: sum(oks) / len(oks) for name, oks in fields.items()} or None,
         savings_per_1k_usd=savings,
+        rollout_cost_per_1k_usd=rollout_cost,
         savings_share=share,
         thresholds=_thresholds(question, records, target),
         verdict=verdict,
@@ -354,17 +414,23 @@ def build_report(
         _question_report(key, rows, target, min_calls) for key, rows in sorted(grouped.items())
     ]
 
-    def weighted(attr: str) -> float | None:
-        parts = [(getattr(q, attr).cost_per_1k_usd, q.records) for q in questions]
-        if not parts or any(cost is None for cost, _ in parts):
+    def weighted(costs: Sequence[float | None]) -> float | None:
+        if not total or any(cost is None for cost in costs):
             return None
-        weight = sum(n for _, n in parts)
-        return sum(float(cost or 0.0) * n for cost, n in parts) / weight if weight else None
+        return (
+            sum((cost or 0.0) * q.records for q, cost in zip(questions, costs, strict=True)) / total
+        )
 
-    primary_cost, shadow_cost = weighted("primary"), weighted("shadow")
+    primary_cost = weighted(
+        [q.primary.cost_per_1k_usd if q.primary.cost_known == 1.0 else None for q in questions]
+    )
+    shadow_cost = weighted(
+        [q.shadow.cost_per_1k_usd if q.shadow.cost_known == 1.0 else None for q in questions]
+    )
+    rollout_cost = weighted([q.rollout_cost_per_1k_usd for q in questions])
     savings = share = monthly = None
-    if primary_cost is not None and shadow_cost is not None:
-        savings = primary_cost - shadow_cost
+    if primary_cost is not None and rollout_cost is not None:
+        savings = primary_cost - rollout_cost
         share = savings / primary_cost if primary_cost > 0 else None
         if monthly_volume:
             monthly = savings * monthly_volume / 1000
@@ -376,6 +442,7 @@ def build_report(
         questions=questions,
         primary_cost_per_1k_usd=primary_cost,
         shadow_cost_per_1k_usd=shadow_cost,
+        rollout_cost_per_1k_usd=rollout_cost,
         savings_per_1k_usd=savings,
         savings_share=share,
         monthly_volume=monthly_volume,
