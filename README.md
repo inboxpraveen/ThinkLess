@@ -73,13 +73,14 @@ client = habits.wrap(OpenAI())      # the only change
 ThinkLess sits in the HTTP client under your agent. It records each LLM call,
 finds the call sites whose answers are decisions (a route, a yes or no, a
 label, a value copied from the input), and trains a small local model for
-each from your LLM's own answers. A site is answered locally only after that
+each from your LLM's own answers. By default, a site first goes live after its
 model has matched your LLM at least 97% of the time (as a 95% lower
 confidence bound) twice: on past calls it was not trained on, and then on a
 probation of new calls it answers in shadow while the LLM still answers them.
 A site that passes both becomes a habit. A random 5% of local answers keeps
 being checked against the LLM, and a habit that stops agreeing goes back to
-the LLM by itself. Responses keep the exact
+the LLM by itself. On an active site, a replacement student passes the
+historical check and starts a fresh audit window. Responses keep the exact
 shape the LLM returns, so Pydantic parsing, `with_structured_output` and the
 OpenAI Agents SDK see nothing different.
 
@@ -114,7 +115,14 @@ calls are decisions and what they cost:
 
 ```bash
 thinkless habits scan logs/        # JSONL exports; nothing is sent anywhere
+thinkless habits replay logs/      # learn on the first half, test on the second
 ```
+
+Replay includes probation, audits and LLM fallbacks. It reports what the
+local answers would have saved where costs are known. It makes no API
+calls and leaves your production plan alone. To try a gradual rollout,
+use `thinkless habits traffic SITE 10` for 10% of eligible calls before
+audits. Set it to `0` to pause that site or `100` to restore normal service.
 
 [Habits documentation](https://inboxpraveen.github.io/ThinkLess/habits/)
 
@@ -296,7 +304,12 @@ def classify(message: str) -> str:
 
 ```bash
 thinkless shadow report shadow/intent.jsonl --volume 2000000
+thinkless shadow check shadow/intent.jsonl --question intent --target 0.95 --min-savings 0.30
 ```
+
+The second command is a CI check. It blocks rollout if the lower bound on
+agreement falls below 95%, projected savings after fallbacks are below 30%,
+or the evidence is incomplete. It prints a Markdown summary or JSON.
 
 The [migration guide](https://inboxpraveen.github.io/ThinkLess/guides/migration/)
 walks through it, and the [FAQ](https://inboxpraveen.github.io/ThinkLess/faq/)
@@ -406,8 +419,8 @@ traces) is meant to stay stable, and providers, adapters and benchmarks will
 grow. The [decision benchmark](https://inboxpraveen.github.io/ThinkLess/decision-benchmark/)
 compares decision models on eight public tasks and is open to submissions.
 Next up are pretrained students (GLiNER, Laya, Jev) for Habits so sites
-can be answered from day one, more models on the benchmark, and cross-request
-batching in the server. See the [roadmap](https://inboxpraveen.github.io/ThinkLess/roadmap/).
+can be answered from day one, and more models on the benchmark.
+See the [roadmap](https://inboxpraveen.github.io/ThinkLess/roadmap/).
 
 ## Contributing
 

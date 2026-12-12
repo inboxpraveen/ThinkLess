@@ -98,6 +98,12 @@ Responses validate against the official SDK's response model (this is
 tested). They also carry a `thinkless` field with each decision's status,
 plane and provider, which System One clients ignore.
 
+With `--registered-only`, send the same question names, instructions and
+criteria as the registry. Unknown names return HTTP 404 and mismatched
+definitions return HTTP 422 before any provider runs. The server executes
+the registered questions with their configured thresholds and provider
+restrictions. Use `/v1/decide` for extraction.
+
 ### Other endpoints
 
 | Endpoint | Returns |

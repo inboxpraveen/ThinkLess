@@ -226,7 +226,7 @@ def _from_pair(
     call = api.parse_request(request, {})
     if call is None:
         return None
-    output = api.parse_response(call, response)
+    output = completed_output(api, call, response)
     call, output = _slim(call, output, shared)
     return Observation(
         call=call,
@@ -306,7 +306,7 @@ def read_calls(paths: Iterable[str | Path], *, keep_raw: bool = False) -> Iterat
                     continue
                 try:
                     observation = observation_from(json.loads(line), shared)
-                except (json.JSONDecodeError, TypeError, ValueError, KeyError):
+                except (AttributeError, IndexError, TypeError, ValueError, KeyError, OverflowError):
                     observation = None
                 if observation is None:
                     skipped += 1

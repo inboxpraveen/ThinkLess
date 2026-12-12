@@ -96,8 +96,11 @@ def create_proxy(
             "counts": dict(habits.counts),
             "sites": {
                 site_id: {
-                    key: entry.get(key)
-                    for key in ("name", "status", "threshold", "evidence", "reason", "calls")
+                    **{
+                        key: entry.get(key)
+                        for key in ("name", "status", "threshold", "evidence", "reason", "calls")
+                    },
+                    "traffic_percent": plan.get("traffic_percent", {}).get(site_id, 100),
                 }
                 for site_id, entry in plan.get("sites", {}).items()
             },

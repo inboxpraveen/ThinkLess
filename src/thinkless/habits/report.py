@@ -8,6 +8,7 @@ its threshold and evidence, and what ThinkLess answered locally.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -43,9 +44,12 @@ def parse_rates(specs: Iterable[str]) -> dict[str, tuple[float, float]]:
     for spec in specs:
         model, _, numbers = spec.partition("=")
         parts = numbers.split(",")
-        if not model or len(parts) != 2:
+        if not model.strip() or len(parts) != 2:
             raise ValueError(f"expected MODEL=INPUT,OUTPUT, got {spec!r}")
-        rates[model.strip()] = (float(parts[0]), float(parts[1]))
+        pair = (float(parts[0]), float(parts[1]))
+        if any(not math.isfinite(rate) or rate < 0 for rate in pair):
+            raise ValueError("prices must be finite and non-negative")
+        rates[model.strip()] = pair
     return rates
 
 
@@ -54,19 +58,28 @@ def estimate_cost(
 ) -> float | None:
     """The call's reported cost, or an estimate from ``rates`` or the price table, or ``None``."""
     if observation.cost_usd is not None:
-        return observation.cost_usd
+        cost = observation.cost_usd
+        return cost if math.isfinite(cost) and cost >= 0 else None
     output = observation.output
-    model = (output.model if output is not None else None) or observation.call.model
-    if rates and output is not None:
+    host = (observation.host or "").lower()
+    if (
+        output is None
+        or min(output.input_tokens, output.output_tokens) < 0
+        or (output.input_tokens == output.output_tokens == 0)
+    ):
+        # Fine-tuning exports often contain no usage. A price alone cannot
+        # establish what those calls cost.
+        return 0.0 if host in LOCAL_HOSTS else None
+    model = output.model or observation.call.model
+    if rates:
         for name in (model, observation.call.model):
             if name in rates:
                 rate_in, rate_out = rates[name]
                 return (output.input_tokens * rate_in + output.output_tokens * rate_out) / 1e6
-    host = (observation.host or "").lower()
     if host in LOCAL_HOSTS:
         return 0.0
     provider = HOSTS.get(host)
-    if provider is None or output is None:
+    if provider is None:
         return None
     usage = Usage(input_tokens=output.input_tokens, output_tokens=output.output_tokens)
     dollars, known = prices.cost(provider, output.model or observation.call.model, usage)
@@ -128,6 +141,7 @@ class SiteSummary:
     shadow_agreed: int = 0
     saved_usd: float | None = None
     status: str | None = None
+    traffic_percent: int = 100
     threshold: float | None = None
     evidence: dict[str, Any] = field(default_factory=dict)
     reason: str | None = None
@@ -186,7 +200,6 @@ def _summary(
     site: SiteProfile,
     total: int,
     prices: PriceTable,
-    plan: Mapping[str, Any] | None,
     answered_locally: int = 0,
     rates: Rates | None = None,
 ) -> SiteSummary:
@@ -244,12 +257,6 @@ def _summary(
         summary.llm_latency_ms = sum(latencies) / len(latencies)
     if llm_costs and summary.local:
         summary.saved_usd = sum(llm_costs) / len(llm_costs) * summary.local
-    entry = (plan or {}).get("sites", {}).get(site.id)
-    if entry:
-        summary.status = entry.get("status")
-        summary.threshold = entry.get("threshold")
-        summary.evidence = dict(entry.get("evidence") or {})
-        summary.reason = entry.get("reason")
     return summary
 
 
@@ -276,9 +283,38 @@ def build_report(
     sites = discover(items)
     local = dict(local or {})
     total = len(items) + sum(local.values())
-    summaries = [
-        _summary(site, total, prices, plan, local.pop(site.id, 0), rates) for site in sites
-    ]
+    summaries = [_summary(site, total, prices, local.pop(site.id, 0), rates) for site in sites]
+    # A plan trained on external logs may exist before the first live call.
+    # Compact local records can also outlive the corresponding teacher logs.
+    entries = (plan or {}).get("sites", {})
+    limits = (plan or {}).get("traffic_percent", {})
+    seen = {s.id for s in summaries}
+    for key in dict.fromkeys([*entries, *local]):
+        if key in seen:
+            continue
+        entry = entries.get(key, {})
+        count = local.get(key, 0)
+        summaries.append(
+            SiteSummary(
+                id=key,
+                name=entry.get("name") or key,
+                model=entry.get("model", ""),
+                contract=entry.get("contract", ""),
+                calls=count,
+                share=count / total if total else 0.0,
+                verdict=entry.get("verdict", "unknown"),
+                fields=[],
+                questions=entry.get("questions", []),
+                local=count,
+            )
+        )
+    for summary in summaries:
+        entry = entries.get(summary.id, {})
+        summary.traffic_percent = limits.get(summary.id, 100)
+        summary.status = entry.get("status")
+        summary.threshold = entry.get("threshold")
+        summary.evidence = dict(entry.get("evidence") or {})
+        summary.reason = entry.get("reason")
     return Report(
         calls=total,
         sites=summaries,

@@ -567,6 +567,7 @@ class Shadow:
             "primary": primary,
         }
         run = None
+        started = time.perf_counter()
         try:
             with self.engine.run(self.name, shadow=True, question=key) as run:
                 decision = self.engine.decide(state, question, name=key)
@@ -579,6 +580,7 @@ class Shadow:
             record["shadow"] = {
                 "source": "engine",
                 "error": error,
+                "latency_ms": round((time.perf_counter() - started) * 1000, 3),
                 "cost_usd": spent,
                 "cost_known": known,
                 "attempts": [

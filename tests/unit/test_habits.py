@@ -569,6 +569,127 @@ def test_audits_suspend_a_site_that_stops_agreeing(tmp_path: Path) -> None:
     habits.close()
 
 
+def test_traffic_changes_survive_learning_and_reach_workers(tmp_path, monkeypatch) -> None:
+    import importlib
+    import os
+
+    from typer.testing import CliRunner
+
+    from thinkless.cli.main import app
+    from thinkless.habits import set_traffic
+
+    trainer = Habits(tmp_path, learn_every=None, confirm_calls=0, audit=0, seed=1)
+    with client_for(trainer, FakeLLM()) as client:
+        _run(client, random.Random(3), 250)
+    (site,) = trainer.learn()["sites"].values()
+    worker = Habits(tmp_path, learn_every=None, seed=0, audit=0.2)
+    body = request_body("Hi, refund my money please")
+    assert worker.begin(body).answered_locally
+    cli = CliRunner()
+    args = ["habits", "traffic", site["name"], "0", "--dir", str(tmp_path)]
+    path = tmp_path / "plan.json"
+    mtime = path.stat().st_mtime_ns
+    assert cli.invoke(app, args).exit_code == 0
+    # Simulate a filesystem where the atomic replacement kept the same timestamp.
+    os.utime(path, ns=(mtime, mtime))
+    worker._plan_checked = 0
+    paused = worker.begin(body)
+    assert paused.confident
+    assert not paused.answered_locally
+    assert not paused.audit
+    assert worker.plan["sites"][site["id"]]["student"] == site["student"]
+    status = cli.invoke(app, ["habits", "status", "--dir", str(tmp_path), "--json"])
+    assert json.loads(status.output)["sites"][0]["traffic_percent"] == 0
+
+    # Change the percentage after the learner read the plan, before it publishes.
+    module = importlib.import_module("thinkless.habits.learn")
+    train = module.learn_sites
+
+    def while_training(*args, **kwargs):
+        assert set_traffic(tmp_path, site["id"], 50) == site["id"]
+        return train(*args, **kwargs)
+
+    monkeypatch.setattr(module, "learn_sites", while_training)
+    assert trainer.learn()["traffic_percent"] == {site["id"]: 50}
+    worker._refresh_plan(force=True)
+    tickets = [worker.begin(body) for _ in range(500)]
+    assert 160 < sum(t.answered_locally for t in tickets) < 240
+    assert 25 < sum(t.audit for t in tickets) < 75
+    set_traffic(tmp_path, site["id"], 100)
+    worker._refresh_plan(force=True)
+    assert all(t.answered_locally or t.audit for t in (worker.begin(body) for _ in range(100)))
+    worker.close()
+    trainer.close()
+
+
+def test_status_and_traffic_before_first_live_call(tmp_path):
+    from typer.testing import CliRunner
+
+    from thinkless.cli.main import app
+
+    with client_for(Habits(tmp_path, mode="record"), FakeLLM()) as client:
+        _run(client, random.Random(3), 150)
+    dest = tmp_path / "imported"
+    runner = CliRunner()
+    args = ["--dir", str(dest)]
+    train = ["habits", "learn", *args, "--calls", str(tmp_path / "calls")]
+    assert runner.invoke(app, [*train, "--confirm-calls", "-1"]).exit_code == 2
+    assert runner.invoke(app, train).exit_code == 0
+    plan = load_plan(dest)
+    (key,) = plan["sites"]
+    assert runner.invoke(app, ["habits", "traffic", key, "0", *args]).exit_code == 0
+    status = runner.invoke(app, ["habits", "status", *args, "--json"])
+    assert status.exit_code == 0, status.output
+    report = json.loads(status.output)
+    assert report["calls"] == 0
+    (site,) = report["sites"]
+    assert site["id"] == key
+    assert site["status"] == "probation"
+    assert site["traffic_percent"] == 0
+    assert not (dest / "calls").exists()
+    compact = build_report([], plan=plan, local={key: 7, "retired": 3})
+    assert compact.local == compact.calls == 10
+    assert sum(s.share for s in compact.sites) == pytest.approx(1)
+
+
+def test_traffic_never_activates_a_site_or_changes_ambiguous_names(tmp_path) -> None:
+    from thinkless.habits import set_traffic
+    from thinkless.habits.learn import save_plan
+
+    with pytest.raises(ValueError, match="percent"):
+        set_traffic(tmp_path, "foo", 101)
+    with pytest.raises(KeyError, match="no plan"):
+        set_traffic(tmp_path, "foo", 50)
+    habits = Habits(tmp_path, learn_every=None, audit=0)
+    with client_for(habits, FakeLLM()) as client:
+        _run(client, random.Random(3), 250)
+    plan = habits.learn()
+    (site,) = plan["sites"].values()
+    plan["sites"]["other"] = {**site, "id": "other"}
+    save_plan(plan, tmp_path)
+    with pytest.raises(KeyError, match="ambiguous"):
+        set_traffic(tmp_path, site["name"], 0)
+    set_traffic(tmp_path, site["id"], 100)
+    habits._refresh_plan(force=True)
+    assert not habits.begin(request_body("Hi, refund my money please")).answered_locally
+    assert habits.plan["sites"][site["id"]]["status"] == "probation"
+    habits.close()
+
+
+def test_tighter_agreement_cannot_inherit_old_gate(tmp_path) -> None:
+    habits = Habits(tmp_path, learn_every=None, confirm_calls=0, audit=0)
+    with client_for(habits, FakeLLM()) as client:
+        _run(client, random.Random(3), 250)
+    (site,) = habits.learn()["sites"].values()
+    assert site["status"] == "active"
+    (strict,) = learn(tmp_path, options=LearnOptions(target=0.999))["sites"].values()
+    assert strict["status"] == "learning"
+    assert "student" not in strict
+    with pytest.raises(ValueError, match="confirm_calls"):
+        LearnOptions(confirm_calls=-1)
+    habits.close()
+
+
 def test_modes(tmp_path: Path) -> None:
     llm = FakeLLM()
     trainer = Habits(tmp_path, confirm_calls=0, learn_every=None, audit=0.0, seed=0)
@@ -2053,6 +2174,24 @@ def test_close_stops_learning_between_sites(tmp_path: Path) -> None:
         learn(tmp_path, cancel=stop)
     assert not (tmp_path / "plan.json").exists()
     assert not (tmp_path / ".learning.lock").exists()
+
+
+def test_learning_window_merges_workers_by_time_before_capping(tmp_path: Path) -> None:
+    from thinkless.habits.learn import read_window
+
+    folder = tmp_path / "calls"
+    folder.mkdir()
+    for worker, seconds in [("100", [2, 4]), ("999", [1, 3])]:
+        with (folder / f"2026-01-01-{worker}.jsonl").open("w", encoding="utf-8") as out:
+            for second in seconds:
+                row = {
+                    "request": request_body(str(second)),
+                    "response": completion("{}"),
+                    "ts": f"2026-01-01T00:00:0{second}+00:00",
+                }
+                out.write(json.dumps(row) + "\n")
+    newest = read_window(tmp_path, LearnOptions(window_days=None, max_observations=2))
+    assert [o.call.messages[-1].text for o in newest] == ["3", "4"]
 
 
 def test_learning_reads_the_most_recent_calls(tmp_path: Path) -> None:

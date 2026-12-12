@@ -54,9 +54,19 @@ def iter_decisions(paths: Iterable[str | Path]) -> Iterator[dict[str, Any]]:
             if span.get("kind") != "decide":
                 continue
             attrs = span.get("attributes") or {}
-            state = attrs.get("state")
             kinds = {k: (v or {}).get("kind") for k, v in (attrs.get("questions") or {}).items()}
             for decision in attrs.get("decisions") or ():
+                state = attrs.get("state")
+                item = decision.get("item")
+                if item is not None:
+                    states = attrs.get("states")
+                    state = (
+                        states[item]
+                        if isinstance(states, list)
+                        and isinstance(item, int)
+                        and 0 <= item < len(states)
+                        else None
+                    )
                 yield {
                     "trace_id": span.get("trace_id"),
                     "span_id": span.get("span_id"),
@@ -68,6 +78,7 @@ def iter_decisions(paths: Iterable[str | Path]) -> Iterator[dict[str, Any]]:
                     "level": decision.get("level"),
                     "status": decision.get("status"),
                     "plane": decision.get("plane"),
+                    "reached_llm": decision.get("reached_llm", decision.get("plane") == "llm"),
                     "provider": decision.get("provider"),
                     "confidence": decision.get("confidence"),
                     "escalated": bool(decision.get("escalated")),
@@ -142,7 +153,7 @@ class QuestionDrift(BaseModel):
     """How one question's decisions moved between two periods.
 
     Attributes:
-        llm_share: Share of decisions an LLM settled, before and after.
+        llm_share: Share of decisions reaching an LLM, before and after.
         uncertain_share: Share that came back uncertain or abstained.
         escalation_share: Share where an earlier provider was passed over.
         mean_confidence: Mean confidence of calibrated answers.
@@ -217,7 +228,7 @@ def drift_report(
     reports = []
     for name in sorted(set(before) | set(after)):
         a, b = before.get(name, []), after.get(name, [])
-        llm = (_share(a, lambda r: r["plane"] == "llm"), _share(b, lambda r: r["plane"] == "llm"))
+        llm = (_share(a, lambda r: r["reached_llm"]), _share(b, lambda r: r["reached_llm"]))
         unsure = (
             _share(a, lambda r: r["status"] != "accepted"),
             _share(b, lambda r: r["status"] != "accepted"),

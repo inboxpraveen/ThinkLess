@@ -170,7 +170,7 @@ class Habits:
         self._lock = threading.RLock()
         self._refresh_lock = threading.Lock()
         self._plan: dict[str, Any] | None = None
-        self._plan_mtime: int | None = None
+        self._plan_signature: tuple[int, int, int] | None = None
         self._plan_checked = 0.0
         self._models: dict[str, SiteModel | None] = {}
         self._by_base: dict[str, list[dict[str, Any]]] = {}
@@ -205,19 +205,24 @@ class Habits:
     def _reload_plan(self, *, force: bool) -> None:
         path = self.directory / "plan.json"
         try:
-            mtime: int | None = path.stat().st_mtime_ns
+            # A pause can replace the plan in the same filesystem clock tick.
+            stat = path.stat()
+            signature = (stat.st_ino, stat.st_mtime_ns, stat.st_size)
         except FileNotFoundError:
-            mtime = None
+            signature = None
         except OSError:
             return
-        if not force and mtime == self._plan_mtime:
+        if not force and signature == self._plan_signature:
             return
-        plan = load_plan(self.directory) if mtime is not None else None
+        plan = load_plan(self.directory) if signature is not None else None
         # Built aside and published in one assignment: request threads read
         # it without the lock and must never see it half filled.
         by_base: dict[str, list[dict[str, Any]]] = {}
+        limits = (plan or {}).get("traffic_percent", {})
         for entry in (plan or {}).get("sites", {}).values():
-            by_base.setdefault(entry["base"], []).append(entry)
+            by_base.setdefault(entry["base"], []).append(
+                {**entry, "traffic_percent": limits.get(entry["id"], 100)}
+            )
         # Students are loaded here, with the plan, so a request never waits on
         # a file read; one already loaded is kept, since a stem names a single
         # trained student.
@@ -231,7 +236,7 @@ class Habits:
                 models[stem] = loaded[stem] if stem in loaded else self._load_model(str(stem))
         with self._lock:
             self._plan = plan
-            self._plan_mtime = mtime
+            self._plan_signature = signature
             self._models = models
             self._by_base = by_base
             sites = (plan or {}).get("sites", {})
@@ -319,7 +324,11 @@ class Habits:
         call = api.parse_request(body, headers)
         if call is None:
             return None
-        ticket = Ticket(call=call, body=body, host=host, started=time.perf_counter())
+        return self._begin_call(call, host, api)
+
+    def _begin_call(self, call: Call, host: str | None, api: Api) -> Ticket:
+        """Run the same admission checks on live and previously parsed calls."""
+        ticket = Ticket(call=call, body=call.body, host=host, started=time.perf_counter())
         if self.mode == "record":
             return ticket
         self._refresh_plan()
@@ -342,6 +351,9 @@ class Habits:
         serving = entry.get("status") == "active" and entry["id"] not in self._suspended
         can_serve = not call.stream or api.streams_locally
         if self.mode == "auto" and serving and ticket.confident and can_serve:
+            percent = entry["traffic_percent"]
+            if percent < 100 and (percent <= 0 or self._rng.random() >= percent / 100):
+                return ticket  # Score in shadow, without counting a random audit.
             if self._rng.random() < self.audit:
                 ticket.audit = True
             else:

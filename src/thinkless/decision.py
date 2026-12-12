@@ -11,6 +11,8 @@ from .questions import Kind
 
 __all__ = ["Answer", "Attempt", "Decision", "Plane", "Status", "Usage"]
 
+SKIPPED = ("deadline", "spend_limit", "unknown_price", "unknown_cost", "cancelled")
+
 
 class Plane(str, Enum):
     """Where a piece of work ran.
@@ -182,6 +184,8 @@ class Decision(BaseModel):
             "provider": self.provider,
             "plane": None if self.plane is None else self.plane.value,
             "attempts": [a.provider for a in self.attempts],
+            "reached_llm": self.plane is Plane.LLM
+            or any(a.plane is Plane.LLM and a.reason not in SKIPPED for a in self.attempts),
             "escalated": self.escalated,
             "level": self.level,
         }

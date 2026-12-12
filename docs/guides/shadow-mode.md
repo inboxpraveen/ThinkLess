@@ -131,6 +131,48 @@ How to read it:
 - **Thresholds come from the calls each model actually saw.** A model later
   in the cascade only sees what earlier providers passed on.
 
+## Check a release in CI
+
+Choose limits before collecting a fresh sample. Each requested question
+must pass independently. For example, a team can require 95% agreement
+as a lower bound, at least 200 accepted comparisons, 60% coverage,
+30% savings and p95 at most 850 ms.
+
+```bash
+thinkless shadow check shadow/intent.jsonl --question intent \
+    --target 0.95 --min-calls 200 --min-coverage 0.60 \
+    --min-savings 0.30 --max-p95-ms 850
+```
+
+The default output is a Markdown table for a job summary. Use `--json`
+for automation. Both include question names and aggregate metrics. Repeat
+`--question` to require several names. Omitting it checks every question
+in the logs. Use separate files per candidate version. A change of model
+or threshold in the engine may leave the question definition unchanged.
+
+The check also blocks when a provider failed and the engine continued to
+another provider. Inspect the failed attempts before retrying. A recorded
+null comparison stays unscored even if the displayed answers look identical.
+
+| Exit | Meaning |
+|---|---|
+| 0 | Every selected question passed |
+| 1 | A criterion failed, a required question was missing, definitions were mixed, a shadow run failed or an accepted answer lacked a comparison |
+| 2 | Invalid options, unreadable logs, malformed records or no records to check |
+
+Coverage is accepted calls divided by recorded calls. Savings use all
+recorded calls and include fallback costs. Projected p95 uses the
+candidate latency on each row plus the primary latency for each fallback,
+then takes the percentile. These are logged decision times. Measure
+end-to-end latency separately after deployment. A requested check blocks
+if the prices or latencies it needs are missing. The savings and latency
+checks are optional. The agreement and sample size defaults are 95% and
+100 accepted comparisons.
+
+This checks agreement with the existing system. Review disagreements on
+labeled examples before acting on a pass. Also check `shadow.stats` for
+dropped or capped work that never reached the log.
+
 ## Label the disagreements
 
 ```bash

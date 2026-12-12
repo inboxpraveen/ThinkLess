@@ -25,7 +25,8 @@ from __future__ import annotations
 
 from .calls import CallLog, Observation, read_calls
 from .gate import GateResult, binomial_lower_bound, binomial_upper_bound, select_threshold
-from .learn import LearnOptions, learn, load_plan
+from .learn import LearnOptions, learn, load_plan, set_traffic
+from .replay import ReplayReport, replay
 from .runtime import MODES, Habits, Ticket, default_habits
 from .sites import FieldProfile, SiteProfile, discover
 from .student import SiteModel
@@ -39,6 +40,7 @@ __all__ = [
     "Habits",
     "LearnOptions",
     "Observation",
+    "ReplayReport",
     "SiteModel",
     "SiteProfile",
     "Ticket",
@@ -51,8 +53,10 @@ __all__ = [
     "learn",
     "load_plan",
     "read_calls",
+    "replay",
     "sdk_http_library",
     "select_threshold",
+    "set_traffic",
     "transport_classes",
     "wrap",
 ]

@@ -155,6 +155,10 @@ someone:
 thinkless trace drift --baseline traces/2026-09 --current traces/2026-10
 ```
 
+The LLM share includes attempted calls that failed and excludes providers
+skipped for a deadline or budget. Older traces without the `reached_llm`
+field use the answering plane as a proxy.
+
 **Turn traces into labels.** `thinkless trace export` writes traced decisions
 as rows in the format `thinkless calibrate` reads. Export the uncertain and
 escalated ones, label them, and recalibrate:

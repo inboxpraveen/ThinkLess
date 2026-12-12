@@ -36,6 +36,7 @@ CONTENT_KEYS = frozenset(
         "input",
         "output",
         "state",
+        "states",
         "prompt",
         "messages",
         "system",

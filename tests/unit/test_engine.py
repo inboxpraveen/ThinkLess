@@ -332,6 +332,31 @@ def test_duplicate_provider_names_rejected(make_engine) -> None:
         make_engine([FakeProvider("a"), FakeProvider("a")])
 
 
+@pytest.mark.parametrize("value", [-0.1, 1.01, float("nan"), float("inf")])
+def test_threshold_overrides_are_validated(make_engine, value) -> None:
+    with pytest.raises(ConfigurationError, match="urgent@fast"):
+        make_engine([], thresholds={"urgent@fast": value})
+
+
+@pytest.mark.parametrize(
+    ("question", "bad"),
+    [
+        (URGENT, Answer(value=True, confidence=float("nan"))),
+        (URGENT, Answer(value=True, confidence=1.2)),
+        (URGENT, Answer(value=True, confidence=-0.1)),
+        (URGENT, Answer(value=True, probabilities={"yes": float("inf")})),
+        (INTENT, Answer(value="other", probabilities={"other": 2.0})),
+        (Score("How?", ["a", "b"]), Answer(value=float("nan"), confidence=1)),
+        (Extract(fields={"id": "Id"}), Answer(value={"id": "a"}, fields={"id": float("inf")})),
+    ],
+)
+def test_bad_provider_scores_cannot_be_accepted(make_engine, question, bad) -> None:
+    provider = FakeProvider("bad", {question.key: bad}, calibrated=False)
+    engine = make_engine([provider], threshold=0)
+    assert engine.decide("x", question).status is Status.ABSTAINED
+    assert engine.decide_batch(["x", "y"], [question])[1][question.key].value is None
+
+
 def test_duplicate_question_names_rejected(make_engine) -> None:
     with pytest.raises(ConfigurationError):
         make_engine([FakeProvider("a")]).decide_many("x", [INTENT, INTENT])

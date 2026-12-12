@@ -12,6 +12,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from ..bench.metrics import percentile, threshold_sweep, wilson_interval
+from ..decision import SKIPPED
 from ..pricing import LOCAL_PROVIDERS
 from ..questions import Kind, Question, question_from_spec
 from .compare import agree
@@ -28,7 +29,6 @@ __all__ = [
 ]
 
 FAST_PLANES = ("rule", "model")
-SKIPPED = ("deadline", "spend_limit", "unknown_price", "unknown_cost", "cancelled")
 
 
 class SideStats(BaseModel):
@@ -108,6 +108,7 @@ class QuestionReport(BaseModel):
     by_plane: dict[str, PlaneAgreement] = Field(default_factory=dict)
     primary_by_plane: dict[str, PlaneAgreement] = Field(default_factory=dict)
     field_agreement: dict[str, float] | None = None
+    rollout_p95_ms: float | None = None
     rollout_cost_per_1k_usd: float | None = None
     savings_per_1k_usd: float | None = None
     savings_share: float | None = None
@@ -133,19 +134,21 @@ class ShadowReport(BaseModel):
     monthly_savings_usd: float | None = None
 
 
-def read_log(path: str | Path) -> Iterator[dict[str, Any]]:
-    """Yield the records of a shadow log, skipping lines that do not parse."""
+def read_log(path: str | Path, *, strict: bool = False) -> Iterator[dict[str, Any]]:
+    """Yield shadow records. In strict mode, reject unrecognized lines."""
     with Path(path).open(encoding="utf-8") as handle:
-        for line in handle:
+        for number, line in enumerate(handle, 1):
             line = line.strip()
             if not line:
                 continue
             try:
                 record = json.loads(line)
             except json.JSONDecodeError:
-                continue
+                record = None
             if isinstance(record, dict) and "question" in record:
                 yield record
+            elif strict:
+                raise ValueError(f"invalid shadow record in {path} at line {number}")
 
 
 def _question(record: dict[str, Any]) -> Question | None:
@@ -171,7 +174,7 @@ def _cost(side: dict[str, Any]) -> float | None:
     price = float(value)
     if not math.isfinite(price) or price < 0:
         return None
-    if "cost_known" not in side and "status" in side:
+    if side.get("cost_known") is None and "status" in side:
         # Old logs combine unpriced calls (represented by zero) with known costs.
         # One positive total cannot establish that several paid attempts were priced.
         attempts = side.get("attempts", [side])
@@ -194,14 +197,29 @@ def _reached_llm(side: dict[str, Any]) -> bool:
 
 
 def _accepted(side: dict[str, Any]) -> bool:
-    return "error" not in side and side.get("status") == "accepted"
+    return side.get("error") is None and side.get("status") == "accepted"
+
+
+def _failed(side: dict[str, Any]) -> bool:
+    # The default engine continues after provider errors. Even a recovered
+    # failure matters when deciding whether to release this candidate.
+    return side.get("error") is not None or any(
+        str(a.get("reason", "")).startswith("error:") for a in (side.get("attempts") or ())
+    )
+
+
+def _latency(side: dict[str, Any]) -> float | None:
+    value = side.get("latency_ms")
+    if not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+        return None
+    return float(value)
 
 
 def _side_stats(sides: Sequence[dict[str, Any]], *, candidate: bool = False) -> SideStats:
     if not sides:
         return SideStats()
     costs = [cost for side in sides if (cost := _cost(side)) is not None]
-    latencies = [float(s["latency_ms"]) for s in sides if s.get("latency_ms") is not None]
+    latencies = [ms for side in sides if (ms := _latency(side)) is not None]
     typed = sides if candidate else [s for s in sides if "status" in s]
     stats = SideStats(
         calls=len(sides),
@@ -282,11 +300,13 @@ def _question_report(
 ) -> QuestionReport:
     question = _question(records[-1])
     kind = str(records[-1].get("kind", ""))
-    errors = sum(1 for r in records if "error" in (r.get("shadow") or {}))
+    errors = sum(_failed(r.get("shadow") or {}) for r in records)
+    accepted = sum(_accepted(r.get("shadow") or {}) for r in records)
     outcomes: list[bool] = []
     accepted_outcomes: list[bool] = []
     fast: list[bool] = []
     rollout_costs: list[float] = []
+    rollout_times: list[float] = []
     by_plane: dict[str, list[bool]] = defaultdict(list)
     primary_by_plane: dict[str, list[bool]] = defaultdict(list)
     fields: dict[str, list[bool]] = defaultdict(list)
@@ -296,10 +316,16 @@ def _question_report(
         fallback_cost = 0.0 if _accepted(shadow) else _cost(primary)
         if candidate_cost is not None and fallback_cost is not None:
             rollout_costs.append(candidate_cost + fallback_cost)
-        if "error" in shadow:
+        candidate_ms = _latency(shadow)
+        fallback_ms = 0.0 if _accepted(shadow) else _latency(primary)
+        if candidate_ms is not None and fallback_ms is not None:
+            rollout_times.append(candidate_ms + fallback_ms)
+        if shadow.get("error") is not None:
             continue
         agreed = record.get("agree")
-        if agreed is None and question is not None:
+        # A current record with a null comparison is explicitly unscored.
+        # Only reconstruct comparisons for old logs that lack this field.
+        if "agree" not in record and question is not None:
             agreed, _ = agree(
                 question, _comparable(question, primary), _comparable(question, shadow)
             )
@@ -342,7 +368,19 @@ def _question_report(
         if primary_stats.cost_per_1k_usd > 0:
             share = savings / primary_stats.cost_per_1k_usd
 
-    if compared_accepted < min_calls or compared_accepted == 0:
+    if any(
+        r.get("spec") != records[-1].get("spec") or r.get("kind") != records[-1].get("kind")
+        for r in records
+    ):
+        verdict = "mixed question definitions, evaluate each version separately"
+        ready = False
+    elif errors or accepted != compared_accepted:
+        verdict = (
+            f"incomplete evidence: {errors} runs with errors, "
+            f"{accepted - compared_accepted} accepted without a comparison"
+        )
+        ready = False
+    elif compared_accepted < min_calls or compared_accepted == 0:
         verdict = f"collect more: {compared_accepted} of {max(min_calls, 1)} accepted comparisons"
         ready = False
     elif accepted_low is not None and accepted_low >= target:
@@ -365,7 +403,7 @@ def _question_report(
         agreement=hits / compared if compared else None,
         agreement_low=low,
         agreement_high=high,
-        accepted=sum(_accepted(r.get("shadow") or {}) for r in records),
+        accepted=accepted,
         accepted_compared=compared_accepted,
         accepted_agreement=accepted_rate,
         accepted_agreement_low=accepted_low,
@@ -380,6 +418,9 @@ def _question_report(
         field_agreement={name: sum(oks) / len(oks) for name, oks in fields.items()} or None,
         savings_per_1k_usd=savings,
         rollout_cost_per_1k_usd=rollout_cost,
+        rollout_p95_ms=percentile(rollout_times, 95)
+        if len(rollout_times) == len(records)
+        else None,
         savings_share=share,
         thresholds=_thresholds(question, records, target),
         verdict=verdict,

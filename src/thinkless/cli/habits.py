@@ -123,7 +123,10 @@ def _print_report(report, *, with_plan: bool) -> None:  # type: ignore[no-untype
                     f"\nnew calls {confirmation['agreed']}/{confirmation['calls']}"
                     f"\n[dim]lower bound {_pct(confirmation.get('lower_bound'))}[/dim]"
                 )
-            table.add_row(name, calls, site.status or site.verdict, f"{site.local:,}", audits, held)
+            state = site.status or site.verdict
+            if site.traffic_percent != 100:
+                state += f"\n{site.traffic_percent}% traffic"
+            table.add_row(name, calls, state, f"{site.local:,}", audits, held)
         else:
             llm_calls = site.calls - site.local
             tokens = (
@@ -209,6 +212,85 @@ def scan(
     )
 
 
+@habits_app.command("replay")
+def replay_command(
+    paths: Annotated[
+        list[Path], typer.Argument(exists=True, help="Historical LLM call logs or directories.")
+    ],
+    train_fraction: Annotated[
+        float, typer.Option(help="Fraction used for training, oldest first.")
+    ] = 0.5,
+    target: Annotated[
+        float, typer.Option(help="Required lower bound on teacher agreement.")
+    ] = 0.97,
+    confidence: Annotated[float, typer.Option(help="Confidence level of the bound.")] = 0.95,
+    audit: Annotated[
+        float, typer.Option(help="Share of eligible answers sent to the teacher.")
+    ] = 0.05,
+    confirm_calls: ConfirmOption = None,
+    price: PriceOption = None,
+    as_json: Annotated[
+        bool, typer.Option("--json", help="Print aggregate metrics and site ids.")
+    ] = False,
+) -> None:
+    """Test one training snapshot on later calls, offline, without changing your plan."""
+    from ..habits.calls import iter_files, read_calls
+    from ..habits.learn import LearnOptions
+    from ..habits.replay import replay
+
+    sources = [path.resolve() for path in iter_files(paths)]
+    if len(sources) != len(set(sources)):
+        raise typer.BadParameter("overlapping paths would replay a file more than once")
+    try:
+        report = replay(
+            read_calls(sources),
+            train_fraction=train_fraction,
+            options=LearnOptions(target=target, confidence=confidence, confirm_calls=confirm_calls),
+            audit=audit,
+            rates=_rates(price),
+        )
+    except (OSError, ValueError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    if as_json:
+        typer.echo(report.model_dump_json(indent=2))
+        return
+    console.print(
+        f"Trained on {report.training:,} calls, evaluated on the next {report.evaluated:,} "
+        f"in {report.order} order. No live calls or plan changes."
+    )
+    table = Table(
+        "Site id",
+        "Final status",
+        "Evaluated",
+        "Probation agreed",
+        "Audits",
+        "Local",
+        "Agreed / local",
+    )
+    for site in report.sites:
+        table.add_row(
+            site.id,
+            site.status,
+            str(site.evaluated),
+            f"{site.probation_agreed}/{site.probation}\nlower {_pct(site.probation_lower_bound)}"
+            if site.probation or site.status == "probation"
+            else "-",
+            str(site.audits),
+            str(site.local),
+            f"{site.agreed}/{site.local}" if site.local else "-",
+        )
+    console.print(table)
+    console.print(
+        f"{report.local:,} local ({_pct(report.coverage)}), {_pct(report.agreement)} agreement "
+        f"with the teacher on local answers. {report.unmatched:,} unmatched calls stayed with the teacher."
+    )
+    console.print(
+        f"Estimated LLM cost avoided {_usd(report.saved_usd)}. "
+        f"Evaluation baseline {_usd(report.baseline_usd)}. "
+        f"{report.unknown_cost:,} calls with unknown cost."
+    )
+
+
 @habits_app.command("learn")
 def learn_command(
     directory: DirOption = DEFAULT_DIR,
@@ -234,9 +316,12 @@ def learn_command(
     elif not (directory / "calls").exists():
         err.print(f"[red]No calls recorded in {directory / 'calls'} yet.[/red]")
         raise typer.Exit(1)
-    options = LearnOptions(
-        target=target, confidence=confidence, min_calls=min_calls, confirm_calls=confirm_calls
-    )
+    try:
+        options = LearnOptions(
+            target=target, confidence=confidence, min_calls=min_calls, confirm_calls=confirm_calls
+        )
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from exc
     with console.status("Learning"):
         plan = learn(directory, calls=calls, options=options)
     table = Table(title=f"Plan: {directory / 'plan.json'}", title_justify="left")
@@ -297,13 +382,13 @@ def status(
     price: PriceOption = None,
 ) -> None:
     """What ThinkLess has answered, per site, and what it saved."""
-    from ..habits.calls import local_answers
+    from ..habits.calls import local_answers, read_calls
     from ..habits.learn import load_plan
     from ..habits.report import build_report
 
     plan = load_plan(directory)
     report = build_report(
-        _load(None, directory),
+        read_calls([directory / "calls"]) if plan else _load(None, directory),
         plan=plan,
         local=local_answers([directory / "calls"]),
         rates=_rates(price),
@@ -324,6 +409,28 @@ def status(
     console.print(
         f"\nAnswered locally: [bold]{report.local:,}[/bold] of {report.calls:,} calls "
         f"({_pct(report.local / report.calls if report.calls else 0)}), {cost}"
+    )
+
+
+@habits_app.command("traffic")
+def traffic(
+    site: Annotated[str, typer.Argument(help="Site id or unique name from habits status.")],
+    percent: Annotated[
+        int, typer.Argument(min=0, max=100, help="0 pauses, 100 restores normal operation.")
+    ],
+    directory: DirOption = DEFAULT_DIR,
+) -> None:
+    """Limit local answers for one site. Audits and all agreement checks still apply."""
+    from ..habits import set_traffic
+
+    try:
+        site_id = set_traffic(directory, site, percent)
+    except KeyError as exc:
+        err.print(str(exc.args[0]), markup=False)
+        raise typer.Exit(1) from None
+    console.print(
+        f"Site {site_id} may serve {percent}% of eligible calls before audits. "
+        "Workers pick up the change on their next plan refresh."
     )
 
 
