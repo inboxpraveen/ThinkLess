@@ -158,6 +158,10 @@ def test_otel_export_controls_nested_extractions_and_errors(include_content) -> 
         assert (marker in str(dict(span.attributes))) == include_content
     assert ("thinkless.support_ticket" in attempt.attributes) == include_content
     assert (marker in (failure.status.description or "")) == include_content
+
+    Engine([provider], tracer=tracer).decide_batch([marker, marker], [YesNo("Urgent?")])
+    batched = exporter.get_finished_spans()[-1]
+    assert ("thinkless.states" in batched.attributes) == include_content
     otel.shutdown()
 
 

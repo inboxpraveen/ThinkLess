@@ -8,6 +8,7 @@ question; :func:`export_labels` (``thinkless shadow export``) writes the
 disagreements as rows to label and calibrate on.
 """
 
+from .check import QuestionCheck, RolloutCheck, check_rollout
 from .compare import agree, comparable
 from .report import (
     PlaneAgreement,
@@ -24,7 +25,9 @@ from .runner import SCHEMA_VERSION, Shadow, ShadowLog, ShadowStats, side_from_de
 __all__ = [
     "SCHEMA_VERSION",
     "PlaneAgreement",
+    "QuestionCheck",
     "QuestionReport",
+    "RolloutCheck",
     "Shadow",
     "ShadowLog",
     "ShadowReport",
@@ -33,6 +36,7 @@ __all__ = [
     "ThresholdAdvice",
     "agree",
     "build_report",
+    "check_rollout",
     "comparable",
     "export_labels",
     "read_log",

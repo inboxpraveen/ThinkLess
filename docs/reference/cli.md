@@ -89,6 +89,7 @@ Reads the logs written by [shadow mode](../guides/shadow-mode.md).
 | Command | |
 |---|---|
 | `shadow report LOGS...` | Agreement with a 95% interval, share settled without an LLM, cost and latency on both sides, fitted thresholds and a verdict per question |
+| `shadow check LOGS...` | Check each question against rollout limits. Use `--question`, `--target`, `--min-calls`, `--min-coverage`, `--min-savings`, `--max-p95-ms` and `--json`. [Exit codes and examples](../guides/shadow-mode.md#check-a-release-in-ci) |
 | `shadow export LOGS... --out FILE` | Disagreements (or every call with `--all`) as labeling rows for `calibrate` |
 
 `shadow report` options: `--target` (agreement the lower bound must reach,
@@ -99,14 +100,16 @@ for the monthly projection) and `--json`. `shadow export` options:
 ## `thinkless habits`
 
 Finds the decisions in recorded LLM calls, learns them, and reports what
-[Habits](../habits.md) answered. Every command takes `--dir` (default
-`.thinkless/habits`).
+[Habits](../habits.md) answered. Commands that use a live plan take
+`--dir` (default `.thinkless/habits`).
 
 | Command | |
 |---|---|
 | `habits demo` | Watch a site go from recording to probation to answering locally, offline, with a stand-in LLM, in about a second. Needs nothing beyond `pip install thinkless`. `--dir` keeps the demo's calls and plan to inspect with `habits status` |
 | `habits scan [PATHS...]` | Group calls into sites and show each site's share of calls, cost, answer fields and verdict (`decision`, `mixed`, `generation`). Reads Habits logs, chat fine-tuning files and request and response pairs. `--examples` shows sample inputs; `--price MODEL=INPUT,OUTPUT` (USD per million tokens) estimates cost where the provider reported none; `--json` prints the report |
 | `habits learn` | Train a student per decision site, run the gate and write `plan.json`. `--target` (default `0.97`), `--confidence` (default `0.95`), `--min-calls` (default `100`), `--confirm-calls` (probation size, default `394` at the default target; `0` skips probation), `--calls PATHS` to learn from other logs |
+| `habits replay PATHS...` | [Evaluate a training snapshot](../habits.md#replay-the-calls-offline) on later calls offline. Accepts `--train-fraction` (default `0.5`), `--target`, `--confidence`, `--confirm-calls`, `--audit`, `--price` and `--json` |
+| `habits traffic SITE PERCENT` | Set the percentage of eligible calls allowed before audits. Use 0 to pause or 100 to restore normal service. Accepts a site id or a unique name |
 | `habits status` | Per site: status, calls answered locally, audits that agreed, the evidence behind each activation, and the LLM cost saved. `--price`, `--json` |
 | `habits proxy` | An OpenAI-compatible endpoint with Habits in front of `--upstream` (default `https://api.openai.com/v1`). `--host`, `--port` (default `8787`), `--mode`, `--audit`, `--learn-every`, `--confirm-calls`. Needs the `server` extra |
 | `habits eject SITE --out FILE` | Write a Python module with the site's typed questions and `build_engine(*fallback)`, an engine whose first provider is the site's student (copied next to the module) at the gate's threshold. `--unproven` ejects a site that has not passed its gate |

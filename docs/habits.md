@@ -8,8 +8,8 @@ ThinkLess goes under the LLM calls your agent already makes. You don't write
 questions, pick models or set thresholds, and your agent's code doesn't
 change. It records every call, finds the calls whose answers are decisions,
 trains a small local student for each from the LLM's own answers, and
-answers those calls itself only once the student has passed a statistical
-test of agreement with your LLM, twice. A site that passes becomes a habit.
+first activates a site once its student has passed two statistical checks
+of agreement with your LLM. A site that passes becomes a habit.
 Audits keep checking it, and a habit that stops agreeing goes back to the LLM
 on its own.
 
@@ -43,12 +43,13 @@ answer on the inputs it is sure about, and the rest go to the LLM as before.
 When the LLM answers similar inputs differently, no student can match it;
 ThinkLess leaves that site to the LLM and tells you it is hard to predict.
 
-What makes it safe to switch on is that a student has to pass twice before
-it answers anything. First on past calls it was not trained on: its answers
+The first student has to pass twice before a site goes live.
+On past calls it was not trained on, its answers
 must match the LLM's at least 97% of the time, as a one-sided 95% lower
 confidence bound. Then on probation, on the next few hundred live calls,
 which the LLM still answers while the student answers them in shadow. Until a
-site clears both, it behaves exactly as it did before.
+site clears both, it behaves exactly as it did before. On an active site,
+replacement students pass the historical check and start a new audit window.
 
 ## Get started
 
@@ -85,6 +86,41 @@ its answers look like (`intent: 4 options`, `wants_human: yes/no`,
 | `decision` | Every field of the answer comes from a closed set or is copied from the input. ThinkLess can learn it. |
 | `mixed` | A decision packed together with free text in one call. Splitting the call lets the decision part be answered locally. |
 | `generation` | Free text. Only the LLM writes these. |
+
+#### Replay the calls offline
+
+Use a log where the LLM answered every request, preferably from before
+deployment or from `mode="record"`. Local answers cannot tell you what the
+LLM would have said. Replay excludes them, so a log from an active site can
+overrepresent hard cases.
+
+```bash
+thinkless habits replay logs/
+thinkless habits replay logs/ --train-fraction 0.6 --price my-model=1,4 --json
+```
+
+Replay trains once on the first half by default. It discovers sites and
+chooses thresholds on that part alone, using the usual per-site training
+limits. When every call has a readable timestamp it sorts by time.
+Otherwise it uses input order, with files sorted by name within each
+directory. Put earlier logs first. Keep repeated exports out of the sample.
+
+On the remaining calls each qualifying student enters probation. The first
+394 confident predictions at default settings must pass before the next
+eligible call can be local. A failed probation stays failed for this run.
+Audits use the normal 5% sample with a fixed seed and can suspend a site.
+Unmatched calls, probation, audits and fallbacks stay in the evaluation
+denominator. A single snapshot can yield zero savings even when periodic
+retraining would eventually activate a site.
+
+Agreement compares local answers to the recorded LLM. Check accuracy on
+human labels separately. Savings sum the original LLM cost of those local
+answers only, excluding local compute. A missing price on any such answer
+makes savings unavailable. Token rates are USD per million input and output
+tokens and require recorded usage. The JSON report includes site ids and
+counts, without prompts or answers. Replay reads the sample into memory and
+uses a temporary directory for its plan and models. It makes no network
+calls and leaves the live plan alone.
 
 ### 2. Put Habits under the client
 
@@ -221,6 +257,34 @@ dollars per million tokens turns the recorded token counts into dollars.
 `thinkless habits learn` runs a learning round on demand and prints each
 site's threshold and evidence.
 
+### 4. Roll out one site at a time
+
+Start with a worker in shadow mode and run `thinkless habits status`. Use
+the site id or a unique name. If you trained with `learn --calls`, status
+lists the plan even before your first live call. The call counts reflect
+logs in the Habits directory and can start at zero.
+
+For a site named `Route`, use these commands.
+
+```bash
+thinkless habits traffic Route 10      # allow a random 10% of eligible calls
+thinkless habits traffic Route 0       # pause local service, keep scoring
+thinkless habits traffic Route 100     # restore normal service
+```
+
+Set the initial percentage before switching the worker to auto mode.
+These settings never activate a site or override a suspension. At 10% with
+the default 5% audit rate, about 9.5% of confident, eligible calls are local.
+The rest still reach the LLM. Sampling is per call, so small samples vary.
+At 0% the LLM answers everything and the site can still learn.
+
+Workers sharing this plan read the new limit on their next refresh, usually
+within two seconds of requests. In-flight calls can finish. The percentage
+follows the site id through retraining. New contracts can create new ids
+with the default 100% setting. Resetting the plan clears the settings.
+Upgrade every worker before relying on the limit. Older versions ignore it.
+In Python use `habits.set_traffic(directory, "Route", 10)`.
+
 ## What happens to each call
 
 1. **Match.** The call is matched to its site by model, output contract (the
@@ -283,6 +347,9 @@ A student goes through three checks.
 
 `confirm_calls` sets the size of the probation test; `confirm_calls=0` skips
 probation, for decisions where a single gate is enough.
+Raising the agreement target or confidence level during learning requires
+sites to qualify again under the new settings. Use the same settings on
+all workers that learn or audit the plan.
 
 What that covers, and what it does not:
 

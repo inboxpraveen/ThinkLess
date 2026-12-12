@@ -39,6 +39,21 @@ WARMUP_STATE = {
 }
 
 
+def _valid_scores(answer: Answer, question: Question) -> bool:
+    """Bad numeric output cannot become a confident answer, even at threshold zero."""
+    if isinstance(question, Score):
+        try:
+            if not math.isfinite(float(answer.value)):
+                return False
+        except (TypeError, ValueError, OverflowError):
+            return False
+    if answer.confidence is not None and not 0 <= answer.confidence <= 1:
+        return False
+    if answer.probabilities and not all(0 <= p <= 1 for p in answer.probabilities.values()):
+        return False
+    return not answer.fields or all(p is None or 0 <= p <= 1 for p in answer.fields.values())
+
+
 class _RunCollector:
     """Sink that keeps the spans of one run while it is open.
 
@@ -194,6 +209,9 @@ class Engine:
             raise ConfigurationError(f"provider names must be unique, got duplicates: {duplicates}")
         if not 0.0 <= threshold <= 1.0:
             raise ConfigurationError("threshold must be between 0 and 1")
+        for key, value in (thresholds or {}).items():
+            if not 0.0 <= value <= 1.0:
+                raise ConfigurationError(f"threshold for {key!r} must be between 0 and 1")
         if on_error not in ("continue", "raise"):
             raise ConfigurationError("on_error must be 'continue' or 'raise'")
         if deadline_ms is not None and deadline_ms <= 0:
@@ -383,6 +401,8 @@ class Engine:
                     for k, q in batch.items()
                 },
             )
+            if self.tracer.capture_content:
+                span.set_content(states=states)
             results = self._cascade_items(states, batch, deadline, concurrency)
             summaries = []
             for index, decisions in enumerate(results):
@@ -847,17 +867,18 @@ class Engine:
                     for key, question in asked.items():
                         item.latency[key] += elapsed
                         answer = result.answers.get(key)
-                        if answer is None:
+                        if answer is None or not _valid_scores(answer, question):
+                            reason = "abstained" if answer is None else "error: invalid score"
                             item.attempts[key].append(
                                 Attempt(
                                     provider=provider.name,
                                     plane=provider.plane,
                                     latency_ms=elapsed,
-                                    reason="abstained",
+                                    reason=reason,
                                 )
                             )
                             outcomes.append(
-                                {"name": key, **tag, "accepted": False, "reason": "abstained"}
+                                {"name": key, **tag, "accepted": False, "reason": reason}
                             )
                             continue
                         probability, num_outcomes, level = self._chosen(question, answer)

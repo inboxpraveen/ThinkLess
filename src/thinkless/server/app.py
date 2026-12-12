@@ -33,8 +33,8 @@ from ..engine import Engine
 from ..errors import ConfigurationError
 from ..providers.base import DecisionProvider
 from ..providers.batching import Batched, batch_local_providers
-from ..providers.wire import decisions_to_wire, questions_from_wire
-from ..questions import Question, question_from_spec
+from ..providers.wire import decisions_to_wire, questions_from_wire, to_wire
+from ..questions import Extract, Question, question_from_spec
 
 __all__ = ["create_app"]
 
@@ -212,6 +212,21 @@ def create_app(
             batch = questions_from_wire(request.questions)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if not allow_ad_hoc:
+            # System One sends definitions, never a list of names. Compare
+            # their wire semantics and execute the server's original objects
+            # so provider restrictions and thresholds survive the round trip.
+            for key, question in batch.items():
+                registered = registry.get(key)
+                if registered is None:
+                    raise HTTPException(status_code=404, detail=f"unknown question: {key}")
+                if isinstance(registered, Extract) or to_wire({key: question}) != to_wire(
+                    {key: registered}
+                ):
+                    raise HTTPException(
+                        status_code=422, detail=f"question {key!r} differs from the registry"
+                    )
+            batch = {key: registry[key] for key in batch}
         with engine.run("systemone", source="http") as run:
             decisions = engine.decide_many(request.state, batch)
         spent = run.summary()

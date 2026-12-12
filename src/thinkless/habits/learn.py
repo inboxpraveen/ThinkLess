@@ -16,6 +16,7 @@ LLM and say how many more calls they need.
 from __future__ import annotations
 
 import errno
+import heapq
 import json
 import os
 import random
@@ -30,6 +31,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from itertools import groupby
 from pathlib import Path
 from typing import Any
 
@@ -59,6 +61,7 @@ __all__ = [
     "learn_sites",
     "load_plan",
     "save_plan",
+    "set_traffic",
 ]
 
 logger = get_logger("habits.learn")
@@ -273,6 +276,10 @@ class LearnOptions:
             raise ValueError("confidence must be between 0 and 1, for example 0.95")
         if self.max_text_chars < 1:
             raise ValueError("max_text_chars must be positive")
+        if self.confirm_calls is not None and self.confirm_calls < 0:
+            raise ValueError("confirm_calls cannot be negative")
+        if self.max_calls < 1 or self.max_observations < 1 or self.min_calls < 1:
+            raise ValueError("min_calls, max_calls and max_observations must be positive")
         if self.folds < 2:
             raise ValueError("folds must be at least 2")
 
@@ -484,7 +491,7 @@ def _train_and_gate(
     )
 
 
-def _confirm_size(options: LearnOptions) -> int:
+def confirmation_size(options: LearnOptions) -> int:
     if options.confirm_calls is not None:
         return options.confirm_calls
     return first_candidate(options.target, options.confidence)
@@ -513,7 +520,7 @@ def _confirm(
         agreement = observation.agreement
         if agreement is not None:
             outcomes.append(agreement)
-    needed = _confirm_size(options)
+    needed = confirmation_size(options)
     kept = ("student", "threshold", "evidence", "probation_since", "trained_on", "learned_at")
     if len(outcomes) < needed:
         for key in kept:
@@ -571,6 +578,10 @@ def learn_sites(
     root = Path(directory)
     entries: dict[str, Any] = {}
     earlier = (previous or {}).get("sites", {})
+    stricter = previous is not None and (
+        options.target > previous.get("target", options.target)
+        or options.confidence > previous.get("confidence", options.confidence)
+    )
     for site in sites:
         if cancel is not None and cancel.is_set():
             raise LearningCancelledError("learning was stopped")
@@ -588,15 +599,19 @@ def learn_sites(
             )
             continue
         before = earlier.get(site.id) or {}
+        # A plan must never advertise a stricter target while grandfathering
+        # a student that qualified under the old one. Keep suspensions.
+        if stricter and before.get("status") in ("active", "probation"):
+            before = {}
         on_probation = before.get("status") == "probation" and before.get("student")
         if on_probation and _confirm(site, entry, before, options):
             continue
         _train_and_gate(site, entry, before, root, options, cancel)
-        if entry["status"] == "active" and not _serving(before) and _confirm_size(options):
+        if entry["status"] == "active" and not _serving(before) and confirmation_size(options):
             # Passing on past calls earns a trial, not the site: the student is
             # scored in shadow on new calls, still answered by the LLM, and
             # answers only once it passes one more test on those.
-            needed = _confirm_size(options)
+            needed = confirmation_size(options)
             entry["status"] = "probation"
             entry["probation_since"] = _now()
             entry.pop("activated_at", None)
@@ -711,6 +726,42 @@ def load_plan(directory: str | Path) -> dict[str, Any] | None:
     return data
 
 
+def find_site(plan: Mapping[str, Any], site: str) -> dict[str, Any]:
+    """Resolve an exact id or an unambiguous display name."""
+    sites = plan.get("sites", {})
+    if site in sites:
+        return dict(sites[site])
+    named = [entry for entry in sites.values() if entry.get("name") == site]
+    if len(named) == 1:
+        return dict(named[0])
+    if named:
+        raise KeyError(f"ambiguous site {site!r}, use an id from thinkless habits status")
+    known = ", ".join(f"{e['id']} ({e.get('name') or 'unnamed'})" for e in sites.values())
+    raise KeyError(f"no site {site!r} in the plan; sites: {known or 'none'}")
+
+
+def set_traffic(directory: str | Path, site: str, percent: int) -> str:
+    """Set the percentage of eligible calls a site may serve, before audits.
+
+    Zero keeps the student in shadow. Return the resolved site id.
+    """
+    if type(percent) is not int or not 0 <= percent <= 100:
+        raise ValueError("percent must be an integer between 0 and 100")
+    root = Path(directory)
+    with plan_lock(root):
+        plan = load_plan(root)
+        if plan is None:
+            raise KeyError(f"no plan in {root}, run thinkless habits learn first")
+        site_id = str(find_site(plan, site)["id"])
+        limits = plan.setdefault("traffic_percent", {})
+        if percent == 100:
+            limits.pop(site_id, None)
+        else:
+            limits[site_id] = percent
+        save_plan(plan, root)
+    return site_id
+
+
 def _recent_files(directory: Path, window_days: int | None) -> list[Path]:
     """The daily call files Habits wrote, skipping days older than the window."""
     if not directory.exists():
@@ -727,17 +778,27 @@ def read_window(
     root: Path, options: LearnOptions, calls: Iterable[str | Path] | None = None
 ) -> list[Observation]:
     """The calls a learning run reads: the newest, within the window and the cap."""
-    if calls is not None:
-        sources: list[Path] = [Path(c) for c in calls]
-    else:
-        sources = _recent_files(root / "calls", options.window_days)
     observations: list[Observation] = []
-    # Newest files first, until enough calls are read; then back in time order.
-    for path in reversed(list(iter_files(sources))):
-        observations[:0] = list(read_calls([path]))
-        if len(observations) >= options.max_observations:
+    if calls is not None:
+        # User exports need not have timestamps. Preserve the supplied order.
+        for path in reversed(list(iter_files(calls))):
+            observations[:0] = list(read_calls([path]))
+            if len(observations) >= options.max_observations:
+                break
+        return observations[-options.max_observations :]
+    # Within a day the suffix is a process id. Combining workers before
+    # applying the cap also puts probation calls in time order.
+    files = _recent_files(root / "calls", options.window_days)
+    for _, day in groupby(reversed(files), key=lambda path: path.name[:10]):
+        newest = heapq.nlargest(
+            options.max_observations - len(observations),
+            enumerate(read_calls(sorted(day))),
+            key=lambda pair: (str(pair[1].ts or ""), pair[0]),
+        )
+        observations[:0] = [o for _, o in reversed(newest)]
+        if len(observations) == options.max_observations:
             break
-    return observations[-options.max_observations :]
+    return observations
 
 
 def learn(
@@ -768,7 +829,12 @@ def learn(
         previous = load_plan(root)
         plan = learn_sites(discover(observations), root, options, previous=previous, cancel=cancel)
         with plan_lock(root):
-            _keep_suspensions(plan, load_plan(root), started, previous=previous)
+            current = load_plan(root)
+            _keep_suspensions(plan, current, started, previous=previous)
+            # An operator can change traffic while training is in progress.
+            # Keep overrides even if a quiet site falls outside this window.
+            if current and current.get("traffic_percent"):
+                plan["traffic_percent"] = current["traffic_percent"]
             save_plan(plan, root)
         _prune_models(root, plan["sites"])
     return plan

@@ -24,7 +24,7 @@ from typing import Any, ClassVar
 from ..decision import Answer, Plane
 from ..providers.base import DecisionProvider, ProviderResult, State
 from ..questions import Choice, Extract, Kind, Question, Score, YesNo
-from .learn import LearnOptions, load_plan, read_window
+from .learn import LearnOptions, find_site, load_plan, read_window
 from .sites import base_key, call_lines, variable_text
 from .student import SiteModel
 from .wire import MISSING, ROOT_FIELD, TEXT_FIELD, TOOLS_FIELD, value_of
@@ -135,17 +135,6 @@ def site_questions(entry: Mapping[str, Any]) -> dict[str, Question]:
     return found
 
 
-def _find(plan: Mapping[str, Any], site: str) -> dict[str, Any]:
-    sites = plan.get("sites", {})
-    if site in sites:
-        return dict(sites[site])
-    named = [entry for entry in sites.values() if entry.get("name") == site]
-    if len(named) == 1:
-        return dict(named[0])
-    known = ", ".join(f"{e['id']} ({e.get('name') or 'unnamed'})" for e in sites.values())
-    raise KeyError(f"no site {site!r} in the plan; sites: {known or 'none'}")
-
-
 def eject(
     directory: str | Path,
     site: str,
@@ -173,7 +162,7 @@ def eject(
     plan = load_plan(root)
     if plan is None:
         raise KeyError(f"no plan in {root}; run thinkless habits learn first")
-    entry = _find(plan, site)
+    entry = find_site(plan, site)
     if entry.get("status") != "active" and not allow_unproven:
         raise ValueError(
             f"site {entry['id']} is {entry.get('status')!r}, not active: it has not passed "

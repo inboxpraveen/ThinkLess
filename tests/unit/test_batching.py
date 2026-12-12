@@ -102,29 +102,36 @@ def test_decide_batch_asks_a_hosted_provider_concurrently() -> None:
     running = 0
     most = 0
     lock = threading.Lock()
+    rendezvous: threading.Barrier | None = None
 
-    def slow(state, question):
+    def answer(state, question):
         nonlocal running, most
         with lock:
             running += 1
             most = max(most, running)
-        span = current_span()
-        seen.append(span.kind if span is not None else None)
-        time.sleep(0.15)
-        with lock:
-            running -= 1
-        return Answer(value="other")
+        try:
+            span = current_span()
+            seen.append(span.kind if span is not None else None)
+            if rendezvous is not None:
+                rendezvous.wait()
+            return Answer(value="other")
+        finally:
+            with lock:
+                running -= 1
 
     states = [f"ticket {i}" for i in range(8)]
-    serial = _engine(FakeProvider("local", {}), FakeProvider("llm", {"intent": slow}))
+    serial = _engine(FakeProvider("local", {}), FakeProvider("llm", {"intent": answer}))
     expected = [_comparable(d) for d in serial.decide_batch(states, [INTENT])]
     assert most == 1
     most = 0
     seen.clear()
-    engine = _engine(FakeProvider("local", {}), FakeProvider("llm", {"intent": slow}))
-    started = time.perf_counter()
+    # Each group of four must overlap before any of its calls may finish.
+    # The timeout bounds a broken test, independent of machine throughput.
+    rendezvous = threading.Barrier(4, timeout=10)
+    engine = _engine(
+        FakeProvider("local", {}), FakeProvider("llm", {"intent": answer}), on_error="raise"
+    )
     got = engine.decide_batch(states, [INTENT], concurrency=4)
-    assert time.perf_counter() - started < 0.15 * 8 / 2
     assert most == 4
     assert [_comparable(d) for d in got] == expected
     # Every call ran inside the attempt span, as it does one at a time.

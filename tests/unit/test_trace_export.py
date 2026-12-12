@@ -54,6 +54,20 @@ def test_export_skips_traces_without_content(tmp_path) -> None:
     assert export_trace_labels([tmp_path / "t"], tmp_path / "rows.jsonl") == 0
 
 
+def test_batch_labels_keep_each_input_only_when_captured(tmp_path) -> None:
+    from thinkless import YesNo
+
+    states = [{"message": "first"}, {"message": "second"}]
+    for capture in (True, False):
+        target = tmp_path / str(capture)
+        engine = Engine(tracer=Tracer([JSONLSink(target)], capture_content=capture))
+        engine.decide_batch(states, [INTENT, YesNo("Urgent?", name="urgent")])
+        rows = list(iter_decisions([target]))
+        expected = [states[0], states[0], states[1], states[1]] if capture else [None] * 4
+        assert [row["state"] for row in rows] == expected
+        assert export_trace_labels([target], tmp_path / "rows.jsonl") == (4 if capture else 0)
+
+
 def test_drift_flags_a_rising_llm_share(tmp_path) -> None:
     _traffic(tmp_path / "before", sure=0.98, count=40)
     _traffic(tmp_path / "after", sure=0.98, count=20)
@@ -82,3 +96,15 @@ def test_drift_flags_a_rising_share_not_accepted(tmp_path) -> None:
     (q,) = drift_report([tmp_path / "a"], [tmp_path / "b"]).questions
     assert q.uncertain_share == (0.0, 0.75)
     assert any("share not accepted rose from 0% to 75%" in flag for flag in q.flags)
+
+
+def test_drift_counts_failed_llm_calls_but_excludes_skips(tmp_path) -> None:
+    from thinkless import SpendLimit
+
+    for folder, budget in [("before", SpendLimit(0)), ("after", None)]:
+        llm = FakeProvider("paid", plane=Plane.LLM, error=RuntimeError("failed"))
+        llm.price_key = "paid"
+        engine = Engine([llm], spend_limit=budget, tracer=Tracer([JSONLSink(tmp_path / folder)]))
+        engine.decide("ticket", INTENT)
+    report = drift_report([tmp_path / "before"], [tmp_path / "after"], min_decisions=1)
+    assert report.questions[0].llm_share == (0, 1)

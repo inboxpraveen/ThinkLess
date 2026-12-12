@@ -125,6 +125,32 @@ def test_a_thinkless_server_is_a_system_one_provider() -> None:
     assert decisions["urgent"].value is True
 
 
+def test_registered_only_applies_to_systemone_and_keeps_server_policy() -> None:
+    from thinkless.providers.wire import to_wire
+
+    restricted = URGENT.model_copy(update={"providers": ("rules",)})
+    strict = INTENT.model_copy(update={"threshold": 0.999})
+    engine = _engine()
+    app = create_app(engine, [restricted, strict], warmup=False, allow_ad_hoc=False)
+    with TestClient(app) as client:
+
+        def ask(**questions):
+            return client.post(
+                "/v1/systemone", json={"state": "x", "questions": to_wire(questions)}
+            )
+
+        assert ask(urgent=URGENT, urgency=URGENCY).status_code == 404
+        assert ask(urgent=YesNo("Different?")).status_code == 422
+        assert ask(intent=YesNo(INTENT.instructions)).status_code == 422
+        assert ask(intent=Choice(INTENT.instructions, ["a", "b"])).status_code == 422
+        assert not engine.providers[1].calls
+        response = ask(urgent=URGENT, intent=INTENT)
+        assert response.status_code == 200
+        decisions = response.json()["thinkless"]["decisions"]
+        assert decisions["urgent"]["status"] == "abstained"
+        assert decisions["intent"]["status"] == "uncertain"
+
+
 def test_mcp_server_exposes_one_tool_per_question() -> None:
     pytest.importorskip("mcp")
     from thinkless.server.mcp import create_mcp_server

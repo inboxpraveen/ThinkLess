@@ -11,7 +11,7 @@ from tests.conftest import FakeProvider, choice_answer
 from thinkless import Answer, Choice, Engine, Extract, MemorySink, Plane, Score, Tracer, YesNo
 from thinkless.bench.metrics import wilson_interval
 from thinkless.cli.shadow import shadow_app
-from thinkless.shadow import Shadow, agree, build_report, export_labels, read_log
+from thinkless.shadow import Shadow, agree, build_report, check_rollout, export_labels, read_log
 
 INTENT = Choice(
     "What does the customer want?", options=["refund", "status", "other"], name="intent"
@@ -364,6 +364,128 @@ def test_report_needs_enough_calls(tmp_path) -> None:
     (q,) = build_report(read_log(log), min_calls=100).questions
     assert not q.ready
     assert q.verdict.startswith("collect more")
+
+
+def test_rollout_check_cost_latency_fallback_and_missing_evidence(tmp_path):
+    path = tmp_path / "traffic.jsonl"
+    _synthetic_log(path, n=400, agree_every=50)
+    rows = list(read_log(path))
+    for row in rows[:40]:
+        row["shadow"]["status"] = "uncertain"
+    result = check_rollout(rows, min_savings=0.8, min_coverage=0.9, max_p95_ms=820)
+    assert result.passed
+    (q,) = result.questions
+    assert q.accepted == q.compared == 360
+    assert q.rollout_p95_ms == pytest.approx(820)
+    assert q.savings_share == pytest.approx(0.8)
+    blocked = check_rollout(rows, min_savings=0.81, min_coverage=0.91, max_p95_ms=810)
+    assert not blocked.passed
+    assert len(blocked.questions[0].failures) == 3
+    rows[0]["primary"].update(cost_usd=None, latency_ms=None)
+    assert check_rollout(rows).passed
+    blocked = check_rollout(rows, min_savings=0, max_p95_ms=1000)
+    assert blocked.questions[0].failures == ["savings unavailable", "rollout p95 unavailable"]
+
+
+def test_rollout_rejects_errors_mixed_questions_and_unscored_answers(tmp_path):
+    path = tmp_path / "traffic.jsonl"
+    _synthetic_log(path, n=400, agree_every=50)
+    rows = list(read_log(path))
+    rows[0]["spec"]["instructions"] = "A different question"
+    assert not build_report(rows).questions[0].ready
+    assert not check_rollout(rows).passed
+    rows[0]["spec"] = rows[1]["spec"]
+    rows[0]["shadow"] = {"error": "exception", "cost_known": False}
+    rows[1]["primary"]["value"] = rows[1]["agree"] = None
+    result = check_rollout(rows)
+    assert not result.passed
+    assert result.questions[0].failures == [
+        "shadow runs with errors: 1",
+        "accepted answers without a comparison: 1",
+    ]
+
+
+@pytest.mark.parametrize("recovered", [True, False])
+def test_rollout_blocks_provider_error_even_when_engine_continues(tmp_path, recovered):
+    log = tmp_path / "shadow.jsonl"
+    _synthetic_log(log, n=400, agree_every=1000)
+    providers = [FakeProvider("broken", error=RuntimeError("offline"))]
+    if recovered:
+        providers.extend(_candidate().providers)
+    with Shadow(Engine(providers), log=log, background=False) as shadow:
+        shadow.observe("test", INTENT, "refund")
+    rows = list(read_log(log))
+    assert (rows[-1]["shadow"]["status"] == "accepted") is recovered
+    assert not build_report(rows).questions[0].ready
+    check = check_rollout(rows, questions="intent")
+    assert not check.passed
+    assert check.questions[0].failures == ["shadow runs with errors: 1"]
+
+
+def test_rollout_respects_explicitly_unscored_comparisons(tmp_path):
+    log = tmp_path / "shadow.jsonl"
+    _synthetic_log(log, n=400, agree_every=1000)
+    rows = list(read_log(log))
+    rows[1]["agree"] = None
+    check = check_rollout(rows)
+    assert not check.passed
+    assert check.questions[0].compared == 399
+    assert not build_report(rows).questions[0].ready
+    del rows[1]["agree"]
+    assert build_report(rows).questions[0].ready
+
+
+def test_check_cli_exit_codes_and_aggregate_output(tmp_path):
+    path = tmp_path / "traffic.jsonl"
+    _synthetic_log(path, n=400, agree_every=50)
+    runner = CliRunner()
+
+    def run(*args):
+        return runner.invoke(shadow_app, ["check", str(path), *args])
+
+    ok = run("--min-savings", "0.3", "--question", "intent")
+    assert ok.exit_code == 0, ok.output
+    assert "90.0%" in ok.output
+    assert "ticket" not in ok.output
+    missing = run("--question", "intent", "--question", "urgent", "--json")
+    assert missing.exit_code == 1
+    assert json.loads(missing.output)["missing"] == ["urgent"]
+    assert "refund" not in missing.output
+    assert "missing question" in run("--question", "absent").output
+    blocked = run("--target", "0.999", "--json")
+    assert blocked.exit_code == 1
+    assert not json.loads(blocked.output)["passed"]
+    assert run(str(path)).exit_code == 2
+    assert run("--min-coverage", "5").exit_code == 2
+    assert run("--max-p95-ms", "nan").exit_code == 2
+    assert run("--min-calls", "0").exit_code == 2
+    with path.open("a", encoding="utf-8") as out:
+        out.write("{broken\n")
+    assert run().exit_code == 2
+    assert len(list(read_log(path))) == 400  # Normal reports still tolerate truncated logs.
+    path.write_text('{"question":"intent"}\n', encoding="utf-8")
+    assert run().exit_code == 2
+    path.write_text("", encoding="utf-8")
+    assert run().exit_code == 2
+
+
+def test_check_real_shadow_records_and_invalid_spec(tmp_path):
+    path = tmp_path / "shadow.jsonl"
+    with Shadow(_candidate(), log=path, background=False, capture_content=False) as shadow:
+        for i in range(110):
+            shadow.observe(f"ticket {i}", INTENT, "refund", cost_usd=0.1)
+    rows = list(read_log(path))
+    assert check_rollout(rows).passed
+    for row in rows:
+        row["shadow"]["error"] = None
+    assert check_rollout(rows).passed
+    rows[0]["shadow"]["attempts"] = [{"plane": "model", "confidence": 0.8}]
+    with pytest.raises(ValueError, match="invalid shadow record"):
+        check_rollout(rows)
+    rows[0]["shadow"]["attempts"] = rows[1]["shadow"]["attempts"]
+    rows[0]["spec"].pop("options")
+    with pytest.raises(ValueError, match="invalid shadow record"):
+        check_rollout(rows)
 
 
 def test_report_without_primary_cost_projects_no_saving(tmp_path) -> None:

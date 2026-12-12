@@ -6,6 +6,46 @@ All notable changes are recorded here. The format follows
 
 ## Unreleased
 
+## 0.8.0 - 2026-12-12
+
+### Added
+
+- `thinkless habits replay logs/` trains on the first half of a call log
+  and tests on the second half. It reports coverage, agreement with the
+  recorded LLM and estimated savings. It makes no API calls and leaves
+  the live plan alone.
+- `thinkless shadow check` lets CI check each question against a minimum
+  sample size and agreement target. You can also set limits for coverage,
+  savings and p95 latency. The estimates include fallback calls.
+- `thinkless habits traffic Route 10` lets a site named `Route` handle
+  10% of eligible calls locally before audits. Set it to `0` to pause
+  local answers or `100` to restore normal operation.
+
+### Upgrading
+
+- Upgrade every worker before setting traffic limits. Older workers
+  ignore the limit. New site IDs start at 100% of eligible calls.
+- The CLI requires Typer 0.16 or newer. Earlier versions could crash
+  while displaying usage errors with recent versions of Click.
+
+### Fixed
+
+- The server enforces `--registered-only` on `/v1/systemone` and keeps
+  the provider restrictions and thresholds set on the server.
+- The engine rejects invalid threshold overrides and tries the next
+  provider when a score is invalid.
+- Batch traces retain each input for label export when capture is enabled.
+  Drift reports count failed LLM attempts and exclude skipped calls.
+- Shadow checks block a rollout when logs mix question definitions, lack
+  comparisons for accepted answers or record a provider error, even if a
+  fallback succeeded.
+- Habits merges worker logs by timestamp and retests sites when you raise
+  the agreement target or confidence level. Missing token usage no longer
+  counts as zero cost for a priced remote call.
+- Habits status shows sites trained on external logs before the first
+  live call. Workers detect plan changes even when the file timestamp
+  stays the same.
+
 ## 0.7.1 - 2026-12-03
 
 ### Fixed

@@ -149,6 +149,78 @@ def shadow_report(
     )
 
 
+@shadow_app.command("check")
+def shadow_check(
+    logs: Annotated[
+        list[Path], typer.Argument(exists=True, dir_okay=False, help="Shadow logs (JSONL).")
+    ],
+    question: Annotated[
+        list[str] | None,
+        typer.Option(help="Require this question. Repeat for several. Defaults to all."),
+    ] = None,
+    target: Annotated[
+        float, typer.Option(help="Minimum 95% lower bound on accepted agreement.")
+    ] = 0.95,
+    min_calls: Annotated[
+        int, typer.Option(help="Minimum accepted comparisons per question.")
+    ] = 100,
+    min_coverage: Annotated[float, typer.Option(help="Minimum fraction of calls accepted.")] = 0,
+    min_savings: Annotated[
+        float | None, typer.Option(help="Minimum savings fraction after fallbacks.")
+    ] = None,
+    max_p95_ms: Annotated[
+        float | None, typer.Option(help="Maximum projected rollout p95, including fallbacks.")
+    ] = None,
+    as_json: Annotated[
+        bool, typer.Option("--json", help="Print JSON instead of a Markdown summary.")
+    ] = False,
+) -> None:
+    """Check release criteria. Exit 1 if any question fails, 2 for invalid input."""
+    from html import escape
+
+    from ..shadow import check_rollout, read_log
+
+    if len({p.resolve() for p in logs}) != len(logs):
+        raise typer.BadParameter("pass each log only once")
+    try:
+        result = check_rollout(
+            (record for path in logs for record in read_log(path, strict=True)),
+            questions=question or (),
+            target=target,
+            min_calls=min_calls,
+            min_coverage=min_coverage,
+            min_savings=min_savings,
+            max_p95_ms=max_p95_ms,
+        )
+    except (OSError, ValueError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    if as_json:
+        typer.echo(result.model_dump_json(indent=2))
+    else:
+
+        def cell(value: str) -> str:
+            return escape(" ".join(value.split())).replace("|", r"\|").replace("[", r"\[")
+
+        typer.echo("### ThinkLess rollout " + ("passed" if result.passed else "blocked"))
+        typer.echo(
+            f"\nRequired agreement {_pct(target)} at 95% confidence on at least {min_calls} accepted comparisons per question.\n"
+        )
+        typer.echo(
+            "| Question | Accepted / all | Compared | Lower bound | Savings | Rollout p95 | Result |"
+        )
+        typer.echo("|---|---:|---:|---:|---:|---:|---|")
+        for q in result.questions:
+            verdict = ", ".join(q.failures) or "pass"
+            typer.echo(
+                f"| {cell(q.question)} | {q.accepted}/{q.records} | {q.compared} | "
+                f"{_pct(q.agreement_low)} | {_pct(q.savings_share)} | {_ms(q.rollout_p95_ms)} | {cell(verdict)} |"
+            )
+        for name in result.missing:
+            typer.echo(f"| {cell(name)} | 0/0 | 0 | n/a | n/a | n/a | missing question |")
+    if not result.passed:
+        raise typer.Exit(1)
+
+
 @shadow_app.command("export")
 def shadow_export(
     logs: Annotated[list[Path], typer.Argument(help="Shadow log files (JSONL).")],
