@@ -28,10 +28,13 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from .._version import __version__
+from ..logs import get_logger
 from .runtime import Habits
 from .transport import async_http_client
 
 __all__ = ["create_proxy"]
+
+logger = get_logger("habits.proxy")
 
 HOP_BY_HOP = {
     "host",
@@ -132,10 +135,19 @@ def create_proxy(
         try:
             response = await client.send(outgoing, stream=True)
         except httpx.HTTPError as exc:
+            # The error's own text can name internal hosts and addresses: it
+            # goes to the log, and the caller gets the kind of failure.
+            logger.warning("upstream request failed: %s: %s", type(exc).__name__, exc)
+            if isinstance(exc, httpx.ConnectTimeout | httpx.ConnectError):
+                reason = "could not connect"
+            elif isinstance(exc, httpx.TimeoutException):
+                reason = "timed out"
+            else:
+                reason = "the connection failed"
             return JSONResponse(
                 {
                     "error": {
-                        "message": f"upstream request failed: {str(exc) or type(exc).__name__}",
+                        "message": f"upstream request failed: {reason}",
                         "type": "proxy_error",
                     }
                 },
