@@ -39,7 +39,11 @@ class CircuitBreaker:
 
     Timeouts, connection errors, exceptions, HTTP 5xx and statuses such as
     401 and 429 count as failures. Other 4xx responses do not: they mean the
-    request was wrong, not that the provider is down.
+    request was wrong, not that the provider is down. Neither does a call cut
+    off by the decision's own deadline: a short deadline or a busy queue must
+    not take a working provider away from every other caller. A provider that
+    hangs past every deadline therefore stays in the cascade, and costs each
+    decision at most its deadline.
 
     Args:
         failures: Consecutive failures that open the circuit.

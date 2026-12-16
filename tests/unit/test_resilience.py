@@ -338,3 +338,21 @@ def test_breaker_settings_are_validated() -> None:
             CircuitBreaker(**bad)
     with pytest.raises(ConfigurationError):
         Engine([], breaker=CircuitBreaker(), on_error="raise")
+
+
+@pytest.mark.parametrize("remote", [True, False])
+def test_missed_deadlines_do_not_open_the_circuit(remote: bool) -> None:
+    # A queue in front of a busy local model, or one caller with a very short
+    # deadline, must not take the provider away from everyone else.
+    provider = FakeProvider(
+        "busy", {"urgent": lambda state, question: time.sleep(0.15) or yes_answer(0.99)}
+    )
+    provider.remote = remote
+    breaker = CircuitBreaker(failures=2)
+    engine = Engine([provider if remote else Batched(provider)], breaker=breaker)
+    for _ in range(4):
+        hurried = engine.decide("x", URGENT, deadline_ms=20)
+        assert hurried.attempts[0].reason == "error: DeadlineExceededError"
+    assert breaker.open_providers == []
+    assert engine.decide("x", URGENT, deadline_ms=20_000).accepted
+    engine.close()

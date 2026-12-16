@@ -1098,6 +1098,10 @@ class Engine:
             return cost, source
 
         def report(error: Exception | None) -> None:
+            if isinstance(error, DeadlineExceededError):
+                # It says how long this caller would wait, or how long the
+                # queue is, and not that the provider is down.
+                return
             if self.breaker is not None and self.breaker.record(provider.name, error):
                 logger.warning(
                     "provider %s failed %d times in a row; skipping it for %g s",

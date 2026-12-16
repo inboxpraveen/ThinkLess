@@ -122,3 +122,29 @@ def test_jsonl_sink_forgets_traces_no_root_will_close(tmp_path: Path, monkeypatc
     for i in range(20):
         sink.on_end(sinks_module.Span(f"{i:032d}", "s", "p", "step", "late"))
     assert len(sink._paths) == 5
+
+
+def test_a_writer_whose_file_was_deleted_starts_a_new_one(tmp_path: Path) -> None:
+    # Another worker's max_files can delete the file a quiet worker holds open.
+    # Only POSIX allows that, so the handle is swapped here to run everywhere.
+    sink = RollingJSONLSink(tmp_path)
+    engine = _engine(sink)
+    _ask(engine, "before")
+    (file,) = tmp_path.iterdir()
+    sink._file.close()
+    file.unlink()
+    with (tmp_path / "elsewhere").open("ab") as orphan:
+        sink._file = orphan
+        after = _ask(engine, "after")
+    assert (tmp_path / "elsewhere").read_bytes() == b""
+    (new,) = tmp_path.glob("*.spans-*.jsonl")
+    assert [t[0]["trace_id"] for t in read_traces(new)] == [after]
+
+
+def test_a_forked_worker_writes_its_own_file(tmp_path: Path, monkeypatch) -> None:
+    engine = _engine(RollingJSONLSink(tmp_path))
+    _ask(engine, "parent")
+    monkeypatch.setattr(sinks_module.os, "getpid", lambda: 4242)
+    _ask(engine, "child")
+    assert len(list(tmp_path.glob("*.spans-4242-*.jsonl"))) == 1
+    assert len(list(tmp_path.iterdir())) == 2

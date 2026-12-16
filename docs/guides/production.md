@@ -118,7 +118,9 @@ from thinkless import CircuitBreaker, Engine
 engine = Engine(providers, llm=llm, breaker=CircuitBreaker(failures=5, cooldown_s=30))
 ```
 
-Skipped attempts are recorded with reason `circuit_open`. Make sure the rest
+Skipped attempts are recorded with reason `circuit_open`. A call cut off by the
+decision's own deadline does not count as a failure, since a short deadline or
+a busy queue says nothing about the provider. Make sure the rest
 of the cascade, or your code, has a safe answer for the questions that
 provider settles.
 

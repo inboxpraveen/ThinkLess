@@ -17,6 +17,7 @@ import pytest
 from tests.unit.test_habits import FakeLLM, _run, client_for, request_body
 from thinkless.habits import Habits, http_client
 from thinkless.habits import runtime as runtime_module
+from thinkless.habits import transport as transport_module
 from thinkless.habits.calls import CallLog
 from thinkless.habits.learn import load_plan, save_plan
 from thinkless.habits.student import ShapeExtractor
@@ -79,6 +80,26 @@ def test_long_requests_are_matched_once_and_off_the_event_loop(tmp_path, monkeyp
     assert len(writers) == 2
     assert loop_thread not in writers
     habits.close()
+
+
+def test_a_burst_uses_a_bounded_number_of_threads(monkeypatch) -> None:
+    monkeypatch.setattr(transport_module, "OFF_LOOP_THREADS", 4)
+    lock, running, most = threading.Lock(), [0], [0]
+
+    def work() -> None:
+        with lock:
+            running[0] += 1
+            most[0] = max(most[0], running[0])
+        time.sleep(0.01)
+        with lock:
+            running[0] -= 1
+
+    async def main() -> None:
+        await asyncio.gather(*(transport_module._off_loop(work) for _ in range(40)))
+
+    for _ in range(2):  # a second event loop gets a limiter of its own
+        asyncio.run(main())
+    assert most[0] == 4
 
 
 def test_a_damaged_student_does_not_stop_the_plan(tmp_path: Path) -> None:

@@ -153,6 +153,8 @@ class RollingJSONLSink:
         self._lock = threading.Lock()
         self._open: dict[str, list[str]] = {}
         self._file: IO[bytes] | None = None
+        self._path: Path | None = None
+        self._pid = 0
         self._size = 0
         self._number = 0
 
@@ -175,19 +177,33 @@ class RollingJSONLSink:
 
     def _write(self, text: str) -> None:
         data = text.encode("utf-8")
-        if self._file is not None and self._size + len(data) > self.max_bytes:
+        if self._file is not None and (
+            self._size + len(data) > self.max_bytes
+            or self._pid != os.getpid()  # a forked worker writes its own file
+            or not self._still_there()
+        ):
             self._close_file()
         if self._file is None:
             self.directory.mkdir(parents=True, exist_ok=True)
             stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
             self._number += 1
             name = f"{stamp}.spans-{os.getpid()}-{self._number:04d}.jsonl"
-            self._file = (self.directory / name).open("ab")
+            self._path = self.directory / name
+            self._file = self._path.open("ab")
+            self._pid = os.getpid()
             self._size = 0
             self._prune()
         self._file.write(data)
         self._file.flush()
         self._size += len(data)
+
+    def _still_there(self) -> bool:
+        """Whether the open file still has its name.
+
+        Another process can delete it as one of the oldest. On Linux and macOS
+        the handle keeps working then, and the traces would go nowhere.
+        """
+        return self._path is not None and self._path.exists()
 
     def _prune(self) -> None:
         if self.max_files is None:

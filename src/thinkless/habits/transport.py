@@ -34,6 +34,8 @@ SITE_HEADER = "x-thinkless-site"
 # A request this long takes milliseconds to parse and match, so an async
 # client hands it to a worker thread. Shorter ones cost less than the trip.
 LONG_REQUEST_BYTES = 64 * 1024
+# Worker threads Habits uses at once for an async client, per event loop.
+OFF_LOOP_THREADS = 64
 # The pool the OpenAI and Anthropic SDKs give their clients. httpx's own
 # default of 100 connections queues the calls of a busy agent.
 POOL = {"max_connections": 1000, "max_keepalive_connections": 100}
@@ -76,18 +78,38 @@ def _begin(habits: Habits, request: Any, api: Api, body: Any) -> Ticket | None:
         return None
 
 
+@cache
+def _limiters() -> Any:
+    from anyio.lowlevel import RunVar
+
+    return RunVar("thinkless_habits_limiter")
+
+
+def _off_loop_limiter() -> Any:
+    """The running event loop's limit on Habits' worker threads."""
+    import anyio
+
+    try:
+        return _limiters().get()
+    except LookupError:
+        limiter = anyio.CapacityLimiter(OFF_LOOP_THREADS)
+        _limiters().set(limiter)
+        return limiter
+
+
 async def _off_loop(fn: Callable[..., T], *args: Any) -> T:
     """Run ``fn`` in a worker thread, under asyncio or trio alike.
 
-    The limiter is this call's own: the default one is shared with the
+    The limiter is Habits' own: the default one is shared with the
     application, whose blocking handlers could keep an answered call waiting.
     Shielded, so a caller that goes away does not lose the record of its call.
     """
     import anyio
     import anyio.to_thread
 
+    limiter = _off_loop_limiter()
     with anyio.CancelScope(shield=True):
-        result = await anyio.to_thread.run_sync(fn, *args, limiter=anyio.CapacityLimiter(1))
+        result = await anyio.to_thread.run_sync(fn, *args, limiter=limiter)
     return result  # noqa: RET504 - mypy: a cancel scope may swallow an exception
 
 
