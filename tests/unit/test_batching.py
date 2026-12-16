@@ -166,18 +166,48 @@ def test_decide_batch_traces_every_decision_once() -> None:
     assert engine.decide_batch([], [INTENT]) == []
 
 
-def test_a_failed_batch_moves_every_item_down_the_cascade() -> None:
-    local = BatchingFake("local", {"intent": _intent}, fail_batch=True)
+def _broken(state, question):
+    raise ValueError(f"cannot read {state}")
+
+
+def _intent_or_broken(state, question):
+    return _broken(state, question) if "poison" in str(state) else _intent(state, question)
+
+
+def test_a_provider_that_is_down_moves_every_item_down_the_cascade() -> None:
+    local = BatchingFake("local", {"intent": _broken})
     engine = _engine(local, _fallback())
     got = engine.decide_batch(STATES[:3], [INTENT])
     assert all(d["intent"].provider == "llm" for d in got)
-    assert all(d["intent"].attempts[0].reason == "error: RuntimeError" for d in got)
+    assert all(d["intent"].attempts[0].reason == "error: ValueError" for d in got)
 
-    raising = _engine(
-        BatchingFake("local", {"intent": _intent}, fail_batch=True), _fallback(), on_error="raise"
-    )
-    with pytest.raises(RuntimeError, match="batch failed"):
+    raising = _engine(BatchingFake("local", {"intent": _broken}), _fallback(), on_error="raise")
+    with pytest.raises(ValueError, match="cannot read"):
         raising.decide_batch(STATES[:3], [INTENT])
+
+
+def test_one_bad_input_fails_alone_in_decide_batch() -> None:
+    states = ["refund please", "poison", "refund now"]
+    local = BatchingFake("local", {"intent": _intent_or_broken})
+    got = _engine(local, _fallback()).decide_batch(states, [INTENT])
+    assert local.batch_sizes == [3]
+    assert [d["intent"].provider for d in got] == ["local", "llm", "local"]
+    assert got[1]["intent"].attempts[0].reason == "error: ValueError"
+
+
+def test_decide_batch_gives_up_its_model_between_calls_and_at_the_deadline(monkeypatch) -> None:
+    monkeypatch.setattr("thinkless.engine.SHARED_CALL_ITEMS", 2)
+    local = BatchingFake("local", {"intent": _intent}, delay_s=0.2)
+    engine = Engine([local])
+    got = engine.decide_batch(["refund"] * 5, [INTENT])
+    assert local.batch_sizes == [2, 2, 1]
+    assert all(d["intent"].accepted for d in got)
+
+    local.batch_sizes.clear()
+    got = engine.decide_batch(["refund"] * 6, [INTENT], deadline_ms=100)
+    assert local.batch_sizes == [2]
+    assert [d["intent"].accepted for d in got] == [True, True, False, False, False, False]
+    assert got[2]["intent"].attempts[0].reason == "deadline"
 
 
 def test_providers_without_answer_batch_are_asked_per_state() -> None:
@@ -221,26 +251,61 @@ def test_batched_wrapper_coalesces_concurrent_calls() -> None:
         wrapped.answer("x", {"intent": INTENT})
 
 
-def test_batched_wrapper_reports_errors_to_every_caller() -> None:
-    inner = BatchingFake("local", {"intent": _intent}, fail_batch=True, delay_s=0.05)
-    wrapped = Batched(inner)
-    errors: list[BaseException] = []
+def _ask_together(wrapped: Batched, states: Sequence[str]) -> list[object]:
+    """Each state's result or error, asked from one thread per state."""
+    out: list[object] = [None] * len(states)
 
-    def ask() -> None:
+    def ask(index: int) -> None:
         try:
-            wrapped.answer("refund", {"intent": INTENT})
+            out[index] = wrapped.answer(states[index], {"intent": INTENT}).answers["intent"]
         except BaseException as exc:
-            errors.append(exc)
+            out[index] = exc
 
-    threads = [threading.Thread(target=ask) for _ in range(6)]
+    threads = [threading.Thread(target=ask, args=(i,)) for i in range(len(states))]
     for thread in threads:
         thread.start()
     for thread in threads:
         thread.join(10)
-    # A lone first call goes through answer(), which works; batched ones fail together.
-    assert all(isinstance(e, RuntimeError) for e in errors)
+    return out
+
+
+def test_batched_wrapper_reports_errors_to_every_caller() -> None:
+    wrapped = Batched(BatchingFake("local", {"intent": _broken}, delay_s=0.05))
+    out = _ask_together(wrapped, ["refund"] * 6)
+    assert all(isinstance(e, ValueError) for e in out)
     wrapped.stop()
     assert not wrapped._worker.is_alive()
+
+
+def test_batched_callers_do_not_share_a_failure() -> None:
+    inner = BatchingFake("local", {"intent": _intent_or_broken}, delay_s=0.05)
+    wrapped = Batched(inner)
+    out = _ask_together(wrapped, ["refund"] * 4 + ["poison"] + ["refund"] * 4)
+    assert max(inner.batch_sizes) > 1
+    assert isinstance(out[4], ValueError)
+    assert all(isinstance(a, Answer) and a.value == "refund" for a in out[:4] + out[5:])
+    wrapped.stop()
+
+
+def test_a_batch_that_runs_out_of_memory_frees_it_and_retries_alone(monkeypatch) -> None:
+    class OutOfMemoryError(RuntimeError):
+        pass
+
+    class Small(BatchingFake):
+        def answer_batch(self, items):
+            super().answer_batch(items)
+            raise OutOfMemoryError("CUDA out of memory")
+
+    freed: list[int] = []
+    monkeypatch.setattr("thinkless.engine.release_memory", lambda: freed.append(1))
+    monkeypatch.setattr("thinkless.providers.batching.release_memory", lambda: freed.append(2))
+    got = Engine([Small("local", {"intent": _intent})]).decide_batch(["refund"] * 3, [INTENT])
+    assert all(d["intent"].accepted for d in got)
+    assert freed == [1]
+    wrapped = Batched(Small("local", {"intent": _intent}, delay_s=0.05))
+    assert all(isinstance(a, Answer) for a in _ask_together(wrapped, ["refund"] * 5))
+    assert 2 in freed
+    wrapped.stop()
 
 
 def test_batched_wrapper_waits_for_company_when_asked() -> None:

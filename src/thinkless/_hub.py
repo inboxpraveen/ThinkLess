@@ -84,6 +84,11 @@ def cached_checkpoints() -> dict[str, float | None]:
     return sizes
 
 
+def is_out_of_memory(error: BaseException) -> bool:
+    """Whether ``error`` is PyTorch saying a device ran out of memory."""
+    return any(cls.__name__ == "OutOfMemoryError" for cls in type(error).__mro__)
+
+
 def release_memory() -> None:
     """Free what a dropped model held: Python objects now, and cached GPU memory.
 

@@ -14,6 +14,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from ._hub import is_out_of_memory, release_memory
 from .confidence import from_selected_probability
 from .decision import Answer, Attempt, Decision, Plane, Status, Usage
 from .errors import ConfigurationError
@@ -31,6 +32,10 @@ from .tracing.tracer import Tracer
 __all__ = ["Engine", "Run"]
 
 logger = get_logger("engine")
+
+# States per ``answer_batch`` call in ``decide_batch``. Between calls the
+# deadline is checked and the model's lock is free for live requests.
+SHARED_CALL_ITEMS = 256
 
 WARMUP_STATE = {
     "subject": "Question about my order",
@@ -1052,14 +1057,18 @@ class Engine:
                 calls[position] = one(position)
                 if stop_on_error.is_set():
                     break
-        if shared and not stop_on_error.is_set():
+        for start in range(0, len(shared), SHARED_CALL_ITEMS):
+            if stop_on_error.is_set():
+                break
+            chunk = shared[start : start + SHARED_CALL_ITEMS]
             skip = self._skip_reason(provider, cascade_started, deadline_ms)
             if skip:
-                for position in shared:
+                for position in shared[start:]:
                     calls[position] = _Call(skipped=skip)
-                return calls
-            requests: list[BatchItem] = [(active[p][0].state, active[p][1]) for p in shared]
+                break
+            requests: list[BatchItem] = [(active[p][0].state, active[p][1]) for p in chunk]
             started = time.perf_counter()
+            out_of_memory = False
             try:
                 results = provider.answer_batch(requests)
                 if len(results) != len(requests):
@@ -1067,13 +1076,23 @@ class Engine:
                         f"{provider.name}.answer_batch returned {len(results)} results "
                         f"for {len(requests)} items"
                     )
-                elapsed = (time.perf_counter() - started) * 1000.0
-                for position, result in zip(shared, results, strict=True):
-                    calls[position] = completed(result, elapsed, int(position == shared[0]))
             except Exception as exc:
+                logger.warning(
+                    "provider %s failed on a batch of %d (%s); asking it one at a time",
+                    provider.name,
+                    len(requests),
+                    type(exc).__name__,
+                )
+                out_of_memory = is_out_of_memory(exc)
+            else:
                 elapsed = (time.perf_counter() - started) * 1000.0
-                for position in shared:
-                    calls[position] = _Call(
-                        error=exc, elapsed=elapsed, count=int(position == shared[0])
-                    )
+                for position, result in zip(chunk, results, strict=True):
+                    calls[position] = completed(result, elapsed, int(position == chunk[0]))
+                continue
+            if out_of_memory:
+                release_memory()
+            for position in chunk:
+                calls[position] = one(position)
+                if stop_on_error.is_set():
+                    break
         return calls
