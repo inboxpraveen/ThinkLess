@@ -4,7 +4,7 @@ All notable changes are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [semantic versioning](https://semver.org/).
 
-## Unreleased
+## 0.9.0 - 2026-12-16
 
 ### Added
 
@@ -33,6 +33,10 @@ All notable changes are recorded here. The format follows
 
 ### Changed
 
+- The local extras accept `transformers` 5 and Laya up to 0.6, and a new
+  install gets both. On the decision benchmark GLiNER, Laya and the zero-shot
+  classifier score within 0.6 points of `transformers` 4 on every task.
+  `transformers` 4 still works.
 - `deadline_ms` now interrupts hosted calls. A call still running at the
   deadline is abandoned and the decision returns. Timeouts, retries and
   `Retry-After` waits of the bundled clients also stop at the deadline. An
@@ -59,6 +63,10 @@ All notable changes are recorded here. The format follows
 - `GLiNER` ignores text past 2048 tokens, about 9,000 characters of
   English. To extract from longer documents, pass a higher `max_tokens`,
   or `None` for the old behavior.
+- Upgrading a `local` environment can move `transformers` from 4 to 5. Add
+  `"transformers<5"` to the install command to stay on 4, with Laya 0.4.22.
+  Laya 0.6 warns that its English checkpoint's confidence is uncalibrated for
+  questions with 11 or more options; calibrate before relying on it there.
 - With a deadline set, a hosted provider that has not answered by then no
   longer gets to finish: the question comes back `uncertain` or
   `abstained` at the deadline. Raise `deadline_ms` if your provider often needs longer.
