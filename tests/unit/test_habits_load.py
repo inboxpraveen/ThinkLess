@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import random
 import threading
 import time
@@ -239,18 +238,30 @@ def test_the_proxy_releases_the_upstream_when_a_client_hangs_up(tmp_path: Path) 
     assert closed == [True]
 
 
-def test_the_proxy_names_the_upstream_failure(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("error", "said"),
+    [
+        (httpx.ConnectTimeout, "could not connect"),
+        (httpx.ConnectError, "could not connect"),
+        (httpx.ReadTimeout, "timed out"),
+        (httpx.RemoteProtocolError, "the connection failed"),
+    ],
+)
+def test_the_proxy_names_the_upstream_failure(tmp_path: Path, caplog, error, said) -> None:
     pytest.importorskip("fastapi")
     from fastapi.testclient import TestClient
 
     from thinkless.habits.proxy import create_proxy
 
     def unreachable(request: httpx.Request) -> httpx.Response:
-        raise httpx.ConnectTimeout("")
+        raise error("no route to 10.0.0.7")
 
     habits = Habits(tmp_path, learn_every=None)
     app = create_proxy("https://x.test/v1", habits, transport=httpx.MockTransport(unreachable))
     with TestClient(app) as client:
         sent = client.post("/v1/chat/completions", json=request_body("hi"))
     assert sent.status_code == 502
-    assert "ConnectTimeout" in json.loads(sent.text)["error"]["message"]
+    assert sent.json()["error"]["message"] == f"upstream request failed: {said}"
+    # The details are for whoever runs the proxy.
+    assert "10.0.0.7" not in sent.text
+    assert f"{error.__name__}: no route to 10.0.0.7" in caplog.text

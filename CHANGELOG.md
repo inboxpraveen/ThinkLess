@@ -104,8 +104,9 @@ All notable changes are recorded here. The format follows
   damaged `plan.json` leaves the plan in memory serving.
 - `habits.http_client()` honors `limits`, `verify`, `proxy` and the proxy
   environment variables, which it used to ignore.
-- The Habits proxy gives up connecting to its upstream after 10 seconds and
-  names the failure in its HTTP 502.
+- The Habits proxy gives up connecting to its upstream after 10 seconds. Its
+  HTTP 502 says what kind of failure it was; the error's own text, which can
+  name internal hosts, now goes to the proxy's log only.
 - `JSONLSink` no longer remembers a trace for good when a span ends after
   its root.
 - A queued shadow run judges the input as it was at the call. An agent
