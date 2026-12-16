@@ -26,6 +26,9 @@ All notable changes are recorded here. The format follows
   files in place of one file per request, and `max_files` bounds the disk
   they use. The `thinkless trace` commands, exports and drift checks read
   them, and `thinkless trace show --trace ID` picks one trace.
+- `benchmarks/load.py` measures what ThinkLess adds under load on your own
+  machine, with no model: overhead, concurrent calls, providers that hang
+  or are down, and trace writing.
 
 ### Changed
 
@@ -54,6 +57,9 @@ All notable changes are recorded here. The format follows
 - `GLiNER` ignores text past 2048 tokens, about 9,000 characters of
   English. To extract from longer documents, pass a higher `max_tokens`,
   or `None` for the old behavior.
+- With a deadline set, a hosted provider that has not answered by then no
+  longer gets to finish: the question comes back `uncertain` at the
+  deadline. Raise `deadline_ms` if your provider often needs longer.
 
 ### Fixed
 
@@ -92,6 +98,8 @@ All notable changes are recorded here. The format follows
   names the failure in its HTTP 502.
 - `JSONLSink` no longer remembers a trace for good when a span ends after
   its root.
+- A queued shadow run judges the input as it was at the call. An agent
+  that appended to its messages right after changed what was compared.
 
 ## 0.8.0 - 2026-12-12
 

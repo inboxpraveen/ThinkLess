@@ -45,6 +45,7 @@ plane.
 | Sink | Purpose |
 |---|---|
 | `JSONLSink(dir)` | One JSON Lines file per trace, named `<UTC time>_<run name>_<trace id>.jsonl`. The root span is always the last line. This is the audit log. |
+| `RollingJSONLSink(dir, max_bytes=, max_files=)` | Many traces per file, for services. Starts a new file at `max_bytes` (100 MiB) and deletes the oldest past `max_files`. A trace is written when its root span ends. |
 | `MemorySink()` | Keeps spans in memory; used by tests and benchmarks. |
 | `ConsoleSink()` | Prints each finished trace as a tree in the terminal. |
 | `OTelSink(tracer_provider)` | Mirrors spans into OpenTelemetry. Requires the `otel` extra. |
@@ -111,6 +112,9 @@ From the terminal:
 thinkless trace ls
 thinkless trace show .thinkless/traces/demo/20260925T044421Z_support_ticket_1a2b3c4d.jsonl
 ```
+
+A `RollingJSONLSink` file holds many traces: `trace show` prints the newest, or
+the one whose id starts with `--trace`.
 
 ## Cost
 

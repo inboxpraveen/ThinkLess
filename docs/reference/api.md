@@ -40,6 +40,12 @@ change.
 
 ::: thinkless.SpendLimitError
 
+::: thinkless.CircuitBreaker
+
+::: thinkless.DeadlineExceededError
+
+::: thinkless.remaining_s
+
 ## Habits
 
 ::: thinkless.habits.wrap
@@ -165,6 +171,10 @@ change.
 ::: thinkless.tracing.summarize
 
 ::: thinkless.tracing.JSONLSink
+
+::: thinkless.tracing.RollingJSONLSink
+
+::: thinkless.tracing.read_traces
 
 ::: thinkless.tracing.MemorySink
 

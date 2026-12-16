@@ -233,6 +233,30 @@ def test_close_with_a_timeout_cancels_queued_runs(tmp_path) -> None:
     assert _records(tmp_path / "s.jsonl") == []
 
 
+def test_a_queued_run_judges_the_state_as_it_was(tmp_path) -> None:
+    start = threading.Event()
+
+    def slow(state, question):
+        start.wait(10)
+        return choice_answer("refund", {"refund": 0.97, "other": 0.03})
+
+    candidate = Engine([FakeProvider("slow", {"intent": slow})])
+    log = tmp_path / "shadow.jsonl"
+    with Shadow(candidate, log=log) as shadow:
+        messages = [{"role": "user", "content": "refund please"}]
+        for _ in range(2):
+            shadow.observe(messages, INTENT, "refund")
+        messages.append({"role": "assistant", "content": "done"})  # the agent moves on
+        with_lock = {"text": "refund", "lock": threading.Lock()}
+        shadow.observe(with_lock, INTENT, "refund")  # cannot be copied
+        start.set()
+    first, second, third = _records(log)
+    assert first["state"] == second["state"] == [{"role": "user", "content": "refund please"}]
+    assert first["state_sha"] == second["state_sha"]
+    assert third["state"]["text"] == "refund"
+    assert shadow.stats.sampled == 3
+
+
 def test_candidate_errors_are_logged_not_raised(tmp_path) -> None:
     engine = Engine(
         [FakeProvider("bad", error=RuntimeError("down"))], tracer=Tracer(), on_error="raise"

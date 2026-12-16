@@ -55,8 +55,10 @@ warmup.
 
 **Share one engine per process.** Providers load weights once and serialize
 GPU access with a lock. Build the engine at startup and reuse it across
-requests. In async services use `adecide` and `agenerate`, which run on
-worker threads.
+requests. In async services use `adecide` and `agenerate`, which run on the
+engine's own worker threads. `Engine(max_workers=64)` is the most async calls
+it runs at once; the rest wait their turn. Raise it when many calls wait on a
+hosted model.
 
 **Size the GPU.** Measured peak allocation with Laya, GLiNER base and
 Qwen3-1.7B loaded together: 6.7 GB. On CPU-only hosts, GLiNER stays fast
@@ -77,6 +79,11 @@ taking its next input. Calls already in flight can take the total past the cap.
 HTTP, with a System One compatible endpoint, and `thinkless mcp` exposes its
 questions as MCP tools; see [serving](serving.md).
 
+**Bound the length of what you send to a local model.** The memory of an
+encoder grows with the square of its input. `GLiNER` reads the first 2,048
+tokens by default (`max_tokens=`) and marks the attempt `truncated` in the
+trace. Split longer documents yourself if the answer can be anywhere in them.
+
 **Pin versions.** GLiNER2 requires `transformers<5`. Model weights on the
 Hugging Face Hub can change under a moving revision; pin revisions for
 reproducible behavior.
@@ -85,10 +92,32 @@ reproducible behavior.
 
 **Give every request a deadline.** `Engine(deadline_ms=...)`, or
 `decide(..., deadline_ms=...)` per call, bounds the time a decision may take.
-The deadline is checked before each provider: once it has passed, the rest of
-the cascade is skipped and open questions come back `uncertain` with the best
-answer so far. A provider call already running is not interrupted, so give
-hosted clients their own timeout as well.
+Once it has passed, the rest of the cascade is skipped and open questions come
+back `uncertain` with the best answer so far. A call to a hosted model still
+running then is abandoned: the decision returns, and the attempt is marked
+`abandoned` in the trace. The bundled clients also fit their timeouts and
+retries into the time left. A local model's forward pass is not interrupted.
+
+The vendor may still bill an abandoned call. If it finishes later, its cost
+counts toward your spend limits, but the trace of the run is already written,
+so compare the vendor's invoice with the traces now and then. For a custom
+provider that waits on a network, set `remote = True` and pass
+`thinkless.remaining_s()` to its client as the timeout.
+
+**Stop asking a provider that is down.** Without a deadline, every decision
+during an outage waits for the failing provider's timeout before it falls
+through to the next one. A circuit breaker skips it after a few failures in a
+row, and lets one call through after the cooldown to see if it is back:
+
+```python
+from thinkless import CircuitBreaker, Engine
+
+engine = Engine(providers, llm=llm, breaker=CircuitBreaker(failures=5, cooldown_s=30))
+```
+
+Skipped attempts are recorded with reason `circuit_open`. Make sure the rest
+of the cascade, or your code, has a safe answer for the questions that
+provider settles.
 
 **Cap what the engine may spend.** `SpendLimit` is a dollar budget over the
 engine's lifetime or a rolling window:
@@ -128,9 +157,13 @@ to run when prices are unavailable.
 
 ## Observability
 
-**Keep the JSONL audit trail.** One file per run, root span last. It records
-which plane made every decision, with confidences and thresholds, which is
-what you need when someone asks why the agent did something.
+**Keep the JSONL audit trail.** It records which plane made every decision,
+with confidences and thresholds, which is what you need when someone asks why
+the agent did something. `JSONLSink` writes one file per run, which is easy to
+read and fine for a few runs a second. A busy service should use
+`RollingJSONLSink("traces/", max_files=20)`: it puts many runs in one file,
+writes several times as many per second, and deletes the oldest files past
+`max_files`. The `thinkless trace` commands read both.
 
 **Decide on content capture deliberately.** `THINKLESS_CAPTURE_CONTENT=false`
 keeps structure, timings, labels and confidences while redacting inputs,
@@ -172,6 +205,24 @@ Both need traces written with content capture on, at least for a sample.
 **Log through the `thinkless` logger.** The library never configures logging
 itself. `thinkless.configure_logging(json_format=True)` emits one JSON object
 per line for log shippers.
+
+## Load
+
+Start from these settings and change them when your own measurements say so:
+
+| Setting | Default | Raise or lower it when |
+|---|---:|---|
+| `Engine(max_workers=)` | 64 | More async calls than this wait on hosted models at once |
+| `Engine(deadline_ms=)` | none | Always set it for live traffic |
+| `Engine(breaker=)` | none | Set it when the cascade has a hosted provider |
+| `thinkless serve --max-concurrency` | 64 | Requests mostly wait on hosted models (raise), or memory is tight (lower) |
+| `thinkless serve --max-queue` | 512 | Callers would rather get a 503 early than wait (lower) |
+| `Habits(retention_days=)` | keep all | Set it: the call log holds every request and response |
+| `RollingJSONLSink(max_files=)` | keep all | Set it to bound the disk |
+
+`python benchmarks/load.py` measures what ThinkLess itself adds under load, on
+your machine and without any model: the overhead of a decision, concurrent
+async calls, a provider that hangs, one that is down, and trace writing.
 
 ## Rolling out
 
