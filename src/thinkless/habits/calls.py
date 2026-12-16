@@ -19,7 +19,7 @@ import os
 import threading
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -80,12 +80,30 @@ def _now() -> str:
 class CallLog:
     """Appends call records to daily JSONL files, one file per process.
 
-    One file per process keeps several workers from interleaving lines.
+    One file per process keeps several workers from interleaving lines. With
+    ``retention_days``, the first write of each day deletes the files of days
+    older than that.
     """
 
-    def __init__(self, directory: str | Path) -> None:
+    def __init__(self, directory: str | Path, *, retention_days: int | None = None) -> None:
+        if retention_days is not None and retention_days < 1:
+            raise ValueError("retention_days must be at least 1, or None to keep every day")
         self.directory = Path(directory)
+        self.retention_days = retention_days
+        self._pruned_on: str | None = None
         self._lock = threading.Lock()
+
+    def _prune(self, today: str) -> None:
+        if self.retention_days is None or self._pruned_on == today:
+            return
+        self._pruned_on = today
+        oldest = date.fromisoformat(today) - timedelta(days=self.retention_days)
+        for path in self.directory.glob("????-??-??-*.jsonl"):
+            if path.name[:10] < oldest.isoformat():
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError as exc:  # another process has it open; tomorrow, then
+                    logger.debug("could not delete %s: %s", path, exc)
 
     def write(
         self,
@@ -121,6 +139,7 @@ class CallLog:
         # A reset can rotate calls/ while workers run. Open for this append
         # so Windows releases it and a Unix worker never keeps writing an unlinked file.
         with self._lock:
+            self._prune(timestamp[:10])
             try:
                 handle = path.open("a", encoding="utf-8")
             except FileNotFoundError:

@@ -18,17 +18,25 @@ import json
 from collections.abc import AsyncIterator, Callable, Iterator
 from functools import cache
 from types import ModuleType
-from typing import Any
+from typing import Any, TypeVar
 
 from ..logs import get_logger
 from .apis import APIS, RESPONSES, Api, api_for_path
 from .runtime import Habits, Ticket, default_habits
+
+T = TypeVar("T")
 
 logger = get_logger("habits.transport")
 
 __all__ = ["async_http_client", "http_client", "sdk_http_library", "transport_classes", "wrap"]
 
 SITE_HEADER = "x-thinkless-site"
+# A request this long takes milliseconds to parse and match, so an async
+# client hands it to a worker thread. Shorter ones cost less than the trip.
+LONG_REQUEST_BYTES = 64 * 1024
+# The pool the OpenAI and Anthropic SDKs give their clients. httpx's own
+# default of 100 connections queues the calls of a busy agent.
+POOL = {"max_connections": 1000, "max_keepalive_connections": 100}
 DROPPED = ("content-encoding", "content-length", "transfer-encoding")
 
 
@@ -39,9 +47,9 @@ def _api(request: Any) -> Api | None:
     return api_for_path(request.url.path)
 
 
-def _body(request: Any) -> Any:
+def _body_of(content: bytes) -> Any:
     try:
-        return json.loads(request.content or b"null")
+        return json.loads(content or b"null")
     except (ValueError, UnicodeDecodeError):
         return None
 
@@ -68,18 +76,19 @@ def _begin(habits: Habits, request: Any, api: Api, body: Any) -> Ticket | None:
         return None
 
 
-def _refresh(habits: Habits) -> None:
-    try:
-        habits.refresh()
-    except Exception:
-        logger.exception("ThinkLess could not reload its plan")
+async def _off_loop(fn: Callable[..., T], *args: Any) -> T:
+    """Run ``fn`` in a worker thread, under asyncio or trio alike.
 
-
-async def _off_loop(fn: Callable[..., None], *args: Any) -> None:
-    """Run ``fn`` in a worker thread, under asyncio or trio alike."""
+    The limiter is this call's own: the default one is shared with the
+    application, whose blocking handlers could keep an answered call waiting.
+    Shielded, so a caller that goes away does not lose the record of its call.
+    """
+    import anyio
     import anyio.to_thread
 
-    await anyio.to_thread.run_sync(fn, *args)
+    with anyio.CancelScope(shield=True):
+        result = await anyio.to_thread.run_sync(fn, *args, limiter=anyio.CapacityLimiter(1))
+    return result  # noqa: RET504 - mypy: a cancel scope may swallow an exception
 
 
 def _continued(habits: Habits, api: Api, body: Any) -> Any:
@@ -105,6 +114,17 @@ def _answer(habits: Habits, ticket: Ticket) -> tuple[bytes, dict[str, str]] | No
     except Exception:
         logger.exception("ThinkLess could not record a local answer")
     return parts
+
+
+def _record(habits: Habits, ticket: Ticket, data: bytes, status_code: int) -> None:
+    """Record what the LLM answered, from the response body."""
+    parsed = None
+    if status_code == 200:
+        try:
+            parsed = json.loads(data)
+        except ValueError:
+            parsed = None
+    _finish(habits, ticket, parsed, status_code)
 
 
 def _finish(habits: Habits, ticket: Ticket, body: Any, status_code: int) -> None:
@@ -182,7 +202,7 @@ def transport_classes(module_name: str = "httpx") -> tuple[type, type]:
             await self._stream.aclose()
             if not self._finished:
                 self._finished = True
-                self._done(self._chunks)
+                await _off_loop(self._done, self._chunks)
 
     def finisher(habits: Habits, ticket: Ticket) -> Callable[[list[bytes]], None]:
         def done(chunks: list[bytes]) -> None:
@@ -195,34 +215,46 @@ def transport_classes(module_name: str = "httpx") -> tuple[type, type]:
 
         return done
 
+    def prepare(
+        habits: Habits, request: Any, api: Api, content: bytes
+    ) -> tuple[Any, Ticket | None, tuple[bytes, dict[str, str]] | None]:
+        """What to send, the call's ticket, and the local answer when there is one."""
+        body = _annotated(api, _body_of(content), request.url)
+        forward = request
+        rewritten = _continued(habits, api, body)
+        if rewritten is not None:
+            body = rewritten
+            content = json.dumps(rewritten, ensure_ascii=False).encode("utf-8")
+            forward = upstream(request, content)
+        ticket = _begin(habits, request, api, body)
+        if ticket is None:
+            return forward, None, None
+        if ticket.answered_locally:
+            parts = _answer(habits, ticket)
+            if parts is not None:
+                return forward, ticket, parts
+            ticket.response = None
+        return upstream(request, content), ticket, None
+
     class HabitsTransport(lib.BaseTransport):  # type: ignore[name-defined]
         """Sends chat completions through Habits, everything else straight on."""
 
         def __init__(self, habits: Habits | None = None, inner: Any = None) -> None:
             self.habits = habits or default_habits()
-            self.inner = inner if inner is not None else lib.HTTPTransport()
+            self.inner = (
+                inner if inner is not None else lib.HTTPTransport(limits=lib.Limits(**POOL))
+            )
 
         def handle_request(self, request: Any) -> Any:
             api = _api(request)
             if api is None:
                 return self.inner.handle_request(request)
-            content = request.read()
-            body = _annotated(api, _body(request), request.url)
-            forward = request
-            rewritten = _continued(self.habits, api, body)
-            if rewritten is not None:
-                body = rewritten
-                content = json.dumps(rewritten, ensure_ascii=False).encode("utf-8")
-                forward = upstream(request, content)
-            ticket = _begin(self.habits, request, api, body)
+            outgoing, ticket, parts = prepare(self.habits, request, api, request.read())
+            if parts is not None:
+                return lib.Response(200, headers=parts[1], content=parts[0], request=request)
+            response = self.inner.handle_request(outgoing)
             if ticket is None:
-                return self.inner.handle_request(forward)
-            if ticket.answered_locally:
-                parts = _answer(self.habits, ticket)
-                if parts is not None:
-                    return lib.Response(200, headers=parts[1], content=parts[0], request=request)
-                ticket.response = None
-            response = self.inner.handle_request(upstream(request, content))
+                return response
             if ticket.call.stream and response.status_code == 200:
                 return lib.Response(
                     response.status_code,
@@ -232,13 +264,7 @@ def transport_classes(module_name: str = "httpx") -> tuple[type, type]:
                     extensions=response.extensions,
                 )
             data = response.read()
-            parsed = None
-            if response.status_code == 200:
-                try:
-                    parsed = json.loads(data)
-                except ValueError:
-                    parsed = None
-            _finish(self.habits, ticket, parsed, response.status_code)
+            _record(self.habits, ticket, data, response.status_code)
             return lib.Response(
                 response.status_code,
                 headers=_headers(response),
@@ -255,32 +281,27 @@ def transport_classes(module_name: str = "httpx") -> tuple[type, type]:
 
         def __init__(self, habits: Habits | None = None, inner: Any = None) -> None:
             self.habits = habits or default_habits()
-            self.inner = inner if inner is not None else lib.AsyncHTTPTransport()
+            self.inner = (
+                inner if inner is not None else lib.AsyncHTTPTransport(limits=lib.Limits(**POOL))
+            )
 
         async def handle_async_request(self, request: Any) -> Any:
             api = _api(request)
             if api is None:
                 return await self.inner.handle_async_request(request)
             content = await request.aread()
-            body = _annotated(api, _body(request), request.url)
-            forward = request
-            rewritten = _continued(self.habits, api, body)
-            if rewritten is not None:
-                body = rewritten
-                content = json.dumps(rewritten, ensure_ascii=False).encode("utf-8")
-                forward = upstream(request, content)
-            if self.habits.refresh_due():
-                # A changed plan means file reads; do them off the event loop.
-                await _off_loop(_refresh, self.habits)
-            ticket = _begin(self.habits, request, api, body)
+            # A changed plan means file reads, and a long request takes a while
+            # to match. Either would hold up every other task on the loop.
+            if len(content) > LONG_REQUEST_BYTES or self.habits.refresh_due():
+                prepared = await _off_loop(prepare, self.habits, request, api, content)
+            else:
+                prepared = prepare(self.habits, request, api, content)
+            outgoing, ticket, parts = prepared
+            if parts is not None:
+                return lib.Response(200, headers=parts[1], content=parts[0], request=request)
+            response = await self.inner.handle_async_request(outgoing)
             if ticket is None:
-                return await self.inner.handle_async_request(forward)
-            if ticket.answered_locally:
-                parts = _answer(self.habits, ticket)
-                if parts is not None:
-                    return lib.Response(200, headers=parts[1], content=parts[0], request=request)
-                ticket.response = None
-            response = await self.inner.handle_async_request(upstream(request, content))
+                return response
             if ticket.call.stream and response.status_code == 200:
                 return lib.Response(
                     response.status_code,
@@ -290,17 +311,9 @@ def transport_classes(module_name: str = "httpx") -> tuple[type, type]:
                     extensions=response.extensions,
                 )
             data = await response.aread()
-            parsed = None
-            if response.status_code == 200:
-                try:
-                    parsed = json.loads(data)
-                except ValueError:
-                    parsed = None
-            if ticket.audit:
-                # A failed audit can suspend the site, which rewrites the plan.
-                await _off_loop(_finish, self.habits, ticket, parsed, response.status_code)
-            else:
-                _finish(self.habits, ticket, parsed, response.status_code)
+            # Off the loop: this writes the call log, and a failed audit can
+            # also suspend the site, which rewrites the plan.
+            await _off_loop(_record, self.habits, ticket, data, response.status_code)
             return lib.Response(
                 response.status_code,
                 headers=_headers(response),
@@ -348,12 +361,16 @@ def http_client(
             OpenAI SDK expects.
         transport: The transport that reaches the LLM, of the same library.
             Defaults to a plain HTTP transport.
-        **kwargs: Passed to the client, for example ``timeout``.
+        **kwargs: Passed to the client, for example ``timeout``, ``limits``,
+            ``verify`` or ``proxy``. The pool defaults to 1,000 connections,
+            like the SDKs' own clients.
     """
     name = library or sdk_http_library()
     lib = importlib.import_module(name)
-    sync, _ = transport_classes(name)
-    return lib.Client(transport=sync(habits, inner=transport), **kwargs)
+    kwargs.setdefault("limits", lib.Limits(**POOL))
+    client = lib.Client(transport=transport, **kwargs)
+    _wrap_http(client, habits)
+    return client
 
 
 def async_http_client(
@@ -366,8 +383,10 @@ def async_http_client(
     """The async version of :func:`http_client`."""
     name = library or sdk_http_library()
     lib = importlib.import_module(name)
-    _, asynchronous = transport_classes(name)
-    return lib.AsyncClient(transport=asynchronous(habits, inner=transport), **kwargs)
+    kwargs.setdefault("limits", lib.Limits(**POOL))
+    client = lib.AsyncClient(transport=transport, **kwargs)
+    _wrap_http(client, habits)
+    return client
 
 
 def _http_library(http: Any) -> str | None:

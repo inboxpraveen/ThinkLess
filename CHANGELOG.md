@@ -19,6 +19,9 @@ All notable changes are recorded here. The format follows
 - `thinkless.remaining_s()` tells a custom provider how much of the
   decision's deadline is left. Set `remote = True` on a provider or LLM
   that waits on a network, and its deadline is enforced too.
+- `Habits(retention_days=30)` and `thinkless habits proxy
+  --retention-days 30` delete recorded calls older than that. Without it
+  the log of every request and response grows for good.
 
 ### Changed
 
@@ -32,6 +35,13 @@ All notable changes are recorded here. The format follows
 - `adecide` and the other async methods use the engine's own threads, 64 by
   default (`Engine(max_workers=...)`). They shared the event loop's
   default pool, which has six threads on a two-core host.
+- Background learning paces itself. Workers that share a directory take
+  turns, and a run waits at least ten times as long as the last one took.
+  With 20,000 recorded calls a run takes 21 s, and every worker could
+  start one each minute.
+- `habits.http_client()` and the proxy open up to 1,000 connections, as
+  the SDKs do. They used httpx's default of 100, so 300 calls of 6 s took
+  20 s through the proxy; they now take 9 s.
 
 ### Upgrading
 
@@ -66,6 +76,16 @@ All notable changes are recorded here. The format follows
   traced. It used to leave its collector on the tracer for good.
 - A `SpendLimit` with a rolling window keeps about 1,000 entries. It used
   to keep one per paid call, for as long as the window.
+- A long input with many numbers no longer stalls a Habits site that
+  extracts one. 280 KB took 7.5 s, on the event loop of an async client.
+- Async clients under Habits parse long requests and write the call log in
+  a worker thread.
+- A damaged student file costs its own site, not the whole plan, and a
+  damaged `plan.json` leaves the plan in memory serving.
+- `habits.http_client()` honors `limits`, `verify`, `proxy` and the proxy
+  environment variables, which it used to ignore.
+- The Habits proxy closes the upstream response when its client hangs up,
+  gives up connecting after 10 seconds and names the failure in its 502.
 
 ## 0.8.0 - 2026-12-12
 

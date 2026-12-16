@@ -22,14 +22,14 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
 
+import anyio
 import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
-from starlette.background import BackgroundTask
 
 from .._version import __version__
 from .runtime import Habits
-from .transport import transport_classes
+from .transport import async_http_client
 
 __all__ = ["create_proxy"]
 
@@ -54,10 +54,16 @@ async def _body(response: httpx.Response) -> AsyncIterator[bytes]:
     decoded; everything else streams through untouched.
     """
     try:
-        async for chunk in response.aiter_raw():
-            yield chunk
-    except httpx.StreamConsumed:
-        yield response.content
+        try:
+            async for chunk in response.aiter_raw():
+                yield chunk
+        except httpx.StreamConsumed:
+            yield response.content
+    finally:
+        # Also when the client hung up halfway: an open response would keep
+        # its upstream connection out of the pool for good.
+        with anyio.CancelScope(shield=True):
+            await response.aclose()
 
 
 def create_proxy(
@@ -74,8 +80,13 @@ def create_proxy(
             a plain HTTP transport; tests pass a mock.
     """
     base = upstream.rstrip("/")
-    _, habits_transport = transport_classes("httpx")
-    client = httpx.AsyncClient(transport=habits_transport(habits, inner=transport), timeout=timeout)
+    client = async_http_client(
+        habits,
+        library="httpx",
+        transport=transport,
+        # An upstream that cannot be reached fails in seconds, as a 502.
+        timeout=httpx.Timeout(timeout, connect=min(timeout, 10.0)),
+    )
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -122,7 +133,12 @@ def create_proxy(
             response = await client.send(outgoing, stream=True)
         except httpx.HTTPError as exc:
             return JSONResponse(
-                {"error": {"message": f"upstream request failed: {exc}", "type": "proxy_error"}},
+                {
+                    "error": {
+                        "message": f"upstream request failed: {str(exc) or type(exc).__name__}",
+                        "type": "proxy_error",
+                    }
+                },
                 status_code=502,
             )
         reply_headers = {k: v for k, v in response.headers.items() if k.lower() not in HOP_BY_HOP}
@@ -130,7 +146,6 @@ def create_proxy(
             _body(response),
             status_code=response.status_code,
             headers=reply_headers,
-            background=BackgroundTask(response.aclose),
         )
 
     return app
