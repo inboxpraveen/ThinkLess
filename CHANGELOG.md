@@ -15,7 +15,8 @@ All notable changes are recorded here. The format follows
 - `CircuitBreaker` skips a provider for a while after it fails several
   times in a row: `Engine(..., breaker=CircuitBreaker(failures=5,
   cooldown_s=30))`. During an outage the rest of the cascade answers at
-  once. `/healthz` lists the providers being skipped.
+  once. `/healthz` lists the providers being skipped. Missing a decision's
+  deadline does not count as a failure.
 - `thinkless.remaining_s()` tells a custom provider how much of the
   decision's deadline is left. Set `remote = True` on a provider or LLM
   that waits on a network, and its deadline is enforced too.
