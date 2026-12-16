@@ -65,18 +65,18 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# Local decision models. GLiNER2 caps transformers below 5, so every local
-# extra shares that bound to keep one resolvable environment.
+# Local decision models. Every local extra shares the transformers bound, so
+# one environment resolves; transformers 4 and 5 both work.
 gliner = [
   "gliner2[local]>=2.0,<3",
-  "transformers>=4.48,<5",
+  "transformers>=4.48,<6",
   "protobuf>=4.25",
   "sentencepiece>=0.2",
 ]
-# Laya releases after 0.4.22 need transformers 5 (through vegaml), so with the
-# shared bound pip resolves to 0.4.22 until GLiNER2 supports transformers 5.
-laya = ["laya>=0.4.17,<0.5", "transformers>=4.48,<5"]
-local-llm = ["transformers>=4.51,<5", "accelerate>=1.0", "torch>=2.1"]
+# Laya releases after 0.4.22 need transformers 5 (through vegaml); with
+# transformers 4 pinned, pip resolves to 0.4.22.
+laya = ["laya>=0.4.17,<0.7", "transformers>=4.48,<6"]
+local-llm = ["transformers>=4.51,<6", "accelerate>=1.0", "torch>=2.1"]
 local = ["thinkless[gliner,laya,local-llm]"]
 # Hosted reasoning backends.
 openai = ["openai>=2.0"]

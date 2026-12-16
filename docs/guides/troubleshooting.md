@@ -11,10 +11,10 @@ the active settings.
 what you use, for example `pip install "thinkless[gliner,laya,local-llm]"` or
 `pip install "thinkless[all]"`.
 
-**`pip` wants to install `transformers` 5.** GLiNER2 requires
-`transformers<5`, and every ThinkLess local extra shares that bound. If
-another package in your environment needs `transformers>=5`, give ThinkLess's
-local models their own environment.
+**`pip` installs `transformers` 5, and another package needs 4.** The local
+extras work with both. Add `"transformers<5"` to the install command and pip
+picks Laya 0.4.22, the last release that works with version 4. `transformers`
+5 with GLiNER needs `gliner2` 2.1 or later.
 
 **CUDA is not available on an RTX 50 series card.** Blackwell GPUs need
 PyTorch built for CUDA 12.8 or newer. Install from the matching index, for

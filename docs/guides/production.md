@@ -84,7 +84,8 @@ encoder grows with the square of its input. `GLiNER` reads the first 2,048
 tokens by default (`max_tokens=`) and marks the attempt `truncated` in the
 trace. Split longer documents yourself if the answer can be anywhere in them.
 
-**Pin versions.** GLiNER2 requires `transformers<5`. Model weights on the
+**Pin versions.** The local extras accept `transformers` 4 and 5, and Laya
+after 0.4.22 needs 5, so lock the versions you tested. Model weights on the
 Hugging Face Hub can change under a moving revision; pin revisions for
 reproducible behavior.
 

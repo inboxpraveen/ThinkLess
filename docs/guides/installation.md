@@ -14,9 +14,9 @@ Everything that brings in heavy dependencies is an extra.
 | The Habits proxy (`thinkless habits proxy`) | `pip install "thinkless[server]"` | `fastapi`, `uvicorn` |
 | Hosted LLMs through OpenRouter, OpenAI, Ollama or vLLM | `pip install "thinkless[openai]"` | `openai` |
 | Claude through the Anthropic SDK | `pip install "thinkless[anthropic]"` | `anthropic` |
-| GLiNER 2.5 | `pip install "thinkless[gliner]"` | `gliner2`, `transformers<5`, `torch` |
-| Laya | `pip install "thinkless[laya]"` | `laya`, `transformers<5`, `torch` |
-| A local LLM or any Hugging Face classifier | `pip install "thinkless[local-llm]"` | `transformers>=4.51,<5`, `accelerate`, `torch` |
+| GLiNER 2.5 | `pip install "thinkless[gliner]"` | `gliner2`, `transformers<6`, `torch` |
+| Laya | `pip install "thinkless[laya]"` | `laya`, `transformers<6`, `torch` |
+| A local LLM or any Hugging Face classifier | `pip install "thinkless[local-llm]"` | `transformers>=4.51,<6`, `accelerate`, `torch` |
 | All local models | `pip install "thinkless[local]"` | the three above |
 | OpenTelemetry export | `pip install "thinkless[otel]"` | `opentelemetry-sdk` and the OTLP exporter |
 | The public dataset benchmarks | `pip install "thinkless[bench]"` | `datasets` |
