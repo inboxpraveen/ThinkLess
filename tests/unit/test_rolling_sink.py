@@ -148,3 +148,14 @@ def test_a_forked_worker_writes_its_own_file(tmp_path: Path, monkeypatch) -> Non
     _ask(engine, "child")
     assert len(list(tmp_path.glob("*.spans-4242-*.jsonl"))) == 1
     assert len(list(tmp_path.iterdir())) == 2
+
+
+def test_a_new_file_is_never_the_one_deleted(tmp_path: Path) -> None:
+    # Files other workers started in the same second can sort after this one.
+    for number in range(3):
+        (tmp_path / f"99991231T235959Z.spans-99-{number:04d}.jsonl").write_text("", "utf-8")
+    trace_id = _ask(_engine(RollingJSONLSink(tmp_path, max_files=2)), "mine")
+    names = sorted(path.name for path in tmp_path.iterdir())
+    assert len(names) == 2
+    assert [t[0]["trace_id"] for t in read_traces(tmp_path / names[0])] == [trace_id]
+    assert names[1].endswith("0002.jsonl")

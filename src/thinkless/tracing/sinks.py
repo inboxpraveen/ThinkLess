@@ -129,8 +129,9 @@ class RollingJSONLSink:
     Args:
         directory: Output directory, created on first write.
         max_bytes: Size at which a file is closed and the next one started.
-        max_files: Delete the oldest of these files in the directory, from
-            any process, past this many. ``None`` keeps them all.
+        max_files: Past this many files in the directory, from any process,
+            delete those written to least recently. ``None`` keeps them all.
+            Allow at least two for each worker process.
 
     Example:
         >>> tracer = Tracer([RollingJSONLSink("traces/", max_files=20)])
@@ -208,8 +209,14 @@ class RollingJSONLSink:
     def _prune(self) -> None:
         if self.max_files is None:
             return
-        files = sorted(self.directory.glob("*Z.spans-*.jsonl"), key=lambda path: path.name)
-        for path in files[: -self.max_files]:
+        files = []
+        for path in self.directory.glob("*Z.spans-*.jsonl"):
+            # The file just started is never the oldest, whatever its name.
+            if path != self._path:
+                with contextlib.suppress(OSError):  # another process deleted it
+                    files.append((path.stat().st_mtime_ns, path.name, path))
+        files.sort()
+        for _, _, path in files[: max(len(files) - self.max_files + 1, 0)]:
             # On Windows a file another process still writes cannot be deleted.
             with contextlib.suppress(OSError):
                 path.unlink(missing_ok=True)

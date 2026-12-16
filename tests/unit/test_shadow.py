@@ -250,7 +250,8 @@ def test_a_queued_run_judges_the_state_as_it_was(tmp_path) -> None:
         with_lock = {"text": "refund", "lock": threading.Lock()}
         shadow.observe(with_lock, INTENT, "refund")  # cannot be copied
         start.set()
-    first, second, third = _records(log)
+    # Two workers, so the records can be in any order.
+    first, second, third = sorted(_records(log), key=lambda r: isinstance(r["state"], dict))
     assert first["state"] == second["state"] == [{"role": "user", "content": "refund please"}]
     assert first["state_sha"] == second["state_sha"]
     assert third["state"]["text"] == "refund"

@@ -166,9 +166,9 @@ to run when prices are unavailable.
 with confidences and thresholds, which is what you need when someone asks why
 the agent did something. `JSONLSink` writes one file per run, which is easy to
 read and fine for a few runs a second. A busy service should use
-`RollingJSONLSink("traces/", max_files=20)`: it puts many runs in one file,
-writes several times as many per second, and deletes the oldest files past
-`max_files`. The `thinkless trace` commands read both.
+`RollingJSONLSink("traces/", max_files=20)`: it puts many runs in one file and
+deletes the oldest files past `max_files`. Allow at least two files for each
+worker process. The `thinkless trace` commands read both.
 
 **Decide on content capture deliberately.** `THINKLESS_CAPTURE_CONTENT=false`
 keeps structure, timings, labels and confidences while redacting inputs,
