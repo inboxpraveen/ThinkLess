@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextvars
+import copy
 import functools
 import hashlib
 import inspect
@@ -174,6 +175,17 @@ def _unaccounted(run: Run | None, known: bool) -> bool:
 def _fingerprint(state: Any) -> str:
     payload = json.dumps(jsonable(state), sort_keys=True, ensure_ascii=False, default=str)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+
+def _snapshot(state: Any) -> Any:
+    """A copy the caller cannot change, or the state itself if it has none."""
+    if isinstance(state, str):
+        return state
+    try:
+        return copy.deepcopy(state)
+    except Exception as exc:  # it may hold a lock, a client or a file
+        logger.debug("shadow judges a state it could not copy: %s", type(exc).__name__)
+        return state
 
 
 def _cost(cost_usd: CostArg, result: Any) -> float | None:
@@ -519,6 +531,7 @@ class Shadow:
     def _submit(self, state: Any, question: Question, key: str, primary: dict[str, Any]) -> None:
         future: Future[None] | None = None
         warn = False
+        queued = self._executor is not None
         with self._lock:
             self._stats.seen += 1
             if self._closed:
@@ -533,15 +546,24 @@ class Shadow:
             if self._executor is not None and len(self._pending) >= self.max_pending:
                 self._stats.dropped += 1
                 warn, self._warned_drop = not self._warned_drop, True
-            else:
+                queued = False
+            elif self._executor is None:
                 self._stats.sampled += 1
-                if self._executor is not None:
-                    # A fresh context keeps the shadow run out of the caller's
-                    # trace: no parent span, so it never adds to its cost.
-                    future = self._executor.submit(
-                        contextvars.Context().run, self._run, state, question, key, primary
-                    )
-                    self._pending.add(future)
+        if queued:
+            # The run starts later. An agent that appends to its messages in
+            # the meantime must not change the input this call is judged on.
+            state = _snapshot(state)
+            with self._lock:
+                if self._closed or self._executor is None:
+                    self._stats.dropped += 1
+                    return
+                self._stats.sampled += 1
+                # A fresh context keeps the shadow run out of the caller's
+                # trace: no parent span, so it never adds to its cost.
+                future = self._executor.submit(
+                    contextvars.Context().run, self._run, state, question, key, primary
+                )
+                self._pending.add(future)
         if warn:
             logger.warning(
                 "shadow queue is full (%d pending); dropping calls until it drains",

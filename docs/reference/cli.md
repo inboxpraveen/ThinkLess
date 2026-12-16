@@ -77,7 +77,7 @@ recommends the lowest threshold that meets the target.
 | Command | |
 |---|---|
 | `trace ls [DIR]` | Recent traces with their headline numbers |
-| `trace show FILE` | One trace as a tree with its summary |
+| `trace show FILE [--trace ID]` | One trace as a tree with its summary; the newest in the file by default |
 | `trace view [PATHS...] [--out FILE] [--no-open]` | Write the self-contained HTML viewer |
 | `trace export PATHS... --out FILE` | Traced decisions as labeling rows for `calibrate`; filter with `--question`, `--status`, `--plane`, `--limit` |
 | `trace drift --baseline PATHS --current PATHS` | Compare two periods question by question; exits with 1 when a question drifted |
@@ -111,7 +111,7 @@ Finds the decisions in recorded LLM calls, learns them, and reports what
 | `habits replay PATHS...` | [Evaluate a training snapshot](../habits.md#replay-the-calls-offline) on later calls offline. Accepts `--train-fraction` (default `0.5`), `--target`, `--confidence`, `--confirm-calls`, `--audit`, `--price` and `--json` |
 | `habits traffic SITE PERCENT` | Set the percentage of eligible calls allowed before audits. Use 0 to pause or 100 to restore normal service. Accepts a site id or a unique name |
 | `habits status` | Per site: status, calls answered locally, audits that agreed, the evidence behind each activation, and the LLM cost saved. `--price`, `--json` |
-| `habits proxy` | An OpenAI-compatible endpoint with Habits in front of `--upstream` (default `https://api.openai.com/v1`). `--host`, `--port` (default `8787`), `--mode`, `--audit`, `--learn-every`, `--confirm-calls`. Needs the `server` extra |
+| `habits proxy` | An OpenAI-compatible endpoint with Habits in front of `--upstream` (default `https://api.openai.com/v1`). `--host`, `--port` (default `8787`), `--mode`, `--audit`, `--learn-every`, `--confirm-calls`, `--retention-days` (keep all). Needs the `server` extra |
 | `habits eject SITE --out FILE` | Write a Python module with the site's typed questions and `build_engine(*fallback)`, an engine whose first provider is the site's student (copied next to the module) at the gate's threshold. `--unproven` ejects a site that has not passed its gate |
 | `habits reset` | Delete the plan and the students; `--calls` deletes the recorded calls too |
 
@@ -129,6 +129,9 @@ Serves an engine over HTTP; see [serving](../guides/serving.md). `ENGINE` is
 | `--batching/--no-batching` | on | Let concurrent requests share the forward passes of local models |
 | `--max-batch` | `32` | Most calls per batch |
 | `--batch-wait-ms` | `0` | How long the first call of a batch waits for others; `0` adds no latency |
+| `--max-concurrency` | `64` | Requests worked on at once |
+| `--max-queue` | `512` | Requests that may wait beyond that; more get HTTP 503 |
+| `--max-body-bytes` | `4194304` | Largest request body; larger ones get HTTP 413 |
 
 ## `thinkless mcp ENGINE`
 

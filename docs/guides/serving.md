@@ -16,7 +16,7 @@ The server imports your engine from a module, like `uvicorn` imports an app:
 
 ```python
 # decisions.py
-from thinkless import Choice, Engine, JSONLSink, SpendLimit, Tracer, YesNo
+from thinkless import Choice, CircuitBreaker, Engine, RollingJSONLSink, SpendLimit, Tracer, YesNo
 from thinkless.llm import from_spec
 from thinkless.providers import GLiNER, Laya, LLMDecider, Rules
 
@@ -33,8 +33,9 @@ engine = Engine(
     [Rules(), GLiNER(), Laya(), LLMDecider(llm)],
     llm=llm,
     deadline_ms=2000,
+    breaker=CircuitBreaker(),
     spend_limit=SpendLimit(25.0, window_s=86400),
-    tracer=Tracer([JSONLSink("traces/")], capture_content=False),
+    tracer=Tracer([RollingJSONLSink("traces/", max_files=20)], capture_content=False),
 )
 ```
 
@@ -126,9 +127,17 @@ restrictions. Use `/v1/decide` for extraction.
   holds the first call of a batch for company when throughput matters more
   than latency; `--no-batching` turns it off. Hosted providers are left
   alone: their calls already run concurrently.
-- **Health checks** should hit `/healthz`, which does not touch the models.
+- **Load is bounded.** The server works on `--max-concurrency` requests (64)
+  at once and lets `--max-queue` more (512) wait. Past that it answers HTTP
+  503 with `Retry-After`, so a burst costs some callers a retry and not the
+  process its memory. Bodies over `--max-body-bytes` (4 MiB) get HTTP 413.
+  The time a request waits counts toward its deadline.
+- **Health checks** should hit `/healthz`, which does not touch the models and
+  answers while every worker is busy. It reports the requests `in_flight` and
+  the providers an open circuit breaker is skipping (`unavailable`).
 - **Traces** go wherever the engine's tracer sends them; every request is one
-  root span named `decide` or `systemone`.
+  root span named `decide` or `systemone`. With `JSONLSink` that is one file
+  per request, so use `RollingJSONLSink` on a busy server.
 - **Shutdown.** On Ctrl+C or SIGTERM the server stops accepting requests,
   lets running ones finish for up to 10 seconds, stops the batch workers
   (calls still queued get an error rather than hanging), then closes the

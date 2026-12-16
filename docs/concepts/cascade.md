@@ -97,6 +97,8 @@ A rules provider only claims the questions it has rules for.
 A provider that raises is recorded as a failed attempt (the span carries the
 error) and the cascade continues with the next provider. Set
 `Engine(on_error="raise")` to propagate instead, which is useful in tests.
+`Engine(breaker=CircuitBreaker())` skips a provider for a while after several
+failures in a row; see [running in production](../guides/production.md#limits).
 
 ## Restricting a question to specific providers
 
@@ -116,7 +118,7 @@ charged the full call time, since each waited for it. Run-level numbers in
 
 ## Async
 
-`adecide`, `adecide_many` and `agenerate` run the synchronous methods in a
-worker thread with `asyncio.to_thread`, so an async web service can await
-them without blocking its event loop. Tracing context carries across the
-thread boundary.
+`adecide`, `adecide_many`, `adecide_batch` and `agenerate` run the synchronous
+methods on the engine's own worker threads, 64 at most
+(`Engine(max_workers=...)`), so an async web service can await them without
+blocking its event loop. Tracing context carries across the thread boundary.

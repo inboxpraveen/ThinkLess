@@ -215,12 +215,15 @@ calls and leaves the live plan alone.
     http = habits.http_client()          # or async_http_client()
     ```
 
-    Pass it wherever a library accepts an `http_client`.
+    Pass it wherever a library accepts an `http_client`. Options such as
+    `timeout`, `limits`, `verify` and `proxy` go to the httpx client.
 
 ### 3. Let it learn
 
 ThinkLess learns in a background thread after every 200 new LLM answers, and
-at most once a minute. To see where each site stands:
+at most once a minute. On a large log it waits longer, ten times as long as
+the last round took, and workers that share a directory take turns. To see
+where each site stands:
 
 ```bash
 thinkless habits status
@@ -307,7 +310,9 @@ In Python use `habits.set_traffic(directory, "Route", 10)`.
    probation.
 5. **Record.** Every call is written to `.thinkless/habits/calls/`, one
    JSON line each. The LLM's answers are the training data for the next
-   round; the calls it was unsure about teach it the most.
+   round; the calls it was unsure about teach it the most. The log is kept
+   until you delete it. `Habits(retention_days=30)`, or `--retention-days 30`
+   on the proxy, deletes older days; learning reads the last 30.
 
 Transitions are written to `.thinkless/habits/events.jsonl` and logged as
 warnings, so a suspension shows up in your logs.

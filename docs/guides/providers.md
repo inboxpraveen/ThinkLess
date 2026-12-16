@@ -45,7 +45,9 @@ gliner = GLiNER("fastino/gliner2.5-base-v1", device="auto")
 
 GLiNER scores every option independently; ThinkLess normalizes the scores
 into a distribution. All choice questions of one call share a forward pass,
-as do all extract questions. On Banking77 (77 intents) it was the most
+as do all extract questions. It reads the first 2,048 tokens of an input, about
+9,000 characters of English, because memory grows with the square of the
+length; `max_tokens=` changes that and `None` removes it. On Banking77 (77 intents) it was the most
 accurate provider in our [benchmarks](../benchmarks.md), ahead of a 1.7B LLM.
 
 ## Laya
@@ -252,6 +254,17 @@ threshold your answers consistently with every other provider. Return `None`
 for a question you cannot answer. Set `calibrated = False` on the class if your
 answers carry no meaningful confidence. Put slow setup in `warmup()` so the
 first request does not pay for it.
+
+If the provider waits on a network, set `remote = True` on the class. The engine
+then stops waiting for it when the decision's deadline passes. Give its client
+the time that is left, so the request does not outlive the decision for long:
+
+```python
+from thinkless import remaining_s
+
+left = remaining_s()                       # None without a deadline
+timeout = 10.0 if left is None else min(10.0, left)
+```
 
 Any fine-tuned Hugging Face classifier can become a provider this way, which is
 often the best option for a narrow, high-volume question such as prompt
