@@ -130,25 +130,28 @@ def test_the_time_left_reaches_the_provider() -> None:
     assert remaining_s() is None
 
 
-def test_a_client_timer_that_fires_early_is_still_the_deadline() -> None:
+def test_a_client_timer_that_fires_early_is_still_the_deadline(monkeypatch) -> None:
     class APITimeoutError(Exception):
         pass
 
-    def early(error: Exception, before: float):
+    def failing(error: Exception) -> Engine:
         def answer(state, question):
-            time.sleep(remaining_s() - before)
             raise error
 
         provider = FakeProvider("hosted", {"urgent": answer})
         provider.remote = True
         return Engine([provider], on_error="raise")
 
-    decision = early(APITimeoutError("read"), 0.02).decide("x", URGENT, deadline_ms=200)
+    # Far from the deadline a timeout is the provider's own fault.
+    with pytest.raises(APITimeoutError):
+        failing(APITimeoutError("connect")).decide("x", URGENT, deadline_ms=60_000)
+    # Count a minute as "just before", so a slow machine cannot change the outcome.
+    monkeypatch.setattr("thinkless.engine.TIMER_SLACK_S", 120.0)
+    decision = failing(APITimeoutError("read")).decide("x", URGENT, deadline_ms=60_000)
     assert decision.attempts[-1].reason == "error: DeadlineExceededError"
-    # Well before the deadline, or not a timeout: the provider's own fault.
-    for error, before in ((APITimeoutError("connect"), 0.4), (ValueError("bad"), 0.03)):
-        with pytest.raises(type(error)):
-            early(error, before).decide("x", URGENT, deadline_ms=500)
+    # Only timeouts count; any other error is still the provider's.
+    with pytest.raises(ValueError, match="bad"):
+        failing(ValueError("bad")).decide("x", URGENT, deadline_ms=60_000)
 
 
 def test_a_batched_caller_leaves_at_its_deadline() -> None:
@@ -183,11 +186,11 @@ def test_system_one_does_not_sleep_past_the_deadline() -> None:
     provider = SystemOne.self_hosted("http://one", client=client, max_retries=3)
     engine = Engine([provider])
     started = time.perf_counter()
-    decision = engine.decide("x", URGENT, deadline_ms=1000)
-    assert time.perf_counter() - started < 0.9
+    decision = engine.decide("x", URGENT, deadline_ms=20_000)
+    assert time.perf_counter() - started < 10
     assert decision.attempts[0].reason == "error: SystemOneError"
     assert len(calls) == 1
-    assert calls[0].extensions["timeout"]["read"] <= 1.0
+    assert calls[0].extensions["timeout"]["read"] <= 20.0
 
 
 class _StatusError(Exception):
@@ -279,10 +282,18 @@ def test_a_missed_deadline_does_not_end_a_shadow_with_a_budget(tmp_path) -> None
 # ---------------------------------------------------------- circuit breaker
 
 
-def test_a_provider_that_keeps_failing_is_skipped_then_tried_again() -> None:
+@pytest.fixture
+def clock(monkeypatch):
+    """The breaker's clock, moved by hand: ``clock.now += seconds``."""
+    fake = SimpleNamespace(now=1000.0)
+    monkeypatch.setattr("thinkless.breaker.time", SimpleNamespace(monotonic=lambda: fake.now))
+    return fake
+
+
+def test_a_provider_that_keeps_failing_is_skipped_then_tried_again(clock) -> None:
     down = FakeProvider("llm", {"urgent": yes_answer(0.99)}, plane=Plane.LLM)
     down._error = TimeoutError("no answer")
-    breaker = CircuitBreaker(failures=3, cooldown_s=0.2)
+    breaker = CircuitBreaker(failures=3, cooldown_s=30)
     backup = FakeProvider("backup", {"urgent": yes_answer(0.95)})
     engine = Engine([down, backup], breaker=breaker)
     decisions = [engine.decide("x", URGENT) for _ in range(5)]
@@ -295,23 +306,23 @@ def test_a_provider_that_keeps_failing_is_skipped_then_tried_again() -> None:
     assert skipped.summary()["reached_llm"] is False
     assert decisions[0].summary()["reached_llm"] is True
 
-    time.sleep(0.25)
+    clock.now += 31
     engine.decide("x", URGENT)  # the trial call fails: closed again for a while
     engine.decide("x", URGENT)
     assert len(down.calls) == 4
 
-    time.sleep(0.25)
+    clock.now += 31
     down._error = None
     assert engine.decide("x", URGENT).provider == "llm"
     assert engine.decide("x", URGENT).provider == "llm"
     assert breaker.open_providers == []
 
 
-def test_only_one_trial_call_after_a_cooldown() -> None:
-    breaker = CircuitBreaker(failures=1, cooldown_s=0.05)
+def test_only_one_trial_call_after_a_cooldown(clock) -> None:
+    breaker = CircuitBreaker(failures=1, cooldown_s=30)
     assert breaker.record("p", TimeoutError()) is True
     assert not breaker.admit("p")
-    time.sleep(0.08)
+    clock.now += 31
     assert [breaker.admit("p") for _ in range(4)] == [True, False, False, False]
     assert breaker.record("p", TimeoutError()) is False  # already known to be down
     breaker.record("p")
