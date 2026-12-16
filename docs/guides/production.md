@@ -93,14 +93,17 @@ reproducible behavior.
 **Give every request a deadline.** `Engine(deadline_ms=...)`, or
 `decide(..., deadline_ms=...)` per call, bounds the time a decision may take.
 Once it has passed, the rest of the cascade is skipped and open questions come
-back `uncertain` with the best answer so far. A call to a hosted model still
+back `uncertain` with the best answer so far, or `abstained` when nothing had
+answered yet. A call to a hosted model still
 running then is abandoned: the decision returns, and the attempt is marked
 `abandoned` in the trace. The bundled clients also fit their timeouts and
 retries into the time left. A local model's forward pass is not interrupted.
 
-The vendor may still bill an abandoned call. If it finishes later, its cost
-counts toward your spend limits, but the trace of the run is already written,
-so compare the vendor's invoice with the traces now and then. For a custom
+The vendor may still bill an abandoned call. Usually the client has hung up by
+then and no cost is ever reported, so neither the trace nor a `SpendLimit`
+sees it. If the call does finish late, its cost counts toward your spend limits.
+Keep the deadline well above the provider's usual latency, and compare the
+vendor's invoice with the traces now and then. For a custom
 provider that waits on a network, set `remote = True` and pass
 `thinkless.remaining_s()` to its client as the timeout.
 

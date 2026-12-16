@@ -42,6 +42,8 @@ logger = get_logger("engine")
 # States per ``answer_batch`` call in ``decide_batch``. Between calls the
 # deadline is checked and the model's lock is free for live requests.
 SHARED_CALL_ITEMS = 256
+# How early a client's own timer may fire at the deadline it was given.
+TIMER_SLACK_S = 0.05
 
 WARMUP_STATE = {
     "subject": "Question about my order",
@@ -95,6 +97,18 @@ def _wait_until(at: float, call: Callable[[], T], late: Callable[[T], None]) -> 
 
         future.add_done_callback(settle)
         raise DeadlineExceededError("the call was still running at the deadline") from exc
+
+
+def _ran_out(error: Exception, deadline_at: float) -> bool:
+    """Whether ``error`` is a remote call running out of the decision's time.
+
+    A client given the time left as its timeout can fire some milliseconds
+    before the deadline, depending on the system's timer.
+    """
+    left = deadline_at - time.perf_counter()
+    return left <= 0 or (
+        left <= TIMER_SLACK_S and any("Timeout" in cls.__name__ for cls in type(error).__mro__)
+    )
 
 
 class _RunCollector:
@@ -1134,8 +1148,7 @@ class Engine:
                 except DeadlineExceededError as exc:
                     call.error = exc
                 except Exception as exc:
-                    late = deadline_at is not None and time.perf_counter() >= deadline_at
-                    if late and provider.remote:
+                    if provider.remote and deadline_at is not None and _ran_out(exc, deadline_at):
                         # The client's own timeout fired first; it is the same event.
                         call.error = DeadlineExceededError(f"{type(exc).__name__}: {exc}")
                         call.error.__cause__ = exc
