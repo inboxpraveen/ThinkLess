@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import inspect
 import re
 import threading
 import time
@@ -58,6 +59,7 @@ class TransformersLLM(LLM):
         self._lock = threading.RLock()
         self._tokenizer: Any = None
         self._model: Any = None
+        self._generate_kwargs: dict[str, Any] = {}
         self.device: str | None = None
 
     def warmup(self) -> None:
@@ -76,6 +78,7 @@ class TransformersLLM(LLM):
                 return
             try:
                 import torch
+                import transformers
                 from transformers import AutoModelForCausalLM, AutoTokenizer
             except ImportError as exc:  # pragma: no cover - depends on the extra
                 raise ImportError(
@@ -94,7 +97,11 @@ class TransformersLLM(LLM):
             started = time.perf_counter()
             ensure_downloaded(self.model)
             tokenizer = AutoTokenizer.from_pretrained(self.model)
-            model: Any = AutoModelForCausalLM.from_pretrained(self.model, torch_dtype=dtype)
+            # transformers 5 renamed the argument.
+            old = int(transformers.__version__.split(".")[0]) < 5
+            model: Any = AutoModelForCausalLM.from_pretrained(
+                self.model, **{"torch_dtype" if old else "dtype": dtype}
+            )
             model.to(device)
             model.eval()
             config: Any = copy.deepcopy(model.generation_config)
@@ -106,6 +113,15 @@ class TransformersLLM(LLM):
             config.top_k = None
             if config.pad_token_id is None:
                 config.pad_token_id = tokenizer.pad_token_id or tokenizer.eos_token_id
+            # transformers 5 fills every unset field from the model's own config,
+            # so that has to be the cleared one too.
+            model.generation_config = copy.deepcopy(config)
+            # transformers 4 swaps our greedy settings for the checkpoint's
+            # sampling defaults unless told not to; 5 dropped the argument.
+            accepted = inspect.signature(model.generate).parameters
+            self._generate_kwargs = (
+                {"use_model_defaults": False} if "use_model_defaults" in accepted else {}
+            )
             self._generation_config = config
             self._tokenizer = tokenizer
             self._model = model
@@ -147,11 +163,12 @@ class TransformersLLM(LLM):
             if temperature:
                 config.do_sample = True
                 config.temperature = temperature
+                # Off, not unset: transformers 5 reads None as its default of 50.
+                config.top_k = 0
+                config.top_p = 1.0
             with torch.inference_mode():
-                # use_model_defaults=False stops transformers from swapping our
-                # greedy settings for the checkpoint's sampling defaults.
                 output = self._model.generate(
-                    **inputs, generation_config=config, use_model_defaults=False
+                    **inputs, generation_config=config, **self._generate_kwargs
                 )
             prompt_len = int(inputs["input_ids"].shape[1])
             new_tokens = output[0][prompt_len:]
