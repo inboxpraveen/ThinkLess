@@ -6,6 +6,28 @@ All notable changes are recorded here. The format follows
 
 ## Unreleased
 
+### Added
+
+- The decision server bounds its load. `thinkless serve` takes
+  `--max-concurrency` (64 requests at once), `--max-queue` (512 waiting,
+  then HTTP 503 with `Retry-After`) and `--max-body-bytes` (4 MiB, then
+  HTTP 413). `/healthz` reports the requests in flight.
+
+### Upgrading
+
+- The decision server refuses bodies over 4 MiB, and requests past 64
+  running and 512 waiting. Raise the limits above if you send more.
+
+### Fixed
+
+- `/healthz` no longer waits behind running decisions. With 160 slow
+  decisions in flight it took 3.7 s, long enough for an orchestrator to
+  restart a healthy server; it now takes about 20 ms.
+- A bearer token with characters outside ASCII gets HTTP 401, not 500.
+- A request's deadline on the server includes its wait for a thread.
+- MCP tools run off the event loop, so one slow decision no longer blocks
+  the server's other clients.
+
 ## 0.8.0 - 2026-12-12
 
 ### Added

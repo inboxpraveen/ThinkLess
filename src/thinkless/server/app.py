@@ -8,11 +8,16 @@ Endpoints:
   :class:`~thinkless.providers.SystemOne` provider, can use this engine as its
   model.
 * ``GET /v1/questions``: the questions registered on the server.
-* ``GET /healthz``: liveness, version and the provider cascade.
+* ``GET /healthz``: liveness, version, load and the provider cascade.
 
 Concurrent requests share the forward passes of local models that batch
 (see :class:`~thinkless.providers.Batched`), and shutdown stops the batch
 workers, then closes the engine and flushes its traces.
+
+Overload is bounded: up to ``max_concurrency`` requests run at once, up to
+``max_queue`` more wait, and the rest get HTTP 503 with ``Retry-After``.
+``/healthz`` answers from the event loop, so it stays fast while every worker
+thread is busy.
 
 Needs ``pip install "thinkless[server]"``.
 """
@@ -21,11 +26,14 @@ from __future__ import annotations
 
 import hmac
 import time
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
-from typing import Any
+from typing import Any, TypeVar
 
+import anyio
+import anyio.to_thread
 from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from .._version import __version__
@@ -37,6 +45,68 @@ from ..providers.wire import decisions_to_wire, questions_from_wire, to_wire
 from ..questions import Extract, Question, question_from_spec
 
 __all__ = ["create_app"]
+
+T = TypeVar("T")
+
+
+class _BodyLimit:
+    """Refuses request bodies over ``max_bytes`` before anything parses them."""
+
+    def __init__(self, app: Any, max_bytes: int) -> None:
+        self.app = app
+        self.max_bytes = max_bytes
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        detail = f"the request body is over {self.max_bytes} bytes"
+        declared = dict(scope["headers"]).get(b"content-length", b"")
+        if declared.isdigit() and int(declared) > self.max_bytes:
+            await JSONResponse({"detail": detail}, status_code=413)(scope, receive, send)
+            return
+        received = 0
+
+        async def limited() -> Any:
+            # A chunked body declares no length, so it is counted as it arrives.
+            nonlocal received
+            message = await receive()
+            received += len(message.get("body") or b"")
+            if received > self.max_bytes:
+                raise HTTPException(status_code=413, detail=detail)
+            return message
+
+        await self.app(scope, limited, send)
+
+
+class _Admission:
+    """Runs blocking work on a bounded number of threads, with a bounded queue.
+
+    The limiter belongs to this app, so an application that mounts the
+    decision server keeps its own thread budget. All counting happens on the
+    event loop, which needs no lock.
+    """
+
+    def __init__(self, max_concurrency: int, max_queue: int) -> None:
+        self.max_concurrency = max_concurrency
+        self.max_queue = max_queue
+        self.in_flight = 0
+        self._limiter: anyio.CapacityLimiter | None = None
+
+    async def run(self, fn: Callable[[], T]) -> T:
+        if self.in_flight >= self.max_concurrency + self.max_queue:
+            raise HTTPException(
+                status_code=503,
+                detail="the server is at capacity; retry shortly",
+                headers={"Retry-After": "1"},
+            )
+        if self._limiter is None:
+            self._limiter = anyio.CapacityLimiter(self.max_concurrency)
+        self.in_flight += 1
+        try:
+            return await anyio.to_thread.run_sync(fn, limiter=self._limiter)
+        finally:
+            self.in_flight -= 1
 
 
 class DecideRequest(BaseModel):
@@ -78,6 +148,9 @@ def create_app(
     batching: bool = True,
     max_batch: int = 32,
     batch_wait_ms: float = 0.0,
+    max_concurrency: int = 64,
+    max_queue: int = 512,
+    max_body_bytes: int = 4 * 1024 * 1024,
 ) -> FastAPI:
     """Build the FastAPI app around an engine.
 
@@ -99,12 +172,27 @@ def create_app(
         max_batch: Most calls per batch.
         batch_wait_ms: How long the first call of a batch waits for others.
             ``0`` adds no latency: only calls already waiting are batched.
+        max_concurrency: Requests answered at the same time, each on its own
+            thread. Raise it when most requests wait on a hosted model.
+        max_queue: Requests that may wait for a thread. Past it the server
+            answers HTTP 503 with ``Retry-After`` at once, so overload turns
+            into quick refusals and not an ever longer wait.
+        max_body_bytes: Largest request body accepted; a larger one gets
+            HTTP 413 without being parsed.
+
+    A request's deadline (its own ``deadline_ms``, or the engine's) starts
+    when the request arrives, so time spent waiting for a thread counts.
 
     Example:
         >>> app = create_app(engine, [INTENT, URGENCY], api_key=os.environ["THINKLESS_API_KEY"])
         >>> # uvicorn mymodule:app --workers 1
     """
+    if max_concurrency < 1 or max_queue < 0 or max_body_bytes < 1:
+        raise ConfigurationError(
+            "max_concurrency and max_body_bytes must be at least 1, max_queue at least 0"
+        )
     registry = _registry(questions)
+    admission = _Admission(max_concurrency, max_queue)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -132,12 +220,18 @@ def create_app(
         lifespan=lifespan,
         docs_url="/docs",
     )
+    app.add_middleware(_BodyLimit, max_bytes=max_body_bytes)
 
-    def authorize(authorization: str | None = Header(default=None)) -> None:
+    # The dependencies and the endpoints below are async on purpose: a plain
+    # function would take a worker thread, and wait behind the decisions.
+    async def authorize(authorization: str | None = Header(default=None)) -> None:
         if api_key is None:
             return
-        expected = f"Bearer {api_key}"
-        if authorization is None or not hmac.compare_digest(authorization, expected):
+        # Compared as bytes: compare_digest rejects text that is not ASCII, and
+        # a client may send any header it likes.
+        expected = f"Bearer {api_key}".encode()
+        given = (authorization or "").encode("utf-8", "surrogateescape")
+        if not hmac.compare_digest(given, expected):
             raise HTTPException(status_code=401, detail="missing or invalid bearer token")
 
     def resolve(requested: list[str] | dict[str, dict[str, Any]]) -> dict[str, Question]:
@@ -161,11 +255,20 @@ def create_app(
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
+    def time_left(arrived: float, requested_ms: float | None) -> float | None:
+        """What is left of the request's deadline after its wait for a thread."""
+        deadline = requested_ms if requested_ms is not None else engine.deadline_ms
+        if deadline is None:
+            return None
+        return max(deadline - (time.perf_counter() - arrived) * 1000.0, 0.001)
+
     @app.get("/healthz")
-    def healthz() -> dict[str, Any]:
+    async def healthz() -> dict[str, Any]:
         return {
             "status": "ok",
             "version": __version__,
+            "in_flight": admission.in_flight,
+            "max_concurrency": max_concurrency,
             "providers": [
                 {"name": p.name, "plane": p.plane.value, "batched": isinstance(p, Batched)}
                 for p in engine.providers
@@ -174,34 +277,40 @@ def create_app(
         }
 
     @app.get("/v1/questions", dependencies=[Depends(authorize)])
-    def list_questions() -> dict[str, Any]:
+    async def list_questions() -> dict[str, Any]:
         return {name: q.spec() for name, q in registry.items()}
 
     @app.post("/v1/decide", dependencies=[Depends(authorize)])
-    def decide(request: DecideRequest) -> dict[str, Any]:
+    async def decide(request: DecideRequest) -> dict[str, Any]:
+        arrived = time.perf_counter()
         batch = resolve(request.questions)
-        started = time.perf_counter()
-        try:
-            with engine.run("decide", source="http") as run:
-                decisions = engine.decide_many(
-                    request.state, batch, deadline_ms=request.deadline_ms
-                )
-        except ConfigurationError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
-        return {
-            "decisions": {
-                name: d.model_dump(mode="json", exclude={"raw", "span_id"})
-                for name, d in decisions.items()
-            },
-            # Every paid call of the cascade, counted once: a batched call that
-            # answered several questions is not repeated per decision.
-            "cost_usd": run.summary().cost_usd,
-            "latency_ms": round((time.perf_counter() - started) * 1000, 3),
-            "trace_id": run.trace_id,
-        }
+
+        def work() -> dict[str, Any]:
+            try:
+                with engine.run("decide", source="http") as run:
+                    decisions = engine.decide_many(
+                        request.state, batch, deadline_ms=time_left(arrived, request.deadline_ms)
+                    )
+            except ConfigurationError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+            return {
+                "decisions": {
+                    name: d.model_dump(mode="json", exclude={"raw", "span_id"})
+                    for name, d in decisions.items()
+                },
+                # Every paid call of the cascade, counted once: a batched call that
+                # answered several questions is not repeated per decision.
+                "cost_usd": run.summary().cost_usd,
+                # From arrival, so it includes any wait for a thread.
+                "latency_ms": round((time.perf_counter() - arrived) * 1000, 3),
+                "trace_id": run.trace_id,
+            }
+
+        return await admission.run(work)
 
     @app.post("/v1/systemone", dependencies=[Depends(authorize)])
-    def systemone(request: SystemOneRequest) -> dict[str, Any]:
+    async def systemone(request: SystemOneRequest) -> dict[str, Any]:
+        arrived = time.perf_counter()
         if not request.questions:
             raise HTTPException(status_code=422, detail="ask at least one question")
         if len(request.questions) > max_questions:
@@ -227,18 +336,24 @@ def create_app(
                         status_code=422, detail=f"question {key!r} differs from the registry"
                     )
             batch = {key: registry[key] for key in batch}
-        with engine.run("systemone", source="http") as run:
-            decisions = engine.decide_many(request.state, batch)
-        spent = run.summary()
-        return {
-            "model": request.model or model_name,
-            "answers": decisions_to_wire(decisions, batch),
-            "usage": {
-                "input_tokens": spent.llm_input_tokens + spent.model_input_tokens,
-                "output_tokens": spent.llm_output_tokens,
-            },
-            # Ignored by System One clients; ThinkLess clients can read it.
-            "thinkless": {"decisions": {k: d.summary() for k, d in decisions.items()}},
-        }
+
+        def work() -> dict[str, Any]:
+            with engine.run("systemone", source="http") as run:
+                decisions = engine.decide_many(
+                    request.state, batch, deadline_ms=time_left(arrived, None)
+                )
+            spent = run.summary()
+            return {
+                "model": request.model or model_name,
+                "answers": decisions_to_wire(decisions, batch),
+                "usage": {
+                    "input_tokens": spent.llm_input_tokens + spent.model_input_tokens,
+                    "output_tokens": spent.llm_output_tokens,
+                },
+                # Ignored by System One clients; ThinkLess clients can read it.
+                "thinkless": {"decisions": {k: d.summary() for k, d in decisions.items()}},
+            }
+
+        return await admission.run(work)
 
     return app
