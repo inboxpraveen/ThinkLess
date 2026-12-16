@@ -78,10 +78,15 @@ def call_lines(call: Call) -> list[tuple[str, str, str]]:
     return lines
 
 
-def variable_text(call: Call, template: frozenset[str]) -> str:
-    """The input part of a call: every line that is not part of its site's template."""
+def variable_text(
+    call: Call, template: frozenset[str], lines: Sequence[tuple[str, str, str]] | None = None
+) -> str:
+    """The input part of a call: every line that is not part of its site's template.
+
+    ``lines`` is the call's :func:`call_lines`, when the caller has them already.
+    """
     parts = []
-    for line_id, role, text in call_lines(call):
+    for line_id, role, text in call_lines(call) if lines is None else lines:
         if line_id in template:
             continue
         parts.append(text if role == "user" else f"{role}: {text}")

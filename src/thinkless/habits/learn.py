@@ -821,6 +821,7 @@ def learn(
     """
     root = Path(directory)
     options = options or LearnOptions()
+    clock = time.monotonic()
     with _learning_lock(root):
         observations = read_window(root, options, calls)
         if cancel is not None and cancel.is_set():
@@ -828,6 +829,8 @@ def learn(
         started = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
         previous = load_plan(root)
         plan = learn_sites(discover(observations), root, options, previous=previous, cancel=cancel)
+        # Every worker paces its next background run by this.
+        plan["learn_seconds"] = round(time.monotonic() - clock, 1)
         with plan_lock(root):
             current = load_plan(root)
             _keep_suspensions(plan, current, started, previous=previous)

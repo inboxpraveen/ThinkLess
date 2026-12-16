@@ -351,13 +351,13 @@ class ShapeExtractor:
         return model
 
     def _find(self, text: str) -> tuple[str, str]:
-        found: list[str] = []
+        first: str | None = None
         for match in self._regex.finditer(text):
-            if match.group() not in found:
-                found.append(match.group())
-        if not found:
-            return self.empty, "none"
-        return label_of(found[0]), "one" if len(found) == 1 else "many"
+            if first is None:
+                first = match.group()
+            elif match.group() != first:
+                return label_of(first), "many"  # a second value settles it: stop reading
+        return (self.empty, "none") if first is None else (label_of(first), "one")
 
     def predict(self, example: Features, text: str) -> tuple[str, float]:
         label, case = self._find(text)

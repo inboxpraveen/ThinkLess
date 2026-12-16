@@ -450,6 +450,10 @@ def proxy(
         int, typer.Option(help="Learn again after this many new LLM answers.")
     ] = 200,
     confirm_calls: ConfirmOption = None,
+    retention_days: Annotated[
+        int | None,
+        typer.Option(help="Delete recorded calls older than this many days.", min=1),
+    ] = None,
 ) -> None:
     """Serve an OpenAI-compatible endpoint with Habits in front of the upstream."""
     try:
@@ -462,7 +466,12 @@ def proxy(
     from ..habits.runtime import Habits
 
     habits = Habits(
-        directory, mode=mode, audit=audit, learn_every=learn_every, confirm_calls=confirm_calls
+        directory,
+        mode=mode,
+        audit=audit,
+        learn_every=learn_every,
+        confirm_calls=confirm_calls,
+        retention_days=retention_days,
     )
     console.print(
         f"Habits proxy on http://{host}:{port}/v1 in front of {upstream} ({mode} mode).\n"

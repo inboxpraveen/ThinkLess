@@ -26,7 +26,7 @@ import threading
 import time
 import weakref
 from collections import OrderedDict, deque
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -57,6 +57,9 @@ MODES = ("auto", "shadow", "record", "off")
 AUDIT_WINDOW = 200
 MIN_AUDITS = 20
 PLAN_CHECK_S = 2.0
+# A background run waits at least this many times as long as the last one took,
+# so learning uses at most about a tenth of one core however large the log is.
+LEARN_REST = 10.0
 # Site statuses whose student scores every call.
 SCORED = ("active", "probation", "learning", "suspended")
 CHAINS_KEPT = 2048
@@ -128,7 +131,12 @@ class Habits:
             nothing, and a compact record (site, answer, confidence, latency)
             is enough for reports, so the log grows with LLM calls only.
         min_learn_interval_s: Shortest time between two background learning
-            runs, so busy agents do not learn continuously.
+            runs, counting the runs of every worker that shares the
+            directory. It grows with the log: a run also waits ten times as
+            long as the last one took. ``0`` turns both off.
+        retention_days: Delete recorded calls older than this many days. By
+            default they are kept for good, and the log of a busy agent holds
+            every request and response. Learning reads the last 30 days.
         seed: Seed for audit sampling.
     """
 
@@ -145,6 +153,7 @@ class Habits:
         confirm_calls: int | None = None,
         record_local_calls: bool = False,
         min_learn_interval_s: float = 60.0,
+        retention_days: int | None = None,
         seed: int | None = None,
     ) -> None:
         if mode not in MODES:
@@ -162,7 +171,7 @@ class Habits:
         self.min_learn_interval_s = min_learn_interval_s
         self._last_learn: float | None = None
         self._rng = random.Random(seed)
-        self._log = CallLog(self.directory / "calls")
+        self._log = CallLog(self.directory / "calls", retention_days=retention_days)
         self._cancel = threading.Event()
         # A daemon learning thread is killed at interpreter exit; stop it
         # between sites first so it releases its lock and leaves no half run.
@@ -214,7 +223,12 @@ class Habits:
             return
         if not force and signature == self._plan_signature:
             return
-        plan = load_plan(self.directory) if signature is not None else None
+        try:
+            plan = load_plan(self.directory) if signature is not None else None
+        except (OSError, ValueError) as exc:
+            # Keep serving with the plan in memory; the next check tries again.
+            logger.warning("could not read %s: %s", path, exc)
+            return
         # Built aside and published in one assignment: request threads read
         # it without the lock and must never see it half filled.
         by_base: dict[str, list[dict[str, Any]]] = {}
@@ -263,7 +277,9 @@ class Habits:
     def _load_model(self, stem: str) -> SiteModel | None:
         try:
             return SiteModel.load(self.directory / "models" / stem)
-        except (OSError, ValueError, KeyError) as exc:
+        except Exception as exc:
+            # A damaged file raises whatever its format does (BadZipFile, say).
+            # It must cost this one site its student, not every site the plan.
             logger.warning("could not load the student %s: %s", stem, exc)
             return None
 
@@ -290,17 +306,22 @@ class Habits:
         """Reload ``plan.json`` and its students if the file changed."""
         self._refresh_plan()
 
-    def _match(self, call: Call) -> dict[str, Any] | None:
+    def _match(
+        self, call: Call
+    ) -> tuple[dict[str, Any] | None, Sequence[tuple[str, str, str]] | None]:
+        """The call's site, and the call's lines if they had to be read for it."""
         candidates = self._by_base.get(base_key(call))
         if not candidates:
-            return None
-        ids = {line_id for line_id, _, _ in call_lines(call)}
+            return None, None
+        # Hashing the lines is most of the work on a long request: do it once.
+        lines = call_lines(call)
+        ids = {line_id for line_id, _, _ in lines}
         best: dict[str, Any] | None = None
         for entry in candidates:
             template = set(entry["template"])
             if template <= ids and (best is None or len(template) > len(best["template"])):
                 best = entry
-        return best
+        return best, lines
 
     # The request path
 
@@ -332,7 +353,7 @@ class Habits:
         if self.mode == "record":
             return ticket
         self._refresh_plan()
-        entry = self._match(call)
+        entry, lines = self._match(call)
         if entry is None:
             return ticket
         ticket.site = entry["id"]
@@ -341,7 +362,7 @@ class Habits:
         model = self._model(entry)
         if model is None:
             return ticket
-        text = variable_text(call, frozenset(entry["template"]))
+        text = variable_text(call, frozenset(entry["template"]), lines)
         fields, score = model.predict(text)
         ticket.local = (fields, score)
         threshold = entry.get("threshold")
@@ -557,14 +578,35 @@ class Habits:
             if self._learning is not None and self._learning.is_alive():
                 return
             now = time.monotonic()
-            if self._last_learn is not None and now - self._last_learn < self.min_learn_interval_s:
+            rest = self._learn_rest()
+            if self._last_learn is not None and now - self._last_learn < rest:
                 return
+            if self._plan_age() < rest:
+                return  # another worker learned from the same log just now
             self._last_learn = now
             self._since_learn = 0
             self._learning = threading.Thread(
                 target=self._learn_safely, name="thinkless-habits-learn", daemon=True
             )
             self._learning.start()
+
+    def _learn_rest(self) -> float:
+        """Seconds to leave between background runs."""
+        if self.min_learn_interval_s <= 0:
+            return 0.0
+        took = (self._plan or {}).get("learn_seconds")
+        return max(
+            self.min_learn_interval_s,
+            LEARN_REST * took if isinstance(took, (int, float)) else 0.0,
+        )
+
+    def _plan_age(self) -> float:
+        """Seconds since any worker last finished learning here."""
+        try:
+            made = datetime.fromisoformat(str((self._plan or {}).get("created_at")))
+            return (datetime.now(timezone.utc) - made).total_seconds()
+        except (TypeError, ValueError):
+            return float("inf")
 
     def _learn_safely(self) -> None:
         try:
