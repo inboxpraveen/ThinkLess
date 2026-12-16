@@ -271,7 +271,7 @@ def test_a_missed_deadline_does_not_end_a_shadow_with_a_budget(tmp_path) -> None
     shadow.observe("x", URGENT, True)
     release.set()
     shadow.observe("y", URGENT, True)
-    assert len(remote.calls) == 2
+    _until(lambda: len(remote.calls) == 2)  # the abandoned call ends on its own thread
     assert shadow.stats.capped == 0
     shadow.close()
 
