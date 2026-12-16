@@ -8,18 +8,32 @@ adds OpenTelemetry export.
 
 from __future__ import annotations
 
+import contextlib
 import json
+import os
 import re
 import threading
 import time
 from collections import defaultdict
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 from .span import Span
 
-__all__ = ["ConsoleSink", "JSONLSink", "MemorySink", "iter_trace_files", "read_trace"]
+__all__ = [
+    "ConsoleSink",
+    "JSONLSink",
+    "MemorySink",
+    "RollingJSONLSink",
+    "iter_trace_files",
+    "read_trace",
+    "read_traces",
+]
+
+# Traces a JSONLSink remembers the file of. Spans that end after their root
+# did add a trace that no root will ever remove.
+OPEN_TRACES_KEPT = 10_000
 
 
 class MemorySink:
@@ -59,6 +73,9 @@ class JSONLSink:
     directory listing reads as a run log. Each line is one span; the root span
     is always the last line, which makes a truncated file easy to detect.
 
+    A busy service makes a file per request this way. Use
+    :class:`RollingJSONLSink` there.
+
     Args:
         directory: Output directory, created on first write.
     """
@@ -93,7 +110,103 @@ class JSONLSink:
             label = _UNSAFE.sub("-", span.name).strip("-")[:40] or "trace"
             path = self.directory / f"{stamp}_{label}_{span.trace_id[:8]}.jsonl"
             self._paths[span.trace_id] = path
+            if len(self._paths) > OPEN_TRACES_KEPT:
+                self._paths.pop(next(iter(self._paths)))
         return path
+
+
+class RollingJSONLSink:
+    """Writes every trace to one file, and starts a new file when it is full.
+
+    For services: thousands of requests share a file, and ``max_files`` bounds
+    the disk they take. A trace is written whole when its root span ends, so
+    its lines stay together and a crash loses only the traces still open. The
+    ``thinkless trace`` commands read these files like any others.
+
+    Files are named ``<UTC timestamp>.spans-<process id>-<number>.jsonl``;
+    each process writes its own.
+
+    Args:
+        directory: Output directory, created on first write.
+        max_bytes: Size at which a file is closed and the next one started.
+        max_files: Delete the oldest of these files in the directory, from
+            any process, past this many. ``None`` keeps them all.
+
+    Example:
+        >>> tracer = Tracer([RollingJSONLSink("traces/", max_files=20)])
+    """
+
+    def __init__(
+        self,
+        directory: str | Path,
+        *,
+        max_bytes: int = 100 * 1024 * 1024,
+        max_files: int | None = None,
+    ) -> None:
+        if max_bytes < 1:
+            raise ValueError("max_bytes must be at least 1")
+        if max_files is not None and max_files < 1:
+            raise ValueError("max_files must be at least 1, or None to keep every file")
+        self.directory = Path(directory)
+        self.max_bytes = max_bytes
+        self.max_files = max_files
+        self._lock = threading.Lock()
+        self._open: dict[str, list[str]] = {}
+        self._file: IO[bytes] | None = None
+        self._size = 0
+        self._number = 0
+
+    def on_start(self, span: Span) -> None:
+        if span.is_root:
+            with self._lock:
+                self._open[span.trace_id] = []
+
+    def on_end(self, span: Span) -> None:
+        line = json.dumps(span.to_dict(), ensure_ascii=False, default=str)
+        with self._lock:
+            lines = self._open.get(span.trace_id)
+            if lines is not None:
+                lines.append(line)
+                if not span.is_root:
+                    return
+                del self._open[span.trace_id]
+            # A span that outlived its root is written on its own.
+            self._write("\n".join([line] if lines is None else lines) + "\n")
+
+    def _write(self, text: str) -> None:
+        data = text.encode("utf-8")
+        if self._file is not None and self._size + len(data) > self.max_bytes:
+            self._close_file()
+        if self._file is None:
+            self.directory.mkdir(parents=True, exist_ok=True)
+            stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+            self._number += 1
+            name = f"{stamp}.spans-{os.getpid()}-{self._number:04d}.jsonl"
+            self._file = (self.directory / name).open("ab")
+            self._size = 0
+            self._prune()
+        self._file.write(data)
+        self._file.flush()
+        self._size += len(data)
+
+    def _prune(self) -> None:
+        if self.max_files is None:
+            return
+        files = sorted(self.directory.glob("*Z.spans-*.jsonl"), key=lambda path: path.name)
+        for path in files[: -self.max_files]:
+            # On Windows a file another process still writes cannot be deleted.
+            with contextlib.suppress(OSError):
+                path.unlink(missing_ok=True)
+
+    def _close_file(self) -> None:
+        if self._file is not None:
+            self._file.close()
+            self._file = None
+
+    def close(self) -> None:
+        """Close the current file. A trace that ends later starts a new one."""
+        with self._lock:
+            self._close_file()
 
 
 class ConsoleSink:
@@ -132,6 +245,29 @@ def read_trace(path: str | Path) -> list[dict[str, Any]]:
             if line:
                 spans.append(json.loads(line))
     return spans
+
+
+def read_traces(path: str | Path) -> Iterator[list[dict[str, Any]]]:
+    """The traces of one file, whichever sink wrote it, each a list of spans.
+
+    Reads one trace at a time, so a large file needs little memory. A line cut
+    short by a crash is skipped.
+    """
+    trace: list[dict[str, Any]] = []
+    with Path(path).open(encoding="utf-8") as handle:
+        for line in handle:
+            try:
+                span = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(span, dict):
+                continue
+            if trace and span.get("trace_id") != trace[0].get("trace_id"):
+                yield trace
+                trace = []
+            trace.append(span)
+    if trace:
+        yield trace
 
 
 def iter_trace_files(directory: str | Path) -> Iterator[Path]:

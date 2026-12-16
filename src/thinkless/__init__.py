@@ -34,7 +34,16 @@ from .limits import SpendLimit, SpendLimitError
 from .logs import configure_logging
 from .questions import Choice, Extract, Kind, Question, Score, YesNo
 from .settings import load_env
-from .tracing import ConsoleSink, JSONLSink, MemorySink, Tracer, TraceSummary, summarize, tool
+from .tracing import (
+    ConsoleSink,
+    JSONLSink,
+    MemorySink,
+    RollingJSONLSink,
+    Tracer,
+    TraceSummary,
+    summarize,
+    tool,
+)
 
 __all__ = [
     "Answer",
@@ -52,6 +61,7 @@ __all__ = [
     "MemorySink",
     "Plane",
     "Question",
+    "RollingJSONLSink",
     "Run",
     "Score",
     "SpendLimit",

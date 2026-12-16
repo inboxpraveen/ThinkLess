@@ -89,7 +89,8 @@ def test_a_damaged_student_does_not_stop_the_plan(tmp_path: Path) -> None:
     plan["sites"]["broken"] = broken
     save_plan(plan, tmp_path)
     (tmp_path / "models" / "broken-student.json").write_text('{"fields": {}}', encoding="utf-8")
-    (tmp_path / "models" / "broken-student.npz").write_bytes(b"cut short")
+    whole = (tmp_path / "models" / f"{site['student']}.npz").read_bytes()
+    (tmp_path / "models" / "broken-student.npz").write_bytes(whole[: len(whole) // 2])
     habits = Habits(tmp_path, learn_every=None, audit=0.0)
     assert set(habits.plan["sites"]) == {site["id"], "broken"}
     assert habits.begin(request_body("refund my order please")).answered_locally

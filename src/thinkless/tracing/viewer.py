@@ -9,12 +9,13 @@ from __future__ import annotations
 
 import json
 import time
+from collections import deque
 from collections.abc import Iterable, Sequence
 from importlib import resources
 from pathlib import Path
 from typing import Any
 
-from .sinks import iter_trace_files, read_trace
+from .sinks import iter_trace_files, read_traces
 from .summary import summarize
 
 __all__ = ["build_viewer", "collect_traces", "write_viewer"]
@@ -30,12 +31,14 @@ def collect_traces(
     for raw in paths:
         path = Path(raw)
         files.extend(iter_trace_files(path) if path.is_dir() else [path])
-    traces = []
-    for file in files[:limit] if limit else files:
-        spans = read_trace(file)
-        if not spans:
-            continue
-        traces.append({"file": file.name, "spans": spans})
+    traces: list[dict[str, Any]] = []
+    for file in files:
+        left = limit - len(traces) if limit else None
+        if left == 0:
+            break
+        # Within a file the newest trace is the last one.
+        newest = deque(read_traces(file), maxlen=left)
+        traces.extend({"file": file.name, "spans": spans} for spans in reversed(newest))
     return traces
 
 

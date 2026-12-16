@@ -11,7 +11,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from .sinks import iter_trace_files, read_trace
+from .sinks import iter_trace_files, read_traces
 from .tracer import REDACTED
 
 __all__ = [
@@ -32,6 +32,14 @@ def _files(paths: Iterable[str | Path]) -> Iterator[Path]:
             yield target
 
 
+def _traces(paths: Iterable[str | Path]) -> Iterator[list[dict[str, Any]]]:
+    for file in _files(paths):
+        try:
+            yield from read_traces(file)
+        except (OSError, UnicodeDecodeError):
+            continue
+
+
 def iter_decisions(paths: Iterable[str | Path]) -> Iterator[dict[str, Any]]:
     """Every decision recorded in trace files or directories, one dict each.
 
@@ -40,11 +48,7 @@ def iter_decisions(paths: Iterable[str | Path]) -> Iterator[dict[str, Any]]:
     provider, confidence and whether it escalated, plus the trace and span
     ids to find it again.
     """
-    for file in _files(paths):
-        try:
-            spans = read_trace(file)
-        except (OSError, json.JSONDecodeError):
-            continue
+    for spans in _traces(paths):
         shadow = any(
             s.get("parent_id") is None and (s.get("attributes") or {}).get("shadow") for s in spans
         )
