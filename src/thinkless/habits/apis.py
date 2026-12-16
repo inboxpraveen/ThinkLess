@@ -303,7 +303,7 @@ class ResponsesApi:
         def emit(kind: str, **fields: Any) -> None:
             events.append({"type": kind, "sequence_number": len(events), **fields})
 
-        started = {**response, "status": "in_progress", "output": [], "usage": None}
+        started: dict[str, Any] = {**response, "status": "in_progress", "output": [], "usage": None}
         emit("response.created", response=started)
         emit("response.in_progress", response=started)
         for index, item in enumerate(response.get("output") or []):
