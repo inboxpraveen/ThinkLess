@@ -36,7 +36,8 @@ All notable changes are recorded here. The format follows
   deadline is abandoned and the decision returns. Timeouts, retries and
   `Retry-After` waits of the bundled clients also stop at the deadline. An
   abandoned call that finishes later still counts toward spend limits, but
-  not in the trace, which records `abandoned`.
+  not in the trace, which records `abandoned`. A vendor can also bill a
+  call the client gave up on; that cost is never reported.
 - The bundled clients give up connecting after 10 seconds. An unreachable
   host used to hold a call for the full timeout on every attempt.
 - `adecide` and the other async methods use the engine's own threads, 64 by
@@ -58,8 +59,8 @@ All notable changes are recorded here. The format follows
   English. To extract from longer documents, pass a higher `max_tokens`,
   or `None` for the old behavior.
 - With a deadline set, a hosted provider that has not answered by then no
-  longer gets to finish: the question comes back `uncertain` at the
-  deadline. Raise `deadline_ms` if your provider often needs longer.
+  longer gets to finish: the question comes back `uncertain` or
+  `abstained` at the deadline. Raise `deadline_ms` if your provider often needs longer.
 
 ### Fixed
 

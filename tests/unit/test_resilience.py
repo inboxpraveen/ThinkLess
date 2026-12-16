@@ -130,6 +130,27 @@ def test_the_time_left_reaches_the_provider() -> None:
     assert remaining_s() is None
 
 
+def test_a_client_timer_that_fires_early_is_still_the_deadline() -> None:
+    class APITimeoutError(Exception):
+        pass
+
+    def early(error: Exception, before: float):
+        def answer(state, question):
+            time.sleep(remaining_s() - before)
+            raise error
+
+        provider = FakeProvider("hosted", {"urgent": answer})
+        provider.remote = True
+        return Engine([provider], on_error="raise")
+
+    decision = early(APITimeoutError("read"), 0.02).decide("x", URGENT, deadline_ms=200)
+    assert decision.attempts[-1].reason == "error: DeadlineExceededError"
+    # Well before the deadline, or not a timeout: the provider's own fault.
+    for error, before in ((APITimeoutError("connect"), 0.4), (ValueError("bad"), 0.03)):
+        with pytest.raises(type(error)):
+            early(error, before).decide("x", URGENT, deadline_ms=500)
+
+
 def test_a_batched_caller_leaves_at_its_deadline() -> None:
     release = threading.Event()
 
