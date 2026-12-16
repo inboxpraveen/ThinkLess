@@ -7,6 +7,7 @@ import inspect
 import logging
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
+from contextvars import ContextVar, Token
 from typing import Any, TypeVar, overload
 
 from .._json import jsonable
@@ -20,6 +21,19 @@ logger = logging.getLogger("thinkless.tracing")
 REDACTED = "[redacted]"
 
 F = TypeVar("F", bound=Callable[..., Any])
+
+
+def leave(var: ContextVar[Any], token: Token[Any]) -> None:
+    """Undo ``var.set``, also when a generator is closed from another context.
+
+    A streaming response that is dropped halfway is closed by the event loop,
+    outside the request's context. There is nothing to undo there, and the
+    error would keep the rest of the cleanup from running.
+    """
+    try:
+        var.reset(token)
+    except ValueError:
+        logger.debug("a span was closed outside the context that opened it")
 
 
 class Tracer:
@@ -62,6 +76,7 @@ class Tracer:
             name=name,
             plane=plane,
             attributes={k: jsonable(v) for k, v in attributes.items()},
+            collectors=parent.collectors if parent else (),
         )
         span_token = _current_span.set(span)
         tracer_token = _current_tracer.set(self)
@@ -73,9 +88,11 @@ class Tracer:
             raise
         finally:
             span.finish()
-            _current_span.reset(span_token)
-            _current_tracer.reset(tracer_token)
+            leave(_current_span, span_token)
+            leave(_current_tracer, tracer_token)
             self._emit("on_end", span)
+            for collector in span.collectors:
+                collector.add(self, span)
 
     def flush(self) -> None:
         for sink in self.sinks:

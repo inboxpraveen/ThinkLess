@@ -160,6 +160,17 @@ def _run_cost(engine: Engine, run: Run) -> tuple[float, bool]:
     return cost, known
 
 
+def _unaccounted(run: Run | None, known: bool) -> bool:
+    """Whether the shadow paid for something its budget will never hear about.
+
+    A call abandoned at a deadline is not: if it finishes, the engine charges
+    the budget then. Counting it here would end the shadow at the first miss.
+    """
+    if known:
+        return False
+    return run is None or not any(span["attributes"].get("abandoned") for span in run.spans)
+
+
 def _fingerprint(state: Any) -> str:
     payload = json.dumps(jsonable(state), sort_keys=True, ensure_ascii=False, default=str)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
@@ -574,7 +585,7 @@ class Shadow:
         except Exception as exc:
             error = self._error(exc)
             spent, known = _run_cost(self.engine, run) if run is not None else (0.0, False)
-            if not known and self._budget is not None:
+            if self._budget is not None and _unaccounted(run, known):
                 self._budget.record_unknown_cost()
             logger.warning("shadow run for %s failed: %s", key, error)
             record["shadow"] = {
@@ -599,7 +610,7 @@ class Shadow:
             return
         side = side_from_decision(decision)
         spent, known = _run_cost(self.engine, run)
-        if not known and self._budget is not None:
+        if self._budget is not None and _unaccounted(run, known):
             self._budget.record_unknown_cost()
         side["cost_usd"] = spent
         side["cost_known"] = known

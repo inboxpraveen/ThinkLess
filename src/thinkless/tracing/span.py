@@ -51,6 +51,10 @@ class Span:
     attributes: dict[str, Any] = field(default_factory=dict)
     _t0: float = field(default_factory=time.perf_counter, repr=False)
     content_keys: set[str] = field(default_factory=set, repr=False, kw_only=True)
+    # The open runs this span belongs to, inherited from its parent. Each gets
+    # the span when it ends, so a span costs its own nesting depth, however
+    # many other runs are open.
+    collectors: tuple[Any, ...] = field(default=(), repr=False, compare=False, kw_only=True)
 
     def set(self, **attributes: Any) -> Span:
         """Attach attributes. Later values overwrite earlier ones."""

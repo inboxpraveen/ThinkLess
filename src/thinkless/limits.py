@@ -12,6 +12,9 @@ from .errors import ThinkLessError
 
 __all__ = ["SpendLimit", "SpendLimitError"]
 
+# A rolling window is kept in at most about this many parts.
+WINDOW_PARTS = 1000
+
 
 class SpendLimitError(ThinkLessError):
     """A generation was refused because a spend limit is used up."""
@@ -49,7 +52,10 @@ class SpendLimit:
         self.window_s = window_s
         self._lock = threading.Lock()
         self._total = 0.0
-        self._events: deque[tuple[float, float]] = deque()
+        # [first charge, last charge, dollars], oldest first. Charges close
+        # together share an entry: a busy day is a thousand entries, not one
+        # for each of its millions of calls.
+        self._spans: deque[list[float]] = deque()
         self._unknown_at: float | None = None
 
     def _expire(self, now: float) -> None:
@@ -58,8 +64,12 @@ class SpendLimit:
         horizon = now - self.window_s
         if self._unknown_at is not None and self._unknown_at < horizon:
             self._unknown_at = None
-        while self._events and self._events[0][0] < horizon:
-            self._total -= self._events.popleft()[1]
+        # An entry leaves with its last charge, so a charge can stay a little
+        # longer than the window but never leaves it early.
+        while self._spans and self._spans[0][1] < horizon:
+            self._total -= self._spans.popleft()[2]
+        if not self._spans:
+            self._total = 0.0  # no rounding error carried from window to window
 
     def add(self, cost_usd: float) -> None:
         if cost_usd <= 0:
@@ -68,8 +78,13 @@ class SpendLimit:
             now = time.monotonic()
             self._expire(now)
             self._total += cost_usd
-            if self.window_s is not None:
-                self._events.append((now, cost_usd))
+            if self.window_s is None:
+                return
+            if self._spans and now - self._spans[-1][0] < self.window_s / WINDOW_PARTS:
+                self._spans[-1][1] = now
+                self._spans[-1][2] += cost_usd
+            else:
+                self._spans.append([now, now, cost_usd])
 
     def record_unknown_cost(self) -> None:
         """Stop admitting paid work while an unpriced call falls within this budget."""

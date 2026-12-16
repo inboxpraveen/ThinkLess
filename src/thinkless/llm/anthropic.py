@@ -6,6 +6,7 @@ import time
 from collections.abc import Sequence
 from typing import Any
 
+from ..deadline import call_sdk
 from ..decision import Usage
 from .base import LLM, Completion, Message
 
@@ -48,6 +49,7 @@ class AnthropicLLM(LLM):
     """
 
     provider = "anthropic"
+    remote = True
 
     @property
     def required_price_model(self) -> str:
@@ -77,7 +79,11 @@ class AnthropicLLM(LLM):
             raise ImportError(
                 'AnthropicLLM needs the anthropic extra: pip install "thinkless[anthropic]"'
             ) from exc
-        kwargs: dict[str, Any] = {"timeout": timeout, "max_retries": max_retries}
+        kwargs: dict[str, Any] = {
+            # A host that does not answer at all fails in seconds, not minutes.
+            "timeout": anthropic.Timeout(timeout, connect=min(timeout, 10.0)),
+            "max_retries": max_retries,
+        }
         if api_key:
             kwargs["api_key"] = api_key
         self._new_client = lambda: anthropic.Anthropic(**kwargs)
@@ -104,11 +110,14 @@ class AnthropicLLM(LLM):
             kwargs["output_config"] = {"effort": self._effort}
         started = time.perf_counter()
         if self._fallbacks:
-            response = self._client.beta.messages.create(
-                betas=[FALLBACK_BETA], fallbacks="default", **kwargs
+            response = call_sdk(
+                self._client,
+                lambda client: client.beta.messages.create(
+                    betas=[FALLBACK_BETA], fallbacks="default", **kwargs
+                ),
             )
         else:
-            response = self._client.messages.create(**kwargs)
+            response = call_sdk(self._client, lambda client: client.messages.create(**kwargs))
         latency = (time.perf_counter() - started) * 1000.0
 
         # A refusal arrives as HTTP 200 with stop_reason "refusal"; content may

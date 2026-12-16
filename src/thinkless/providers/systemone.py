@@ -2,15 +2,14 @@
 
 from __future__ import annotations
 
-import math
 import os
-import random
 import time
 from collections.abc import Mapping
 from typing import Any, ClassVar
 
 import httpx
 
+from ..deadline import DeadlineExceededError, backoff_s, remaining_s
 from ..decision import Plane, Usage
 from ..logs import get_logger
 from ..questions import Kind, Question
@@ -48,9 +47,11 @@ class SystemOne(DecisionProvider):
         api_key_env: Environment variable read when ``api_key`` is omitted.
         price_key: Provider id for price lookup. ``typesafe`` for Jev,
             ``local`` for self-hosted servers.
-        timeout: Per-request timeout in seconds.
+        timeout: Timeout of each attempt in seconds, with at most 10 of them
+            to connect.
         max_retries: Retries on 429, 529, 5xx and connection errors, with
-            exponential backoff that honors ``Retry-After``.
+            exponential backoff that honors ``Retry-After``. Inside a decision
+            with a deadline, attempts and retries also stop at the deadline.
         client: A preconfigured ``httpx.Client`` (tests, proxies).
 
     Use :meth:`jev` and :meth:`self_hosted` for the common setups.
@@ -58,6 +59,7 @@ class SystemOne(DecisionProvider):
 
     plane: ClassVar[Plane] = Plane.MODEL
     kinds: ClassVar[frozenset[Kind]] = frozenset({Kind.CHOICE, Kind.SCORE, Kind.YES_NO})
+    remote = True
 
     def __init__(
         self,
@@ -78,7 +80,11 @@ class SystemOne(DecisionProvider):
         self._url = base_url.rstrip("/") + "/v1/systemone"
         self._api_key = api_key or (os.environ.get(api_key_env) if api_key_env else None)
         self._max_retries = max_retries
-        self._client = client or httpx.Client(timeout=timeout)
+        self._timeout = timeout
+        self._client = client or httpx.Client(
+            timeout=httpx.Timeout(timeout, connect=min(timeout, 10.0)),
+            limits=httpx.Limits(max_connections=1000, max_keepalive_connections=100),
+        )
 
     @classmethod
     def jev(
@@ -119,20 +125,28 @@ class SystemOne(DecisionProvider):
     def _post(self, payload: dict[str, Any], headers: dict[str, str]) -> dict[str, Any]:
         attempt = 0
         while True:
+            left = remaining_s()
+            if left is not None and left <= 0:
+                raise DeadlineExceededError("the deadline passed before the call was sent")
+            bounded: dict[str, Any] = {} if left is None else {"timeout": min(left, self._timeout)}
             try:
-                response = self._client.post(self._url, json=payload, headers=headers)
+                response = self._client.post(self._url, json=payload, headers=headers, **bounded)
             except httpx.TransportError as exc:
-                if attempt >= self._max_retries:
-                    raise
                 delay = self._backoff(attempt, None)
+                if attempt >= self._max_retries or not self._time_for(delay):
+                    raise
                 logger.warning("System One connection error (%s), retrying in %.1f s", exc, delay)
             else:
                 if response.status_code < 400:
                     result: dict[str, Any] = response.json()
                     return result
-                if response.status_code not in RETRYABLE or attempt >= self._max_retries:
-                    raise SystemOneError(response.status_code, response.text)
                 delay = self._backoff(attempt, response.headers.get("retry-after"))
+                if (
+                    response.status_code not in RETRYABLE
+                    or attempt >= self._max_retries
+                    or not self._time_for(delay)
+                ):
+                    raise SystemOneError(response.status_code, response.text)
                 logger.warning(
                     "System One HTTP %s, retrying in %.1f s", response.status_code, delay
                 )
@@ -141,14 +155,13 @@ class SystemOne(DecisionProvider):
 
     @staticmethod
     def _backoff(attempt: int, retry_after: str | None) -> float:
-        if retry_after:
-            try:
-                wait = float(retry_after)
-            except ValueError:
-                wait = math.nan
-            if math.isfinite(wait):
-                return min(max(wait, 0.0), 30.0)
-        return min(0.5 * (2**attempt), 8.0) * (0.75 + random.random() * 0.5)
+        return backoff_s(attempt, retry_after)
+
+    @staticmethod
+    def _time_for(delay: float) -> bool:
+        """Whether a retry after ``delay`` seconds would start before the deadline."""
+        left = remaining_s()
+        return left is None or delay < left
 
     def close(self) -> None:
         self._client.close()

@@ -12,6 +12,26 @@ All notable changes are recorded here. The format follows
   `--max-concurrency` (64 requests at once), `--max-queue` (512 waiting,
   then HTTP 503 with `Retry-After`) and `--max-body-bytes` (4 MiB, then
   HTTP 413). `/healthz` reports the requests in flight.
+- `CircuitBreaker` skips a provider for a while after it fails several
+  times in a row: `Engine(..., breaker=CircuitBreaker(failures=5,
+  cooldown_s=30))`. During an outage the rest of the cascade answers at
+  once. `/healthz` lists the providers being skipped.
+- `thinkless.remaining_s()` tells a custom provider how much of the
+  decision's deadline is left. Set `remote = True` on a provider or LLM
+  that waits on a network, and its deadline is enforced too.
+
+### Changed
+
+- `deadline_ms` now interrupts hosted calls. A call still running at the
+  deadline is abandoned and the decision returns. Timeouts, retries and
+  `Retry-After` waits of the bundled clients also stop at the deadline. An
+  abandoned call that finishes later still counts toward spend limits, but
+  not in the trace, which records `abandoned`.
+- The bundled clients give up connecting after 10 seconds. An unreachable
+  host used to hold a call for the full timeout on every attempt.
+- `adecide` and the other async methods use the engine's own threads, 64 by
+  default (`Engine(max_workers=...)`). They shared the event loop's
+  default pool, which has six threads on a two-core host.
 
 ### Upgrading
 
@@ -40,6 +60,12 @@ All notable changes are recorded here. The format follows
   at most `max_tokens` (2048) of an input and marks the trace `truncated`.
   Long inputs also go in smaller batches. On an 8 GB GPU, a 50 KB message
   used to run out of memory; 1 MB now takes 0.3 s and 2.1 GB.
+- A decision no longer slows down with the number of runs open at the same
+  time. With 2,000 open runs it took 2.9 ms of overhead; it takes 0.07 ms.
+- A run inside a streaming response that the client drops is closed and
+  traced. It used to leave its collector on the tracer for good.
+- A `SpendLimit` with a rolling window keeps about 1,000 entries. It used
+  to keep one per paid call, for as long as the window.
 
 ## 0.8.0 - 2026-12-12
 

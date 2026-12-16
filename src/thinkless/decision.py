@@ -11,7 +11,14 @@ from .questions import Kind
 
 __all__ = ["Answer", "Attempt", "Decision", "Plane", "Status", "Usage"]
 
-SKIPPED = ("deadline", "spend_limit", "unknown_price", "unknown_cost", "cancelled")
+SKIPPED = (
+    "deadline",
+    "spend_limit",
+    "unknown_price",
+    "unknown_cost",
+    "cancelled",
+    "circuit_open",
+)
 
 
 class Plane(str, Enum):

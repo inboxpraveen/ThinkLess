@@ -128,6 +128,10 @@ class DecisionProvider(ABC):
             the decisions already settled in the same batch. The engine only
             passes it to providers that set this.
         price_key: Provider id used for price lookup.
+        remote: Whether a call waits on a network. With a deadline, the engine
+            stops waiting for a remote call when the time is up and moves on;
+            the call itself ends on its own client's timeout. A model running
+            in this process is not interrupted.
     """
 
     name: str = "provider"
@@ -136,6 +140,7 @@ class DecisionProvider(ABC):
     calibrated: ClassVar[bool] = True
     accepts_context: ClassVar[bool] = False
     price_key: str = "local"
+    remote: bool = False
 
     @property
     def required_price_model(self) -> str | None:
