@@ -22,6 +22,10 @@ All notable changes are recorded here. The format follows
 - `Habits(retention_days=30)` and `thinkless habits proxy
   --retention-days 30` delete recorded calls older than that. Without it
   the log of every request and response grows for good.
+- `RollingJSONLSink` writes the traces of a busy service to a few large
+  files in place of one file per request, and `max_files` bounds the disk
+  they use. The `thinkless trace` commands, exports and drift checks read
+  them, and `thinkless trace show --trace ID` picks one trace.
 
 ### Changed
 
@@ -84,8 +88,10 @@ All notable changes are recorded here. The format follows
   damaged `plan.json` leaves the plan in memory serving.
 - `habits.http_client()` honors `limits`, `verify`, `proxy` and the proxy
   environment variables, which it used to ignore.
-- The Habits proxy closes the upstream response when its client hangs up,
-  gives up connecting after 10 seconds and names the failure in its 502.
+- The Habits proxy gives up connecting to its upstream after 10 seconds and
+  names the failure in its HTTP 502.
+- `JSONLSink` no longer remembers a trace for good when a span ends after
+  its root.
 
 ## 0.8.0 - 2026-12-12
 

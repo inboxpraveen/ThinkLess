@@ -60,8 +60,8 @@ async def _body(response: httpx.Response) -> AsyncIterator[bytes]:
         except httpx.StreamConsumed:
             yield response.content
     finally:
-        # Also when the client hung up halfway: an open response would keep
-        # its upstream connection out of the pool for good.
+        # Here and not in a background task: a server may skip those when the
+        # client hangs up, and the upstream connection would stay taken.
         with anyio.CancelScope(shield=True):
             await response.aclose()
 

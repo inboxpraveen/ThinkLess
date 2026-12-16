@@ -548,21 +548,17 @@ def trace_ls(
     limit: Annotated[int, typer.Option(help="How many to show.")] = 20,
 ) -> None:
     """List recent traces with their headline numbers."""
-    from ..tracing import iter_trace_files, read_trace, summarize
+    from ..tracing import summarize
+    from ..tracing.viewer import collect_traces
 
     root = directory or Settings().trace_dir
     table = Table(title=str(root))
     for column in ("file", "name", "mode", "time", "LLM calls", "decisions", "cost"):
         table.add_column(column)
-    for index, file in enumerate(iter_trace_files(root)):
-        if index >= limit:
-            break
-        spans = read_trace(file)
-        if not spans:
-            continue
-        s = summarize(spans)
+    for trace in collect_traces([root], limit=limit) if limit > 0 else []:
+        s = summarize(trace["spans"])
         table.add_row(
-            file.name,
+            trace["file"],
             s.name,
             str(s.attributes.get("mode", "")),
             f"{s.duration_ms:.0f} ms",
@@ -574,12 +570,29 @@ def trace_ls(
 
 
 @trace_app.command("show")
-def trace_show(path: Annotated[Path, typer.Argument(help="A .jsonl trace file.")]) -> None:
+def trace_show(
+    path: Annotated[Path, typer.Argument(help="A .jsonl trace file.")],
+    trace: Annotated[
+        str | None,
+        typer.Option(help="Trace id, or the start of one. Default: the newest in the file."),
+    ] = None,
+) -> None:
     """Print one trace as a tree with its summary."""
-    from ..tracing import read_trace
+    from ..tracing import read_traces
     from ..tracing.console import print_trace
 
-    print_trace(read_trace(path), console=console)
+    found, count = None, 0
+    for spans in read_traces(path):
+        count += 1
+        if trace is None or str(spans[0].get("trace_id", "")).startswith(trace):
+            found = spans
+            if trace is not None:
+                break
+    if found is None:
+        raise typer.BadParameter(f"no trace {trace!r} in {path}" if trace else f"{path} is empty")
+    print_trace(found, console=console)
+    if trace is None and count > 1:
+        console.print(f"The newest of {count:,} traces in this file. Choose one with --trace ID.")
 
 
 @trace_app.command("view")
