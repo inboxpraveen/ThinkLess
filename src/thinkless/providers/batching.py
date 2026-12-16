@@ -11,6 +11,7 @@ from concurrent.futures import TimeoutError as FutureTimeoutError
 from typing import Any
 
 from .._hub import is_out_of_memory, release_memory
+from ..deadline import DeadlineExceededError, remaining_s
 from ..errors import ConfigurationError
 from ..logs import get_logger
 from ..questions import Question
@@ -53,6 +54,7 @@ class Batched(DecisionProvider):
         max_batch: Most calls per batch.
         max_wait_ms: How long the first call of a batch waits for others.
         timeout_s: How long a caller waits for its result before giving up.
+            A caller with a deadline gives up at the deadline if it is sooner.
 
     Example:
         >>> engine = Engine([Rules(), Batched(GLiNER()), LLMDecider(llm)], llm=llm)
@@ -118,10 +120,18 @@ class Batched(DecisionProvider):
                 raise RuntimeError(f"{self.name} is closed")
             self._start()
             self._queue.put((state, questions, future))
+        left = remaining_s()
+        wait = self.timeout_s if left is None else min(self.timeout_s, max(left, 0.0))
         try:
-            return future.result(timeout=self.timeout_s)
-        except FutureTimeoutError:
+            return future.result(timeout=wait)
+        except FutureTimeoutError as exc:
+            if future.done():
+                return future.result()  # it just finished, or the model raised its own timeout
             future.cancel()  # skip queued work whose caller has gone away
+            if wait < self.timeout_s:
+                raise DeadlineExceededError(
+                    f"{self.name} had not answered by the deadline"
+                ) from exc
             raise
 
     def answer_batch(self, items: Sequence[BatchItem]) -> list[ProviderResult]:

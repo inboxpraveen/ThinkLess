@@ -4,18 +4,22 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import functools
 import math
 import threading
 import time
 from collections import defaultdict
-from collections.abc import Iterator, Mapping, Sequence
-from concurrent.futures import ThreadPoolExecutor
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeoutError
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Literal, TypeVar
 
 from ._hub import is_out_of_memory, release_memory
+from .breaker import CircuitBreaker
 from .confidence import from_selected_probability
+from .deadline import DeadlineExceededError, deadline_scope
 from .decision import Answer, Attempt, Decision, Plane, Status, Usage
 from .errors import ConfigurationError
 from .limits import SpendLimit, SpendLimitError, _run_limit
@@ -23,13 +27,15 @@ from .llm.base import LLM, Completion, Message, as_messages
 from .logs import get_logger
 from .pricing import LOCAL_PROVIDERS, PriceTable, default_prices
 from .providers.base import BatchItem, DecisionProvider, ProviderResult, State
-from .providers.llm import _meter_completions
+from .providers.llm import LLMDecider, _meter_completions
 from .questions import Choice, Extract, Kind, Question, Score
 from .tracing.span import Span
 from .tracing.summary import TraceSummary, summarize
-from .tracing.tracer import Tracer
+from .tracing.tracer import Tracer, leave
 
 __all__ = ["Engine", "Run"]
+
+T = TypeVar("T")
 
 logger = get_logger("engine")
 
@@ -59,32 +65,55 @@ def _valid_scores(answer: Answer, question: Question) -> bool:
     return not answer.fields or all(p is None or 0 <= p <= 1 for p in answer.fields.values())
 
 
-class _RunCollector:
-    """Sink that keeps the spans of one run while it is open.
+def _wait_until(at: float, call: Callable[[], T], late: Callable[[T], None]) -> T:
+    """Run ``call`` on its own thread and stop waiting for it at ``at``.
 
-    It keeps the run's root span and its descendants, not every span of the
-    trace: two runs opened side by side under one outer span share a trace,
-    and each must count only its own work.
+    A client's timeout bounds each read, so a server that sends a byte now and
+    then can hold a call open far longer. This is what makes the deadline
+    hold. The abandoned call ends on its client's timeout; if it still
+    succeeds, ``late`` gets its result.
+    """
+    future: Future[T] = Future()
+    context = contextvars.copy_context()
+
+    def target() -> None:
+        try:
+            future.set_result(context.run(call))
+        except BaseException as exc:
+            future.set_exception(exc)
+
+    threading.Thread(target=target, name="thinkless-call", daemon=True).start()
+    try:
+        return future.result(timeout=max(at - time.perf_counter(), 0.0))
+    except FutureTimeoutError as exc:
+        if future.done():
+            return future.result()  # it just finished, or raised a timeout of its own
+
+        def settle(done: Future[T]) -> None:
+            if done.exception() is None:
+                context.run(late, done.result())
+
+        future.add_done_callback(settle)
+        raise DeadlineExceededError("the call was still running at the deadline") from exc
+
+
+class _RunCollector:
+    """Keeps the finished spans of one run while it is open.
+
+    The run's root span carries it, and every span opened below inherits it:
+    two runs opened side by side under one outer span share a trace, and each
+    must count only its own work.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, tracer: Tracer) -> None:
         self.spans: list[dict[str, Any]] = []
-        self._ids: set[str] = set()
+        self._tracer = tracer
         self._lock = threading.Lock()
 
-    def adopt(self, span: Span) -> None:
-        """Make ``span`` the run's root."""
-        with self._lock:
-            self._ids.add(span.span_id)
-
-    def on_start(self, span: Span) -> None:
-        with self._lock:
-            if span.parent_id in self._ids:
-                self._ids.add(span.span_id)
-
-    def on_end(self, span: Span) -> None:
-        with self._lock:
-            if span.span_id in self._ids:
+    def add(self, tracer: Tracer, span: Span) -> None:
+        # Another engine used inside this run traces through its own tracer.
+        if tracer is self._tracer:
+            with self._lock:
                 self.spans.append(span.to_dict())
 
 
@@ -175,16 +204,24 @@ class Engine:
             said yes to 5 of 10 such messages. The cost is one short line per
             settled question.
         deadline_ms: Time budget for one ``decide`` or ``decide_many`` call.
-            It is checked before each provider is asked: once it has passed,
-            the remaining providers are skipped and open questions come back
-            ``uncertain`` with the best answer so far. A provider call that
-            is already running is not interrupted, so give hosted clients
-            their own timeout.
+            Once it has passed, the remaining providers are skipped and open
+            questions come back ``uncertain`` with the best answer so far. A
+            hosted call still running at the deadline is abandoned: the
+            decision returns, and the call's cost still counts toward the
+            spend limits if it finishes. A local model's forward pass is not
+            interrupted.
         spend_limit: A :class:`~thinkless.SpendLimit` shared by every call on
             this engine. Once it is used up, paid providers are skipped and
             :meth:`generate` raises :class:`~thinkless.SpendLimitError`;
             rules and local models keep answering. ``run(max_cost_usd=...)``
             adds a cap for one run.
+        breaker: A :class:`~thinkless.CircuitBreaker` that skips a provider
+            for a while after it fails several times in a row, so an outage
+            costs one timeout now and then instead of one per decision.
+            Needs ``on_error="continue"``.
+        max_workers: Threads for ``adecide``, ``adecide_many``,
+            ``adecide_batch`` and ``agenerate``, and so the most of them that
+            run at the same time in this engine. The rest wait their turn.
 
     Example:
         >>> engine = Engine([Rules(), GLiNER(), Laya(), LLMDecider(llm)], llm=llm)
@@ -207,6 +244,8 @@ class Engine:
         escalation_context: bool = True,
         deadline_ms: float | None = None,
         spend_limit: SpendLimit | None = None,
+        breaker: CircuitBreaker | None = None,
+        max_workers: int = 64,
     ) -> None:
         names = [p.name for p in providers]
         duplicates = sorted({n for n in names if names.count(n) > 1})
@@ -221,6 +260,14 @@ class Engine:
             raise ConfigurationError("on_error must be 'continue' or 'raise'")
         if deadline_ms is not None and deadline_ms <= 0:
             raise ConfigurationError("deadline_ms must be positive")
+        if breaker is not None and on_error == "raise":
+            raise ConfigurationError("a breaker skips failing providers: use on_error='continue'")
+        if max_workers < 1:
+            raise ConfigurationError("max_workers must be at least 1")
+        self.max_workers = max_workers
+        self._pool: ThreadPoolExecutor | None = None
+        self._pool_lock = threading.Lock()
+        self.breaker = breaker
         self.providers: list[DecisionProvider] = list(providers)
         self.llm = llm
         self.threshold = threshold
@@ -261,20 +308,18 @@ class Engine:
         # A nested run keeps the limits of the runs around it, and adds its own.
         outer = _run_limit.get()
         limits = (*outer, SpendLimit(max_cost_usd)) if max_cost_usd is not None else outer
-        collector = _RunCollector()
-        self.tracer.add_sink(collector)
+        collector = _RunCollector(self.tracer)
         token = _run_limit.set(limits)
         try:
             with self.tracer.span("run", name, **attributes) as span:
-                collector.adopt(span)
+                span.collectors = (*span.collectors, collector)
                 if input is not None:
                     span.set(input=self.tracer.content(input))
                 if max_cost_usd is not None:
                     span.set(max_cost_usd=max_cost_usd)
                 yield Run(span, collector)
         finally:
-            _run_limit.reset(token)
-            self.tracer.sinks.remove(collector)
+            leave(_run_limit, token)
 
     @contextmanager
     def step(self, name: str, **attributes: Any) -> Iterator[Span]:
@@ -426,7 +471,7 @@ class Engine:
         deadline_ms: float | None = None,
         concurrency: int = 1,
     ) -> list[dict[str, Decision]]:
-        return await asyncio.to_thread(
+        return await self._on_worker(
             self.decide_batch,
             states,
             questions,
@@ -510,7 +555,7 @@ class Engine:
         name: str | None = None,
         deadline_ms: float | None = None,
     ) -> Decision:
-        return await asyncio.to_thread(
+        return await self._on_worker(
             self.decide, state, question, name=name, deadline_ms=deadline_ms
         )
 
@@ -522,12 +567,29 @@ class Engine:
         label: str | None = None,
         deadline_ms: float | None = None,
     ) -> dict[str, Decision]:
-        return await asyncio.to_thread(
+        return await self._on_worker(
             self.decide_many, state, questions, label=label, deadline_ms=deadline_ms
         )
 
     async def agenerate(self, prompt: str | Sequence[Message], **kwargs: Any) -> Completion:
-        return await asyncio.to_thread(self.generate, prompt, **kwargs)
+        return await self._on_worker(self.generate, prompt, **kwargs)
+
+    async def _on_worker(self, fn: Callable[..., T], *args: Any, **kwargs: Any) -> T:
+        """``asyncio.to_thread`` on this engine's own threads.
+
+        The event loop's default pool has only a few threads on a small host
+        (``cpu_count + 4``), and everything else in the process shares them,
+        DNS lookups included. Decisions that wait on a hosted model would fill
+        it and stall the rest.
+        """
+        call = functools.partial(contextvars.copy_context().run, fn, *args, **kwargs)
+        with self._pool_lock:
+            if self._pool is None:
+                self._pool = ThreadPoolExecutor(
+                    max_workers=self.max_workers, thread_name_prefix="thinkless-async"
+                )
+            future = self._pool.submit(call)
+        return await asyncio.wrap_future(future)
 
     # ------------------------------------------------------------- lifecycle
 
@@ -567,6 +629,15 @@ class Engine:
                 provider.answer(state, asked)
 
     def close(self) -> None:
+        """Close the providers and the LLM, and flush the traces.
+
+        Async calls in progress finish on their own; a later one starts new
+        worker threads, as a later decision loads its models again.
+        """
+        with self._pool_lock:
+            pool, self._pool = self._pool, None
+        if pool is not None:
+            pool.shutdown(wait=False)
         for provider in self.providers:
             provider.close()
         if self.llm is not None:
@@ -741,6 +812,8 @@ class Engine:
     ) -> str | None:
         if deadline_ms is not None and (time.perf_counter() - started) * 1000.0 >= deadline_ms:
             return "deadline"
+        if self.breaker is not None and self.breaker.is_open(provider.name):
+            return "circuit_open"
         return self._spend_reason(provider.price_key, provider.required_price_model)
 
     def _cascade(
@@ -825,6 +898,11 @@ class Engine:
                             provider.name,
                             failure if self.tracer.capture_content else type(failure).__name__,
                         )
+                abandoned = sum(isinstance(f, DeadlineExceededError) for f in failures)
+                if abandoned and provider.remote:
+                    # Billed if they finish, but after this span: the spend
+                    # limits get the cost, the trace does not.
+                    span.set(abandoned=abandoned)
                 span.set(call_count=sum(call.count for call in calls))
                 sources = [call.source for call in calls if call.result is not None]
                 results = [call.result for call in calls if call.result is not None]
@@ -947,8 +1025,10 @@ class Engine:
                             ):
                                 item.best[key] = candidate
                 span.set(accepted=accepted, results=outcomes)
-                if failures and self.on_error == "raise":
-                    raise failures[0]
+                # Running out of time is an outcome the caller asked for, not a fault.
+                faults = [f for f in failures if not isinstance(f, DeadlineExceededError)]
+                if faults and self.on_error == "raise":
+                    raise faults[0]
 
         out = []
         for item in items:
@@ -978,6 +1058,7 @@ class Engine:
         """Admit and account for each call before its worker can dispatch another."""
         calls = [_Call(skipped="cancelled") for _ in active]
         stop_on_error = threading.Event()
+        deadline_at = None if deadline_ms is None else cascade_started + deadline_ms / 1000.0
         capped_paid = bool(self._limits()) and provider.price_key not in LOCAL_PROVIDERS
         shared: list[int] = []
         single: list[int] = []
@@ -1002,33 +1083,67 @@ class Engine:
             self._charge(cost, source)
             return cost, source
 
+        def report(error: Exception | None) -> None:
+            if self.breaker is not None and self.breaker.record(provider.name, error):
+                logger.warning(
+                    "provider %s failed %d times in a row; skipping it for %g s",
+                    provider.name,
+                    self.breaker.failures,
+                    self.breaker.cooldown_s,
+                )
+
+        def charge_late(result: ProviderResult) -> None:
+            # An LLM decider charges each completion itself, as it arrives.
+            if not isinstance(provider, LLMDecider):
+                completed(result, 0.0, 0)
+
         def one(position: int) -> _Call:
             item, asked = active[position]
             context = bool(self.escalation_context and provider.accepts_context and item.resolved)
             if stop_on_error.is_set():
                 return _Call(skipped="cancelled")
             skip = self._skip_reason(provider, cascade_started, deadline_ms)
+            if skip is None and self.breaker is not None and not self.breaker.admit(provider.name):
+                skip = "circuit_open"
             if skip:
                 return _Call(skipped=skip)
+            options: dict[str, Any] = {}
+            if context:
+                options["context"] = {k: (batch[k], d) for k, d in item.resolved.items()}
+                if len(active) == 1:
+                    span.set(context_from=list(options["context"]))
+
+            def ask() -> ProviderResult:
+                return provider.answer(item.state, asked, **options)
+
             started = time.perf_counter()
             call = _Call()
-            with _meter_completions(
-                provider,
-                charge_completion,
-                lambda: self._skip_reason(provider, cascade_started, deadline_ms),
-            ) as meter:
+            with (
+                _meter_completions(
+                    provider,
+                    charge_completion,
+                    lambda: self._skip_reason(provider, cascade_started, deadline_ms),
+                ) as meter,
+                deadline_scope(deadline_at),
+            ):
                 try:
-                    if context:
-                        settled = {k: (batch[k], d) for k, d in item.resolved.items()}
-                        if len(active) == 1:
-                            span.set(context_from=list(settled))
-                        call.result = provider.answer(item.state, asked, context=settled)  # type: ignore[call-arg]
+                    if deadline_at is not None and provider.remote:
+                        call.result = _wait_until(deadline_at, ask, charge_late)
                     else:
-                        call.result = provider.answer(item.state, asked)
-                except Exception as exc:
-                    if self.on_error == "raise":
-                        stop_on_error.set()
+                        call.result = ask()
+                except DeadlineExceededError as exc:
                     call.error = exc
+                except Exception as exc:
+                    late = deadline_at is not None and time.perf_counter() >= deadline_at
+                    if late and provider.remote:
+                        # The client's own timeout fired first; it is the same event.
+                        call.error = DeadlineExceededError(f"{type(exc).__name__}: {exc}")
+                        call.error.__cause__ = exc
+                    else:
+                        call.error = exc
+                        if self.on_error == "raise":
+                            stop_on_error.set()
+            report(call.error)
             call.elapsed = (time.perf_counter() - started) * 1000.0
             if meter is not None and meter.count:
                 call.cost, call.source, call.count = meter.cost, meter.source, meter.count
@@ -1085,6 +1200,7 @@ class Engine:
                 )
                 out_of_memory = is_out_of_memory(exc)
             else:
+                report(None)
                 elapsed = (time.perf_counter() - started) * 1000.0
                 for position, result in zip(chunk, results, strict=True):
                     calls[position] = completed(result, elapsed, int(position == chunk[0]))

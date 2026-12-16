@@ -9,6 +9,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 from urllib.parse import urlsplit
 
+from ..deadline import call_sdk
 from ..decision import Usage
 from ..logs import get_logger
 from .base import LLM, Completion, Message
@@ -63,8 +64,14 @@ class OpenAICompatibleLLM(LLM):
         extra_body: Extra fields merged into every request body, for
             server-specific options.
 
+    ``timeout`` bounds each attempt, with at most 10 seconds of it to connect,
+    and ``max_retries`` the attempts after the first. Inside a decision with a
+    deadline, attempts and retries also stop at the deadline.
+
     Requires the ``openai`` extra.
     """
+
+    remote = True
 
     def __init__(
         self,
@@ -99,7 +106,7 @@ class OpenAICompatibleLLM(LLM):
             self._client = client
             return
         try:
-            from openai import OpenAI
+            from openai import OpenAI, Timeout
         except ImportError as exc:  # pragma: no cover - depends on the extra
             raise ImportError(
                 'OpenAICompatibleLLM needs the openai extra: pip install "thinkless[openai]"'
@@ -108,7 +115,8 @@ class OpenAICompatibleLLM(LLM):
         self._new_client = lambda: OpenAI(
             base_url=base_url,
             api_key=key,
-            timeout=timeout,
+            # A host that does not answer at all fails in seconds, not minutes.
+            timeout=Timeout(timeout, connect=min(timeout, 10.0)),
             max_retries=max_retries,
             default_headers=dict(default_headers) if default_headers else None,
         )
@@ -147,9 +155,13 @@ class OpenAICompatibleLLM(LLM):
         use_json = json_mode and self._json_mode
         if use_json:
             kwargs["response_format"] = {"type": "json_object"}
+
+        def send() -> Any:
+            return call_sdk(self._client, lambda client: client.chat.completions.create(**kwargs))
+
         started = time.perf_counter()
         try:
-            response = self._client.chat.completions.create(**kwargs)
+            response = send()
         except Exception as exc:
             cap = _top_logprobs_limit(exc) if logprobs else None
             if cap is not None and cap < kwargs["top_logprobs"]:
@@ -157,7 +169,7 @@ class OpenAICompatibleLLM(LLM):
                 logger.info("%s allows at most %d top logprobs", self.model, cap)
                 self._top_logprobs_cap = cap
                 kwargs["top_logprobs"] = cap
-                response = self._client.chat.completions.create(**kwargs)
+                response = send()
             elif use_json and _rejects_response_format(exc):
                 logger.warning(
                     "%s rejected response_format; retrying without JSON mode for this client",
@@ -165,7 +177,7 @@ class OpenAICompatibleLLM(LLM):
                 )
                 self._json_mode = False
                 kwargs.pop("response_format", None)
-                response = self._client.chat.completions.create(**kwargs)
+                response = send()
             else:
                 raise
         latency = (time.perf_counter() - started) * 1000.0

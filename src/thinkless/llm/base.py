@@ -48,6 +48,8 @@ class LLM(ABC):
 
     Implementations wrap one backend. ``provider`` identifies the backend in
     traces and in the price table (``anthropic``, ``openai``, ``local``, ...).
+    Set ``remote`` on a backend that is called over a network, so a decision's
+    deadline can stop waiting for it.
 
     Args of :meth:`complete`:
         messages: Conversation turns, oldest first.
@@ -64,6 +66,7 @@ class LLM(ABC):
 
     provider: str = "llm"
     model: str = "unknown"
+    remote: bool = False
 
     @property
     def required_price_model(self) -> str | None:

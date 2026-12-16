@@ -25,6 +25,8 @@ Quick start::
 """
 
 from ._version import __version__
+from .breaker import CircuitBreaker
+from .deadline import DeadlineExceededError, remaining_s
 from .decision import Answer, Attempt, Decision, Plane, Status, Usage
 from .engine import Engine, Run
 from .errors import ConfigurationError, ThinkLessError
@@ -38,8 +40,10 @@ __all__ = [
     "Answer",
     "Attempt",
     "Choice",
+    "CircuitBreaker",
     "ConfigurationError",
     "ConsoleSink",
+    "DeadlineExceededError",
     "Decision",
     "Engine",
     "Extract",
@@ -61,6 +65,7 @@ __all__ = [
     "__version__",
     "configure_logging",
     "load_env",
+    "remaining_s",
     "summarize",
     "tool",
 ]

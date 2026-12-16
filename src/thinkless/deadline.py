@@ -1,0 +1,119 @@
+"""Deadlines that reach the client making the call.
+
+``Engine(deadline_ms=...)`` bounds a decision. The engine checks the deadline
+before each provider, and also publishes it here while a provider runs, so a
+client that waits on a network can size its timeouts and stop retrying in
+time. The bundled clients do. A custom provider can do the same with
+:func:`remaining_s`.
+"""
+
+from __future__ import annotations
+
+import math
+import random
+import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from typing import Any, TypeVar
+
+from .errors import ThinkLessError
+
+__all__ = ["DeadlineExceededError", "remaining_s"]
+
+T = TypeVar("T")
+
+# A ``time.perf_counter`` reading, or None when the caller set no deadline.
+_deadline: ContextVar[float | None] = ContextVar("thinkless_deadline", default=None)
+
+RETRYABLE_STATUS = frozenset({408, 409, 425, 429})
+
+
+class DeadlineExceededError(ThinkLessError, TimeoutError):
+    """A provider call was still running when the decision's deadline passed."""
+
+
+def remaining_s() -> float | None:
+    """Seconds left for the provider call in progress, or ``None`` without a deadline.
+
+    Zero or less once the deadline has passed.
+
+    Example:
+        >>> left = remaining_s()
+        >>> client.post(url, json=body, timeout=30.0 if left is None else min(30.0, left))
+    """
+    at = _deadline.get()
+    return None if at is None else at - time.perf_counter()
+
+
+@contextmanager
+def deadline_scope(at: float | None) -> Iterator[None]:
+    """Publish a deadline for the calls made inside; an earlier outer one still holds."""
+    outer = _deadline.get()
+    if at is None or (outer is not None and outer <= at):
+        yield
+        return
+    token = _deadline.set(at)
+    try:
+        yield
+    finally:
+        _deadline.reset(token)
+
+
+def backoff_s(attempt: int, retry_after: str | None) -> float:
+    """Seconds before the next retry, honoring ``Retry-After`` up to 30 s."""
+    if retry_after:
+        try:
+            wait = float(retry_after)
+        except ValueError:
+            wait = math.nan
+        if math.isfinite(wait):
+            return min(max(wait, 0.0), 30.0)
+    return min(0.5 * (2.0**attempt), 8.0) * (0.75 + random.random() * 0.5)
+
+
+def _retry_delay(error: Exception, attempt: int) -> float | None:
+    """How long to wait before sending an SDK call again, or ``None`` when it is pointless."""
+    status = getattr(error, "status_code", None)
+    if isinstance(status, int):
+        if status not in RETRYABLE_STATUS and status < 500:
+            return None
+    elif not any(cls.__name__ == "APIConnectionError" for cls in type(error).__mro__):
+        return None
+    headers = getattr(getattr(error, "response", None), "headers", None) or {}
+    return backoff_s(attempt, headers.get("retry-after"))
+
+
+def _read_timeout(client: Any) -> float | None:
+    timeout = getattr(client, "timeout", None)
+    value = getattr(timeout, "read", timeout)
+    return float(value) if isinstance(value, (int, float)) else None
+
+
+def call_sdk(client: Any, send: Callable[[Any], T]) -> T:
+    """Run ``send(client)`` for an OpenAI or Anthropic SDK client, within the deadline.
+
+    The SDKs apply their timeout to each attempt and may sleep for many
+    seconds between attempts, so a call can outlive any single timeout. With a
+    deadline, each attempt gets the time that is left, and a retry that could
+    not finish is not started. Without one, the SDK's own policy applies.
+    """
+    configure = getattr(client, "with_options", None)
+    if remaining_s() is None or configure is None:
+        return send(client)
+    configured = _read_timeout(client)
+    retries = getattr(client, "max_retries", 0)
+    attempt = 0
+    while True:
+        left = remaining_s() or 0.0
+        if left <= 0:
+            raise DeadlineExceededError("the deadline passed before the call was sent")
+        timeout = left if configured is None else min(left, configured)
+        try:
+            return send(configure(timeout=timeout, max_retries=0))
+        except Exception as exc:
+            delay = _retry_delay(exc, attempt)
+            if delay is None or attempt >= retries or delay >= (remaining_s() or 0.0):
+                raise
+        time.sleep(delay)
+        attempt += 1

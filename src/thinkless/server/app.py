@@ -273,6 +273,8 @@ def create_app(
                 {"name": p.name, "plane": p.plane.value, "batched": isinstance(p, Batched)}
                 for p in engine.providers
             ],
+            # Providers a circuit breaker is skipping; the rest still answer.
+            "unavailable": [] if engine.breaker is None else engine.breaker.open_providers,
             "questions": list(registry),
         }
 

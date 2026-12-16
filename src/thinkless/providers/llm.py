@@ -309,6 +309,7 @@ class LLMDecider(DecisionProvider):
         self.llm = llm
         self.name = name
         self.price_key = llm.provider
+        self.remote = llm.remote
         self._max_tokens = max_tokens
         self._retry_on_truncation = retry_on_truncation
         self.logprobs = logprobs
