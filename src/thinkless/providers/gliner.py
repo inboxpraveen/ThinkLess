@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import threading
 import time
 from collections.abc import Mapping, Sequence
@@ -33,6 +34,13 @@ _WARMUP_TEXT = (
 )
 
 
+# Attention memory grows with a batch's size times its longest input squared.
+# ``batch_size`` holds up to this many tokens per input; longer inputs go in
+# smaller batches, so a batch of long ones needs no more memory than a full
+# batch of these.
+_FULL_BATCH_TOKENS = 512
+
+
 def _field_spec(name: str, description: str) -> str:
     return f"{name}::str::{description.replace('::', ':')}"
 
@@ -55,6 +63,13 @@ class GLiNER(DecisionProvider):
         device: ``auto``, ``cpu``, ``cuda`` or ``mps``.
         name: Provider name in traces.
         extract_threshold: Minimum span confidence for an extracted field.
+        batch_size: Texts per forward pass, for texts up to 512 tokens; longer
+            ones go in smaller batches, so memory stays about the same.
+        max_tokens: Read at most this many tokens of an input and ignore the
+            rest; the trace then says ``truncated``. Memory grows with the
+            square of the length: with the base model, 2048 tokens need about
+            2 GB on a GPU and 4096 about 6 GB, and without a cap one very
+            long message can take all of it. ``None`` removes the cap.
 
     Requires the ``gliner`` extra. Weights download on first use.
     """
@@ -70,7 +85,13 @@ class GLiNER(DecisionProvider):
         name: str = "gliner",
         extract_threshold: float = 0.5,
         batch_size: int = 16,
+        max_tokens: int | None = 2048,
     ) -> None:
+        if batch_size < 1:
+            raise ValueError("batch_size must be at least 1")
+        if max_tokens is not None and max_tokens < 1:
+            raise ValueError("max_tokens must be at least 1, or None for no cap")
+        self.max_tokens = max_tokens
         self.name = name
         self.batch_size = batch_size
         self.model = model
@@ -126,22 +147,64 @@ class GLiNER(DecisionProvider):
                 )
         return self._model
 
+    def _fit(self, text: str) -> tuple[str, int, bool]:
+        """``text`` cut to the token cap, its length in tokens, and whether it was cut.
+
+        Tokens, not characters or words: a token is four or five characters of
+        English but often a single one of Chinese, digits or noise.
+        """
+        cap = self.max_tokens
+        if len(text) <= _FULL_BATCH_TOKENS and (cap is None or len(text) <= cap):
+            return text, len(text), False  # a token is at least one character
+        tokenizer = getattr(getattr(self._load(), "processor", None), "tokenizer", None)
+        if tokenizer is None or not getattr(tokenizer, "is_fast", False):
+            size = math.ceil(len(text) / 4)
+            if cap is None or size <= cap:
+                return text, size, False
+            return text[: cap * 4], cap, True
+        # Enough text to fill the cap, so a huge input is not tokenized whole.
+        head = text if cap is None else text[: cap * 20]
+        # Reading offsets does not touch the model, but a fast tokenizer must
+        # not be used from two threads at once.
+        with self._lock:
+            encoded = tokenizer(head, add_special_tokens=False, return_offsets_mapping=True)
+        offsets = encoded["offset_mapping"]
+        if cap is not None and len(offsets) > cap:
+            return head[: offsets[cap - 1][1]], cap, True
+        return head, len(offsets), len(head) < len(text)
+
+    def _batches(self, lengths: Sequence[int]) -> list[list[int]]:
+        """Indexes of the texts of each forward pass, texts of similar length together."""
+        batches: list[list[int]] = []
+        size = 0
+        for index in sorted(range(len(lengths)), key=lambda i: -lengths[i]):
+            if not batches or len(batches[-1]) >= size:
+                # Longest first, so this text sets the padded length of its batch.
+                ratio = max(1.0, lengths[index] / _FULL_BATCH_TOKENS)
+                size = max(1, int(self.batch_size / ratio**2))
+                batches.append([])
+            batches[-1].append(index)
+        return batches
+
     def answer(self, state: State, questions: Mapping[str, Question]) -> ProviderResult:
-        answers = self._answer_texts([render_state(state)], questions)[0]
-        return ProviderResult(answers=answers, model=self.model, meta={"device": self.device})
+        text, _, cut = self._fit(render_state(state))
+        answers = self._answer_texts([text], questions)[0]
+        meta = {"device": self.device, **({"truncated": True} if cut else {})}
+        return ProviderResult(answers=answers, model=self.model, meta=meta)
 
     def answer_batch(self, items: Sequence[BatchItem]) -> list[ProviderResult]:
-        """Answer many states, ``batch_size`` texts per forward pass."""
+        """Answer many states, up to ``batch_size`` texts per forward pass."""
         out: list[ProviderResult | None] = [None] * len(items)
         for group in group_by_questions(items):
             questions = items[group[0]][1]
-            texts = [render_state(items[i][0]) for i in group]
-            for index, answers in zip(group, self._answer_texts(texts, questions), strict=True):
-                out[index] = ProviderResult(
-                    answers=answers,
-                    model=self.model,
-                    meta={"device": self.device, "batch": len(group)},
-                )
+            fitted = [self._fit(render_state(items[i][0])) for i in group]
+            for batch in self._batches([size for _, size, _ in fitted]):
+                texts = [fitted[i][0] for i in batch]
+                for i, answers in zip(batch, self._answer_texts(texts, questions), strict=True):
+                    meta = {"device": self.device, "batch": len(batch)}
+                    if fitted[i][2]:
+                        meta["truncated"] = True
+                    out[group[i]] = ProviderResult(answers=answers, model=self.model, meta=meta)
         return [r for r in out if r is not None]
 
     def _answer_texts(
@@ -165,7 +228,7 @@ class GLiNER(DecisionProvider):
                     results = [model.classify_text(texts[0], tasks, include_confidence=True)]
                 else:
                     results = model.batch_classify_text(
-                        texts, tasks, batch_size=self.batch_size, include_confidence=True
+                        texts, tasks, batch_size=len(texts), include_confidence=True
                     )
             for answer, result in zip(answers, results, strict=True):
                 for key, question in choices.items():
@@ -190,7 +253,7 @@ class GLiNER(DecisionProvider):
                     results = model.batch_extract_json(
                         texts,
                         schema,
-                        batch_size=self.batch_size,
+                        batch_size=len(texts),
                         threshold=self._extract_threshold,
                         include_confidence=True,
                     )

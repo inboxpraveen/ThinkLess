@@ -17,6 +17,9 @@ All notable changes are recorded here. The format follows
 
 - The decision server refuses bodies over 4 MiB, and requests past 64
   running and 512 waiting. Raise the limits above if you send more.
+- `GLiNER` ignores text past 2048 tokens, about 9,000 characters of
+  English. To extract from longer documents, pass a higher `max_tokens`,
+  or `None` for the old behavior.
 
 ### Fixed
 
@@ -33,6 +36,10 @@ All notable changes are recorded here. The format follows
 - `decide_batch` sends local models at most 256 inputs per call. A large
   backfill now honors its deadline between calls and leaves room for live
   requests on the same model.
+- One very long message can no longer take all the GPU memory. GLiNER reads
+  at most `max_tokens` (2048) of an input and marks the trace `truncated`.
+  Long inputs also go in smaller batches. On an 8 GB GPU, a 50 KB message
+  used to run out of memory; 1 MB now takes 0.3 s and 2.1 GB.
 
 ## 0.8.0 - 2026-12-12
 
