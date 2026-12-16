@@ -11,7 +11,7 @@ Works with the MCP Python SDK 1.x (``FastMCP``) and 2.x (``MCPServer``).
 from __future__ import annotations
 
 import importlib
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any
 
 from ..engine import Engine
@@ -50,9 +50,13 @@ def tool_description(question: Question) -> str:
     return " ".join(lines)
 
 
-def _tool(engine: Engine, key: str, question: Question) -> Callable[[str], dict[str, Any]]:
-    def decide(text: str) -> dict[str, Any]:
-        decision = engine.decide(text, question, name=key)
+def _tool(
+    engine: Engine, key: str, question: Question
+) -> Callable[[str], Awaitable[dict[str, Any]]]:
+    async def decide(text: str) -> dict[str, Any]:
+        # Off the event loop: the SDK calls a plain function on it, and one slow
+        # decision would then hold up every other client of the server.
+        decision = await engine.adecide(text, question, name=key)
         return {
             "question": key,
             "value": decision.value,

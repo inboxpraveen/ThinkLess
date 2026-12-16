@@ -96,6 +96,21 @@ def serve(
             min=0.0,
         ),
     ] = 0.0,
+    max_concurrency: Annotated[
+        int,
+        typer.Option(
+            help="Requests answered at once, one thread each. Raise it when most requests "
+            "wait on a hosted model.",
+            min=1,
+        ),
+    ] = 64,
+    max_queue: Annotated[
+        int,
+        typer.Option(help="Requests that may wait for a thread; past it clients get 503.", min=0),
+    ] = 512,
+    max_body_bytes: Annotated[
+        int, typer.Option(help="Largest request body; a larger one gets 413.", min=1)
+    ] = 4 * 1024 * 1024,
 ) -> None:
     """Serve an engine over HTTP: /v1/decide, /v1/systemone, /v1/questions, /healthz."""
     try:
@@ -120,6 +135,9 @@ def serve(
         batching=batching,
         max_batch=max_batch,
         batch_wait_ms=batch_wait_ms,
+        max_concurrency=max_concurrency,
+        max_queue=max_queue,
+        max_body_bytes=max_body_bytes,
     )
     # Ctrl+C or SIGTERM: uvicorn stops accepting requests, lets running ones
     # finish for up to 10 s, then runs the app's shutdown (batch workers, the
