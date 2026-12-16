@@ -10,6 +10,7 @@ from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutureTimeoutError
 from typing import Any
 
+from .._hub import is_out_of_memory, release_memory
 from ..errors import ConfigurationError
 from ..logs import get_logger
 from ..questions import Question
@@ -37,6 +38,10 @@ class Batched(DecisionProvider):
     model is busy go together in the next batch. That adds no latency when
     traffic is light and raises throughput when it is not. A positive
     ``max_wait_ms`` holds the first call of a batch that long for others.
+
+    Callers share a pass, not each other's failures: when a batch raises, its
+    calls are answered one at a time, so an input the model cannot take fails
+    only for the caller that sent it.
 
     Use it for local models that batch (GLiNER, Laya, ``HFClassifier``,
     ``HFZeroShot``). Hosted providers gain nothing: their calls are already
@@ -181,28 +186,49 @@ class Batched(DecisionProvider):
                 continue
             try:
                 if len(live) == 1 or not self.inner.batches:
-                    for state, questions, future in live:
-                        try:
-                            future.set_result(self.inner.answer(state, questions))
-                        except Exception as exc:
-                            future.set_exception(exc)
+                    self._one_by_one(live)
                 else:
-                    results = self.inner.answer_batch([(s, q) for s, q, _ in live])
-                    if len(results) != len(live):
-                        raise RuntimeError(
-                            f"{self.name}.answer_batch returned {len(results)} results "
-                            f"for {len(live)} calls"
-                        )
-                    for (_, _, future), result in zip(live, results, strict=True):
-                        future.set_result(result)
-                    self.batches_run += 1
-                    self.calls_batched += len(live)
+                    self._together(live)
             except BaseException as exc:  # the worker must never die with callers waiting
                 for _, _, future in live:
                     if not future.done():
                         future.set_exception(exc)
                 if not isinstance(exc, Exception):
                     raise
+
+    def _one_by_one(self, live: Sequence[Any]) -> None:
+        for state, questions, future in live:
+            try:
+                future.set_result(self.inner.answer(state, questions))
+            except Exception as exc:
+                future.set_exception(exc)
+
+    def _together(self, live: Sequence[Any]) -> None:
+        try:
+            results = self.inner.answer_batch([(s, q) for s, q, _ in live])
+            if len(results) != len(live):
+                raise RuntimeError(
+                    f"{self.name}.answer_batch returned {len(results)} results "
+                    f"for {len(live)} calls"
+                )
+        except Exception as exc:
+            logger.warning(
+                "%s: a batch of %d calls failed (%s); answering them one at a time",
+                self.name,
+                len(live),
+                type(exc).__name__,
+            )
+            failed_for_memory = is_out_of_memory(exc)
+        else:
+            for (_, _, future), result in zip(live, results, strict=True):
+                future.set_result(result)
+            self.batches_run += 1
+            self.calls_batched += len(live)
+            return
+        # Outside the handler: the exception's traceback holds the batch's tensors.
+        if failed_for_memory:
+            release_memory()
+        self._one_by_one(live)
 
     def _fail_waiting(self, error: Exception) -> None:
         while True:

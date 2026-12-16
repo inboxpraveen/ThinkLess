@@ -155,8 +155,8 @@ class DecisionProvider(ABC):
 
         The default asks :meth:`answer` once per item. Local models override
         it to put many states through one forward pass, which is several
-        times faster per decision on a GPU. An exception fails the whole
-        batch; the engine then records an error for every item in it.
+        times faster per decision on a GPU. When it raises, the engine asks
+        :meth:`answer` once per item instead, so one bad input fails alone.
         """
         return [self.answer(state, questions) for state, questions in items]
 

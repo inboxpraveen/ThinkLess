@@ -27,6 +27,12 @@ All notable changes are recorded here. The format follows
 - A request's deadline on the server includes its wait for a thread.
 - MCP tools run off the event loop, so one slow decision no longer blocks
   the server's other clients.
+- One input a local model cannot take no longer fails the requests that
+  shared its batch. `Batched` and `decide_batch` ask again one at a time
+  when a batch raises, after freeing GPU memory if it ran out.
+- `decide_batch` sends local models at most 256 inputs per call. A large
+  backfill now honors its deadline between calls and leaves room for live
+  requests on the same model.
 
 ## 0.8.0 - 2026-12-12
 
