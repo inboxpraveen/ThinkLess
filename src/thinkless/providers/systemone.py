@@ -54,7 +54,7 @@ class SystemOne(DecisionProvider):
         price_key: Provider id for price lookup. ``typesafe`` for Jev,
             ``local`` for self-hosted servers.
         timeout: Timeout of each attempt in seconds, with at most 10 of them
-            to connect.
+            to connect. Defaults to 30, or to the timeouts of ``client``.
         max_retries: Retries on 429, 529, 5xx and connection errors, with
             exponential backoff that honors ``Retry-After``. Inside a decision
             with a deadline, attempts and retries also stop at the deadline.
@@ -76,7 +76,7 @@ class SystemOne(DecisionProvider):
         api_key: str | None = None,
         api_key_env: str | None = "TYPESAFE_API_KEY",
         price_key: str = "typesafe",
-        timeout: float = 30.0,
+        timeout: float | None = None,
         max_retries: int = 3,
         client: httpx.Client | None = None,
     ) -> None:
@@ -86,8 +86,13 @@ class SystemOne(DecisionProvider):
         self._url = base_url.rstrip("/") + "/v1/systemone"
         self._api_key = api_key or (os.environ.get(api_key_env) if api_key_env else None)
         self._max_retries = max_retries
+        if timeout is None and client is not None:
+            self._timeout = client.timeout
+        else:
+            seconds = 30.0 if timeout is None else timeout
+            self._timeout = httpx.Timeout(seconds, connect=min(seconds, 10.0))
         self._client = client or httpx.Client(
-            timeout=httpx.Timeout(timeout, connect=min(timeout, 10.0)),
+            timeout=self._timeout,
             limits=httpx.Limits(max_connections=1000, max_keepalive_connections=100),
         )
 
@@ -133,9 +138,11 @@ class SystemOne(DecisionProvider):
             left = remaining_s()
             if left is not None and left <= 0:
                 raise DeadlineExceededError("the deadline passed before the call was sent")
-            bounded: dict[str, Any] = (
-                {} if left is None else {"timeout": within(self._client.timeout, left)}
-            )
+            bounded: dict[str, Any] = {}
+            if left is not None:
+                bounded["timeout"] = within(self._timeout, left)
+            elif self._timeout != self._client.timeout:
+                bounded["timeout"] = self._timeout
             try:
                 response = self._client.post(self._url, json=payload, headers=headers, **bounded)
             except httpx.TransportError as exc:

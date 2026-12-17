@@ -8,10 +8,10 @@ All notable changes are recorded here. The format follows
 
 ### Fixed
 
-- `decide_batch` and `Batched` stop asking a model that is down. Since 0.9.0 a
-  failed batch was asked again one input at a time, so a model that could not
-  load was called once for each input: 1,004 times for 1,000 inputs, now 7.
-  One bad input still fails alone.
+- `decide_batch` stops asking a model that is down. Since 0.9.0 a failed
+  batch was asked again one input at a time, so a model that could not load was
+  called 1,004 times for 1,000 inputs. Now 16 inputs spread over the batch are
+  tried first, and the others move on if every one of them fails.
 - `thinkless habits proxy` connects directly to an upstream on this machine or
   a private network. Since 0.9.0 it sent those requests to the proxy in
   `HTTP_PROXY` or the system settings, which usually cannot reach them.
@@ -30,6 +30,9 @@ All notable changes are recorded here. The format follows
 - `trace ls` and `trace view` show the newest traces when several processes
   write to one directory, and `trace ls` prints the ids that
   `trace show --trace` takes.
+- `SystemOne(client=..., timeout=...)` applies `timeout` to the client that was
+  passed in, with or without a deadline. Without `timeout`, the client's own
+  limits hold.
 - Two `RollingJSONLSink`s of one process no longer write to the same file.
 
 ## 0.9.0 - 2026-12-16
