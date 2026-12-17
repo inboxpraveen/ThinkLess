@@ -143,6 +143,8 @@ packages = ["src/thinkless"]
 include = [
   "src/thinkless", "tests", "README.md", "LICENSE", "CHANGELOG.md",
   "benchmarks/decisions/tasks",
+  # Pages and data the tests read.
+  "docs/getting-started.md",
   "docs/assets/student/student.js", "docs/assets/student/banking77.json",
   "docs/assets/student/banking77.bin",
 ]

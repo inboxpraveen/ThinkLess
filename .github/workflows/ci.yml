@@ -151,4 +151,15 @@ jobs:
           python-version: "3.12"
       - run: python -m pip install build twine
       - run: python -m build
-      - run: twine check dist/*
+      - run: twine check --strict dist/*
+      # The release runs these before publishing. Run them here too, so a file
+      # missing from the source archive shows up before a tag.
+      - name: Run the shipped tests from the source archive
+        run: |
+          wheel=(dist/*.whl)
+          python -m venv "$RUNNER_TEMP/smoke"
+          "$RUNNER_TEMP/smoke/bin/python" -m pip install "${wheel[0]}[dev,openai,anthropic,otel]"
+          mkdir "$RUNNER_TEMP/sdist"
+          tar -xzf dist/*.tar.gz -C "$RUNNER_TEMP/sdist"
+          cd "$RUNNER_TEMP"/sdist/thinkless-*
+          "$RUNNER_TEMP/smoke/bin/python" -m pytest
