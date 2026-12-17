@@ -4,7 +4,7 @@ description: "Fixes for common ThinkLess problems with installation, local model
 
 # Troubleshooting
 
-Something not working? Start with `thinkless doctor`. It prints the Python and torch versions, the
+Start with `thinkless doctor`. It prints the Python and torch versions, the
 accelerator, which optional backends are installed, which API keys are set and
 the active settings.
 

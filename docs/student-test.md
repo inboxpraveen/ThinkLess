@@ -8,8 +8,8 @@ Can a tiny model really stand in for an LLM? Here is one you can try, with nothi
 to install.
 
 Type a message you might send to your bank. The model either answers on the spot or
-tells you that it isn't sure and would ask the LLM. That second answer is as important as
-the first: it is how [Habits](habits.md) stays safe to use.
+tells you that it isn't sure and would ask the LLM. Saying it isn't
+sure is how [Habits](habits.md) avoids answering when it shouldn't.
 
 It learned from 8,000 answers Qwen 3.7 Flash gave to Banking77 customer
 messages (77 intents), recorded through OpenRouter. The gate then chose its

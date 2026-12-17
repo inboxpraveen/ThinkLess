@@ -5,15 +5,13 @@ description: Your app asks an LLM the same small questions all day. ThinkLess le
 
 # Stop using an LLM for every decision
 
-Your app probably asks an LLM the same few small questions all day. *Which team
-should get this? Is it urgent? Does this person want to talk to a human?* The answer
-is usually one word. You pay for it every time, and your users wait for it every
-time.
+*Which team should get this? Is it urgent? Does this person want to talk to a human?* If your
+app uses an LLM, it probably asks questions like these all day, and pays for each one-word
+answer while a user waits.
 
-ThinkLess learns those small answers from the LLM you already use. Once it has proven
-that it gives the same ones, it answers them on your own machine in about 4
-milliseconds, with no API call. Your LLM keeps the unusual cases, and all of the
-thinking and writing.
+ThinkLess watches how your LLM answers them and learns to do it itself. When it has proven that
+the two agree, the easy ones are answered on your own machine in about 4 milliseconds. Your LLM
+keeps the unusual cases, along with all the thinking and writing.
 
 ```python
 from openai import OpenAI
@@ -79,14 +77,14 @@ small decisions. It sends nothing anywhere.
 1. **It watches.** Your LLM answers everything, as it does today.
 2. **It learns.** Each repeated question gets a small model of its own, trained on your
    LLM's answers.
-3. **It is tested twice.** Before its first answer it must agree with your LLM at least 97%
-   of the time, on past calls and then again on new ones.
+3. **It is tested twice.** Before its first answer, the cases it is confident about must match your LLM at
+   least 97% of the time, on past calls and then again on new ones.
 4. **It stays under review.** A random 5% of its answers are still compared with your LLM. If
    they stop matching, your LLM gets the question back.
 
 On 13,083 real banking questions this took over 26% of the calls, and 44% by the end, with
-98.3% agreement and no loss of accuracy. On a task where the LLM contradicted itself too
-often, it took over nothing. [See the results](habits.md#results).
+98.3% agreement and no loss of accuracy. On a task where it could not predict the LLM's answers well enough, it
+took over nothing. [See the results](habits.md#results).
 
 ## Where to start
 
@@ -106,6 +104,5 @@ it cost. When someone asks why the app did something, you can look it up.
 
 ![The ThinkLess trace viewer showing one support ticket: six small decisions, then one LLM call for the reply](assets/trace-viewer.png)
 
-ThinkLess is open source under the Apache 2.0 license, and everything runs on your own
-machines. If you get stuck or want to tell us how it went, come to
+ThinkLess is open source under the Apache 2.0 license, and it runs on your own machines. If you get stuck or want to tell us how it went, come to
 [Discussions](https://github.com/inboxpraveen/ThinkLess/discussions).

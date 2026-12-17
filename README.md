@@ -89,8 +89,9 @@ it.
 
 ## Find out what it could save you
 
-If you keep logs of your LLM calls, you can check before changing any code.
-Nothing leaves your machine:
+If you keep logs of your LLM calls, you can check before changing any code. It reads
+JSONL files of chat messages, or of requests and responses, and nothing leaves your
+machine:
 
 ```bash
 thinkless habits scan logs/ --price gpt-5-mini=0.25,2
@@ -109,7 +110,8 @@ This is what it prints for a small made-up support bot, shortened:
 
 Two thirds of those calls only pick from a short list. `thinkless habits replay
 logs/` goes one step further: it learns from the first half of your log and
-tells you how it would have done on the second half.
+tells you how it would have done on the second half. No logs yet?
+[Record a few days first](https://inboxpraveen.github.io/ThinkLess/use-cases/lower-llm-costs/#see-it-in-your-own-logs).
 
 ## Why you can trust the answers
 
@@ -119,13 +121,16 @@ that.
 1. **It watches first.** Every call goes to your LLM as before, and ThinkLess
    keeps a copy on your disk.
 2. **It practices on your LLM's own answers.** Each repeated question gets its
-   own small model, trained in the background on your CPU.
-3. **It is tested twice.** It has to agree with your LLM at least 97% of the
-   time (as a 95% lower bound), first on past calls it never trained on, then on
-   394 new calls while your LLM is still the one answering.
+   own small text classifier (a logistic regression, not another LLM), trained in
+   the background on your CPU.
+3. **It is tested twice.** It only answers where it is confident, and there it has
+   to agree with your LLM at least 97% of the time (as a 95% lower bound). The
+   first test uses past calls it never trained on. The second uses 394 new ones,
+   while your LLM is still the one answering.
 4. **It keeps being checked.** A random 5% of its answers are compared with your
-   LLM for as long as it runs. If they drift apart, your LLM takes the question
-   back, with no action from you.
+   LLM for as long as it runs. If they drift apart, your LLM takes the question back by itself. That
+   needs at least 20 of these checks, so it happens after a few hundred calls and
+   not at once.
 
 If ThinkLess itself hits an error, the call goes to your LLM as if it were not
 there. Your code receives the same response format either way, so Pydantic
@@ -139,13 +144,15 @@ about 5,000 calls. Over the whole run it handled 26% of them (44% of the last
 500), agreed with Qwen 98.3% of the time, and cut the LLM bill by 26%. Accuracy
 did not change.
 
-**Spotting toxic comments.** Here Qwen's own answers were too inconsistent to
-learn from, so ThinkLess answered none of them, and told us why. A question it
+**Spotting toxic comments.** Here ThinkLess could not predict Qwen's answers well
+enough, so it answered none of them, and told us why. A question it
 cannot learn stays with your LLM.
 
-**A support agent with the decisions set up by hand.** On 53 test tickets and
-four hosted LLMs, asking rules and small models first cost 40 to 44% less, spent
-35 to 55% less time on decisions, and solved at least as many tickets.
+**A support agent with the decisions set up by hand.** On 53 made-up tickets
+and four hosted LLMs, asking rules and small models first cost 40 to 44% less and
+solved at least as many tickets. Decisions took 35 to 55% less time, which made the
+typical full response 9 to 27% faster. The agent we compared against already asked
+all its questions in a single prompt.
 
 The [Habits results](https://inboxpraveen.github.io/ThinkLess/habits/#results)
 and [benchmarks](https://inboxpraveen.github.io/ThinkLess/benchmarks/) pages have
@@ -155,6 +162,9 @@ the method, every number and the weak spots.
 
 - **Your LLM mostly writes.** Replies, summaries, plans and code stay with the
   LLM. ThinkLess leaves those calls alone.
+- **One call both decides and writes.** If a single prompt picks the category and
+  writes the reply, ThinkLess can't answer it. You would have to split out the
+  decision first. One prompt that returns several decisions as JSON is fine.
 - **You make a few dozen calls a day.** It needs several hundred calls of the
   same question to learn from, and often a few thousand.
 - **You need it to be more correct than your LLM.** It learns to agree with your
@@ -164,7 +174,8 @@ the method, every number and the weak spots.
 
 You can also write the questions down and choose what answers them. This is
 useful when you have no traffic yet, when some answers are plain business rules,
-or when nothing may leave your network:
+or when nothing may leave your network. This example uses a small local model, so
+install it first with `pip install "thinkless[local]"`:
 
 ```python
 from thinkless import Choice, Engine
@@ -186,10 +197,9 @@ print(team.value, team.confidence, team.provider)
 
 A rule or a small local model answers when it is sure. When it is not, you can
 pass the question on to an LLM, to a person, or to the code you have today. It
-works with [GLiNER](https://github.com/fastino-ai/GLiNER2),
-[Laya](https://github.com/NandhaKishorM/laya), [Jev](https://typesafe.ai), any
-Hugging Face classifier and any LLM, and `pip install "thinkless[local]"` adds
-the local models. [Getting started](https://inboxpraveen.github.io/ThinkLess/getting-started/)
+works with [several small open models](https://inboxpraveen.github.io/ThinkLess/guides/providers/),
+any Hugging Face text classifier and any LLM.
+[Getting started](https://inboxpraveen.github.io/ThinkLess/getting-started/)
 walks through both ways.
 
 Either way, you can see what your app decided and why: which model answered, how
@@ -203,6 +213,8 @@ sure it was, how long it took and what it cost.
 
 - **LLM clients:** OpenAI, Anthropic, Google Gemini, Amazon Bedrock, and
   anything that speaks the OpenAI API, such as OpenRouter, Groq, Ollama and vLLM.
+  (Gemini, Bedrock and the Anthropic SDK have been tested against recorded or
+  simulated responses so far, not the live services.)
 - **Frameworks:** LangChain,
   [LangGraph](https://inboxpraveen.github.io/ThinkLess/integrations/langgraph/),
   the [OpenAI Agents SDK](https://inboxpraveen.github.io/ThinkLess/integrations/openai-agents/),

@@ -30,7 +30,7 @@ these are true:
   no", "rate from 1 to 5" or "respond only with JSON".
 - One user message sets off several LLM calls before anyone sees a reply.
 - The same prompt runs hundreds of times a day with a different message
-      pasted in.
+  pasted in.
 - You moved to a cheaper model to control the bill and worry about quality.
 - Your app slows down, or stops, when your LLM provider does.
 - Someone asked "why did the bot do that?" and nobody could say.
@@ -105,6 +105,9 @@ time.
 
 - **Your calls are mostly writing.** If the LLM spends its time on replies,
   summaries or code, there is little here to take over.
+- **One call both decides and writes.** If a single prompt picks the category and writes the
+  reply, ThinkLess can't answer it. Split out the decision first. The scan marks these calls as
+  `mixed`. One prompt that returns several decisions as JSON is fine.
 - **You have very little traffic.** Below a few dozen calls a day, the savings
   won't repay your attention, and Habits won't have enough to learn from.
 - **The question is never the same twice.** ThinkLess learns repeated questions.

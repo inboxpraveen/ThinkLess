@@ -14,8 +14,7 @@ Watch what an agent does with one message and you will see four kinds of work:
 | **Keeping a record** | What happened, and why? | a trace |
 
 Most agents hand the first two to the same LLM, because that is the easiest thing to build.
-It works, but every small decision then takes as long and costs as much as a paragraph of
-prose.
+It works, but every small decision is then another paid call that someone waits for.
 
 ThinkLess separates them. In the code and the traces these four are called *planes*: the
 decision plane, the reasoning plane, the execution plane and the observability plane. You
@@ -27,8 +26,7 @@ don't need the words to use the library, but you will meet them in the trace vie
 
 "Which of these seven topics is this?" has seven possible answers. "Is the customer asking
 for a person?" has two. Questions like these don't need a model that can write poetry. A
-small one can pick from the list in a few hundredths of a second, on your own machine, and
-tell you how sure it is. Sometimes a single line of code is enough.
+small local one can pick from the list in a few hundredths of a second and tell you how sure it is. Sometimes a single line of code is enough.
 
 So ThinkLess asks the cheapest option first and moves on only when the answer isn't
 convincing. This is called a *cascade*:
@@ -82,9 +80,9 @@ see where. [Tracing](tracing.md) shows how to read it and where to send it.
 ## Why keep an LLM in the list at all?
 
 Because small models meet messages they don't understand, and the honest response is to ask
-someone who might. In our [support agent test](../benchmarks.md), 87% of decisions never reached
-the LLM, and the agent solved at least as many tickets as when the LLM decided everything. The
-other 13% are why the LLM is there.
+someone who might. In our [support agent test](../benchmarks.md), the LLM's share of the decisions
+fell from about two thirds to one eighth, and the agent solved at least as many tickets. The LLM
+was still asked about something on most tickets, which is why it stays in the list.
 
 You can leave it out. Then anything unclear comes back as `uncertain`, and a person or your
 existing code takes over. That is a good design when data may not leave your network.
