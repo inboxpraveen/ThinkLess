@@ -1,9 +1,15 @@
+---
+description: "See what your AI app decided, which model decided it, how sure it was, how long it took and what it cost."
+---
+
 # Tracing
 
-A ThinkLess trace records one unit of work, such as a support ticket or an
-API request, as a tree of spans. It is the audit record of what the agent
-decided, which plane decided it, how confident it was, what it cost and where
-the time went.
+"Why did the bot do that?" is hard to answer when the decision was made inside a prompt. A trace
+gives you something to look at. For each ticket or request, it records what was decided, who
+decided it, how sure they were, what it cost and where the time went.
+
+To look at some right away, run `thinkless trace view` after any traced run. A trace is a tree of
+*spans*, one for each step.
 
 ## Spans
 

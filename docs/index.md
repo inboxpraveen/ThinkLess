@@ -1,74 +1,111 @@
-# ThinkLess
+---
+title: ThinkLess
+description: Your app asks an LLM the same small questions all day. ThinkLess learns the answers from your own LLM and gives them locally in milliseconds, once it has proven that it agrees.
+---
 
-**Stop using an LLM for every decision.**
+# Stop using an LLM for every decision
 
-ThinkLess is a decision plane for AI agents. The routine judgments an agent
-makes are answered by rules and small calibrated models in milliseconds; the
-LLM is kept for the steps that need it and for the decisions the small models
-are unsure about. Every step is traced with the plane that handled it, its
-confidence, latency, tokens and cost.
+Your app probably asks an LLM the same few small questions all day. *Which team
+should get this? Is it urgent? Does this person want to talk to a human?* The answer
+is usually one word. You pay for it every time, and your users wait for it every
+time.
 
-![The ThinkLess trace viewer](assets/trace-viewer.png)
+ThinkLess learns those small answers from the LLM you already use. Once it has proven
+that it gives the same ones, it answers them on your own machine in about 4
+milliseconds, with no API call. Your LLM keeps the unusual cases, and all of the
+thinking and writing.
+
+```python
+from openai import OpenAI
+from thinkless import habits
+
+client = habits.wrap(OpenAI())      # the only change to your code
+```
+
+[Is this for you?](use-cases/index.md){ .md-button .md-button--primary }
+[Try it in your browser](student-test.md){ .md-button }
+
+![One customer message, before and after. Today five questions go to the LLM. With ThinkLess, four of them are answered locally once they are proven, and the LLM only writes the reply.](assets/before-after.svg)
+
+## What you can use it for
+
+<div class="grid cards" markdown>
+
+-   **[Customer support](use-cases/customer-support.md)**
+
+    Sort the ticket, find the order number and notice who wants a person, before the
+    LLM writes a word.
+
+-   **[AI agents](use-cases/agent-routing.md)**
+
+    Pick the next step without a paid round trip on every turn.
+
+-   **[Inboxes and leads](use-cases/inbox-and-leads.md)**
+
+    Get each message to the right person, on your own machine.
+
+-   **[Moderation](use-cases/moderation.md)**
+
+    Let quick checks clear the easy messages, and look properly at the rest.
+
+-   **[Bulk labeling](use-cases/bulk-labeling.md)**
+
+    Tag a large table and pay only for the rows that are hard.
+
+-   **[Lower LLM costs](use-cases/lower-llm-costs.md)**
+
+    See which of your calls are small decisions, and what they add up to.
+
+</div>
+
+## Watch it happen
+
+No API key, no GPU and no model download. It takes about a second:
+
+```bash
+pip install thinkless
+thinkless habits demo
+```
+
+A pretend support bot sends its messages to a stand-in LLM. ThinkLess records the
+first 300, quietly checks itself on the next 450, and then answers most of the rest on
+its own.
+
+If you have logs of real LLM calls, `thinkless habits scan logs/` shows which of them are
+small decisions. It sends nothing anywhere.
+
+## How it earns the job
+
+1. **It watches.** Your LLM answers everything, as it does today.
+2. **It learns.** Each repeated question gets a small model of its own, trained on your
+   LLM's answers.
+3. **It is tested twice.** Before its first answer it must agree with your LLM at least 97%
+   of the time, on past calls and then again on new ones.
+4. **It stays under review.** A random 5% of its answers are still compared with your LLM. If
+   they stop matching, your LLM gets the question back.
+
+On 13,083 real banking questions this took over 26% of the calls, and 44% by the end, with
+98.3% agreement and no loss of accuracy. On a task where the LLM contradicted itself too
+often, it took over nothing. [See the results](habits.md#results).
 
 ## Where to start
 
-- **Five minutes, no code changes:** with [Habits](habits.md), ThinkLess
-  goes under the LLM client your agent already uses (`habits.wrap(OpenAI())`),
-  learns the decisions from your LLM's own answers, and answers them locally
-  once it has shown that it agrees with your LLM. `pip install thinkless`
-  then `thinkless habits demo` shows the whole cycle offline in a second.
-- **New here:** [Getting started](getting-started.md) installs ThinkLess and
-  walks from a first decision to a traced cascade.
-- **Evaluating the idea:** [Benchmarks](benchmarks.md) has the numbers, the
-  method, and what the numbers do not show.
-- **Comparing decision models:** the [decision benchmark](decision-benchmark/index.md)
-  tests intent classifiers, safety checks, raters and extractors on eight
-  public tasks, and anyone can submit a model.
-- **Building an agent:** [The four planes](concepts/planes.md) explains the
-  architecture, and [the support agent](guides/support-agent.md) shows it end
-  to end.
-- **Going to production:** [Calibration](guides/calibration.md) and the
-  [production checklist](guides/production.md).
+| If | Start with |
+|---|---|
+| **Your app already calls an LLM** | [Habits](habits.md): one line, and it learns as you go |
+| **You are building something new** | [Getting started](getting-started.md): write the questions down and choose what answers them |
+| **You want proof first** | [Shadow mode](guides/shadow-mode.md): compare it with what you have, without changing anything |
+| **You are about to launch** | [Production](guides/production.md): limits, failures, monitoring |
+| **You are choosing a small model** | [Decision benchmark](decision-benchmark/index.md): how models compare on eight public tasks |
+| **You want to know how it works** | [How an agent splits its work](concepts/planes.md) |
 
-## How it works
+## You can see every decision
 
-[![How ThinkLess works: Habits under the LLM client, typed decisions through a cascade of providers, and traces for every step](assets/architecture.svg)](assets/architecture.svg)
+Each answer is recorded with who gave it, how sure they were, how long it took and what
+it cost. When someone asks why the app did something, you can look it up.
 
-With Habits, ThinkLess learns each decision from your LLM's own answers and
-takes it over only after passing a test of agreement twice; everything else
-goes to the LLM unchanged. With typed decisions, you declare the question and
-a cascade of providers answers it, cheapest first. Both write the same traces.
+![The ThinkLess trace viewer showing one support ticket: six small decisions, then one LLM call for the reply](assets/trace-viewer.png)
 
-## In one example
-
-```python
-from thinkless import Choice, Engine
-from thinkless.llm import TransformersLLM
-from thinkless.providers import GLiNER, Laya, LLMDecider, Rules
-
-llm = TransformersLLM("Qwen/Qwen3-1.7B")
-engine = Engine([Rules(), GLiNER(), Laya(), LLMDecider(llm)], llm=llm, threshold=0.8)
-
-intent = engine.decide(
-    "I was charged twice for order #4471",
-    Choice("What does the customer want?", options=["refund", "order_status", "other"], name="intent"),
-)
-print(intent.value, intent.confidence, intent.provider)   # refund 0.99 gliner
-```
-
-The application reads a typed `Decision`. Which provider answered, how
-confident it was, and what it cost are in the decision and in the trace.
-
-## Design principles
-
-- **Model-neutral.** Rules, local encoders, hosted System One models and any
-  LLM are providers behind one interface. The architecture outlives any single
-  model.
-- **Measured, not assumed.** Thresholds come from calibration on labeled data;
-  benchmarks ship with their result files and can be rerun with one command.
-- **Safe by default.** Uncertain decisions never match `is_()`. Consequential
-  actions belong behind deterministic checks in code, not behind a model.
-- **Observable.** Every decision is a span with its plane, confidence, latency
-  and cost, exportable to OpenTelemetry.
-- **Small core.** The base install needs `pydantic`, `httpx`, `numpy`,
-  `rich` and `typer`. Model libraries are optional extras.
+ThinkLess is open source under the Apache 2.0 license, and everything runs on your own
+machines. If you get stuck or want to tell us how it went, come to
+[Discussions](https://github.com/inboxpraveen/ThinkLess/discussions).

@@ -1,9 +1,15 @@
+---
+description: "An open benchmark of small models, hosted decision models and LLMs on eight public tasks: topics, safety checks, ratings and extraction."
+---
+
 # Decision benchmark
 
-An open, provider-neutral benchmark for the models that make an agent's
-routine decisions: intent classifiers, safety and moderation checks, raters
-and extractors, whether they are small local encoders, hosted decision models
-or prompted LLMs.
+Which small model should you trust with your decisions? It depends on the decision. This benchmark
+compares small local models, hosted decision models and prompted LLMs on eight public tasks, such as
+sorting messages by topic, spotting jailbreaks and toxic comments, rating answers and pulling names out
+of text.
+
+If you just want to pick a model, go to the [leaderboard](leaderboard.md).
 
 Most classification benchmarks ask one question: how accurate is the model?
 An agent needs a second one answered: **on which inputs can the model be

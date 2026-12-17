@@ -1,0 +1,5 @@
+/* Outline buttons and links stay readable in dark mode. */
+[data-md-color-scheme="slate"] .md-button:not(.md-button--primary) {
+  color: #b9b8ff;
+  border-color: #8b8af0;
+}

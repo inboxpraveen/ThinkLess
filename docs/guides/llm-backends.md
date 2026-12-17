@@ -1,8 +1,12 @@
+---
+description: "Connect ThinkLess to OpenAI, Anthropic, OpenRouter, Ollama, vLLM or a local Hugging Face model."
+---
+
 # LLM backends
 
-The reasoning plane is any object that implements `thinkless.llm.LLM`. Three
-backends ship with ThinkLess, and together they cover nearly every way of
-running a model.
+ThinkLess works with the LLM you already have, hosted or on your own machine. The same one can
+write replies and act as the backup for decisions the small models aren't sure about. Four
+backends are included, and between them they cover nearly every way of running a model.
 
 | Backend | Class | Covers | Install |
 |---|---|---|---|

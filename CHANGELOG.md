@@ -4,6 +4,17 @@ All notable changes are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [semantic versioning](https://semver.org/).
 
+## Unreleased
+
+### Documentation
+
+- The README and the docs start from everyday situations instead of the
+  architecture. A new section, "Is this for you?", covers customer support,
+  agent routing, inboxes and leads, moderation, bulk labeling and lowering an
+  LLM bill, with examples that run.
+- The FAQ named a command that no longer exists (`thinkless autopilot learn`).
+  The roadmap listed features that shipped in 0.7 as planned.
+
 ## 0.9.1 - 2026-12-17
 
 ### Fixed

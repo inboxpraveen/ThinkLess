@@ -1,9 +1,15 @@
+---
+description: "Compare ThinkLess with your current code on live traffic, without changing what users see, and find out how often they agree and what you would save."
+---
+
 # Shadow mode
 
-Shadow mode answers the question every team asks before adopting ThinkLess:
-*on our traffic, how often would it agree with what we do today, and what
-would it save?* It runs a ThinkLess engine next to your existing code on the
-same inputs, records both answers, and changes nothing your code returns.
+Before you let anything new make decisions, you want to know two things: how often would it
+agree with what we do today, and what would it save?
+
+Shadow mode finds out on your real traffic. It runs ThinkLess next to your existing code, gives
+both the same messages and writes down both answers. Your users only ever see the answer from
+your existing code.
 
 ```text
 request ──► your existing code ──► answer returned to the user (unchanged)

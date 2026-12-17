@@ -1,84 +1,46 @@
+---
+description: What ThinkLess can do today, what is being worked on next, and what it will not become.
+---
+
 # Roadmap
 
-The core API (questions, the engine, decisions, traces) is intended to stay
-stable; providers, adapters and benchmarks will grow. Plans change with what
-people build, so open a discussion if something here matters to you, or if
-something that is not here should be.
-
-## Done in 0.3
-
-- Shadow mode with agreement, projected savings, fitted thresholds and a
-  verdict per question, and an audit mode for live engines.
-- Adapters for LangGraph and the OpenAI Agents SDK, and framework-neutral
-  `route` and `gate` helpers (tested with LangChain tools and Pydantic AI).
-- Deadlines and spend limits on the engine, and per-run spend caps.
-- A decision server with a System One compatible endpoint, and MCP tools.
-- Traces to labeling rows, and a drift report between two periods.
-
-## Done in 0.4
-
-- The [decision benchmark](decision-benchmark/index.md) 1.0: eight public
-  tasks across the four question kinds, frozen rows with published hashes,
-  result files with every prediction, recomputed metrics and open
-  submissions.
-
-## Done in 0.5
-
-- [Habits](habits.md): one line under the OpenAI or Anthropic SDK (or
-  an OpenAI-compatible proxy for any language) that records an agent's LLM
-  calls, finds the decision sites, trains local students from the LLM's own
-  answers, answers a site only after a lower confidence bound on agreement
-  clears the target on past calls and again on a probation of new calls,
-  audits itself and suspends a site whose agreement drops.
-- `thinkless habits scan` reports which calls in an existing log are
-  decisions and what they cost.
-
-## Done in 0.7
-
-- Batched decisions: `Engine.decide_batch` for bulk work, a batch entry
-  point on providers with real batching in GLiNER, Laya and the Hugging Face
-  providers, and cross-request batching in the decision server.
-- `HFZeroShot`, a zero-shot NLI provider, and a majority-class baseline and
-  the hardest classes per provider on the decision benchmark.
-- A [student test page](student-test.md) that runs a Habits student in the
-  browser.
-- Calibrated LLM confidence: `LLMDecider(logprobs=...)` turns token log
-  probabilities into a distribution over options, so LLM answers are
-  thresholded like every other provider's.
-- Clean shutdown across Habits, the proxy, shadow runs and model providers.
+Plans change with what people build. If something here matters to you, or something is
+missing, tell us in [Discussions](https://github.com/inboxpraveen/ThinkLess/discussions).
 
 ## Next
 
-- **Pretrained students on day one.** GLiNER, Laya, Jev and any provider as
-  Habits students, gated the same way, so a site can be answered before it
-  has seen hundreds of calls.
-- **Stronger students.** An optional embedding-based student for sites
-  where hashed n-grams fall short, chosen per site by the same held-out
-  measurement.
-- **More of the wire.** Local answers for streamed Responses and Messages
-  calls, the Gemini API, and Bedrock.
-- **From a site to code.** Generate the engine and questions for a proven
-  site, for teams that want rules and hosted decision models in the loop.
-
-- **More models on the decision benchmark.** Jev and other hosted decision
-  models, frontier LLMs as references, and Hugging Face classifiers.
-  Version 1.0 has eight tasks and open submissions; later versions add
-  multi-turn safety cases, more languages and harder out-of-scope sets.
-- **Jev and the direct Anthropic SDK path in the published benchmarks.** Both
-  are unit tested (Jev against TypeSafe's own SDK models) but have not been
-  benchmarked live.
+- **Useful from the first day.** Habits has to watch a few hundred calls before it can help.
+  Starting from models that already understand language, such as GLiNER or Laya, could
+  shorten that wait. They would have to pass the same tests.
+- **Better at subtle questions.** Today's learned models look at words and parts of words. An
+  optional, stronger kind would be used only where it measurably does better.
+- **More models on the [decision benchmark](decision-benchmark/index.md).** Jev and other
+  hosted decision models, large LLMs for reference, and more Hugging Face classifiers.
+  Later versions should add more languages and multi-turn conversations.
+- **Live tests against more providers.** Gemini, Bedrock, Jev and the Anthropic SDK are tested
+  against recorded or simulated responses, and not yet in the published benchmarks.
 
 ## Later
 
-- A trace server with search across runs, for teams that outgrow single HTML
-  files.
-- Learned routing: pick the provider order per question from calibration data
-  instead of by hand.
-- More demos: document processing and an IT operations agent.
+- A trace server, for teams that need to search across many runs.
+- Choosing the order of models per question from data, instead of by hand.
+- More complete examples, such as document processing and an IT helpdesk.
+
+## What is already there
+
+| Version | What it added |
+|---|---|
+| 0.9 | Limits on load, time and spending, a circuit breaker for failing providers, and `transformers` 5 |
+| 0.8 | Testing Habits on your own logs offline, gradual rollout, and a rollout check for CI |
+| 0.7 | Gemini and Bedrock, batches, exporting a learned decision to code, and the browser test |
+| 0.6 | An offline demo, and fixes from a review of the whole package |
+| 0.5 | [Habits](habits.md): learning decisions from your own LLM |
+| 0.4 | The [decision benchmark](decision-benchmark/index.md) |
+| 0.3 | [Shadow mode](guides/shadow-mode.md), framework adapters, spend limits, and the HTTP and MCP servers |
+
+The [changelog](https://github.com/inboxpraveen/ThinkLess/blob/main/CHANGELOG.md) has every detail.
 
 ## Not planned
 
-- A general agent framework. ThinkLess is a decision plane and a tracer that
-  work inside whatever loop you already have.
-- Hosting models. Providers call models; running them is left to the tools
-  that do it well.
+- **An agent framework.** ThinkLess works inside the one you have.
+- **Hosting models.** There are good tools for that already.

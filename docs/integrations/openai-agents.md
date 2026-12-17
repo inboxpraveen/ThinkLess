@@ -1,4 +1,12 @@
+---
+description: "Faster guardrails, specialist routing and tool checks for the OpenAI Agents SDK, without an extra LLM call for each one."
+---
+
 # OpenAI Agents SDK
+
+A guardrail in the OpenAI Agents SDK is usually a second agent, which means a second LLM call
+before your agent can start. ThinkLess can do that check with a rule or a classifier, pick the
+right specialist without a triage call, and stop a tool from running outside your policy.
 
 ```bash
 pip install "thinkless[openai-agents]"

@@ -1,8 +1,16 @@
+---
+description: "Move an existing agent's classification, routing and extraction calls off the LLM one at a time, with your current code as the fallback."
+---
+
 # Migrating an existing agent
 
-This guide moves the decisions of a working agent onto ThinkLess one at a
-time, measuring each move before it happens and keeping the current code as
-the fallback. Nothing about the agent's replies, tools or framework changes.
+You have an agent that works, and you would rather not break it. This guide moves its small
+decisions onto ThinkLess one at a time. Each one is measured before it switches, and your
+current code stays in place as the fallback. The agent's replies, tools and framework don't
+change.
+
+If you would like this to happen without touching the agent at all, start with
+[Habits](../habits.md) instead.
 
 ## What moves and what stays
 

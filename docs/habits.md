@@ -1,22 +1,14 @@
+---
+description: "Add one line to your OpenAI, Anthropic, Gemini or Bedrock client. ThinkLess learns the decisions your app repeats and answers them locally once it has proven that it agrees with your LLM."
+---
+
 # Habits
 
-The decisions your agent keeps making become habits: answered locally, in
-well under a millisecond, once a small model has shown that it gives the same
-answers as your LLM.
+Your LLM has answered the same kinds of questions thousands of times. Habits lets
+ThinkLess learn from those answers, so that the routine ones no longer need an LLM call.
 
-ThinkLess goes under the LLM calls your agent already makes. You don't write
-questions, pick models or set thresholds, and your agent's code doesn't
-change. It records every call, finds the calls whose answers are decisions,
-trains a small local student for each from the LLM's own answers, and
-first activates a site once its student has passed two statistical checks
-of agreement with your LLM. A site that passes becomes a habit.
-Audits keep checking it, and a habit that stops agreeing goes back to the LLM
-on its own.
-
-!!! tip "See a student decide"
-    The [student test page](student-test.md) runs a student trained on Qwen
-    3.7 Flash's answers in your browser: type a banking question and see
-    whether it would be answered locally or sent to the LLM.
+You add one line. You don't write questions, pick models or set thresholds, and the rest of
+your app stays as it is:
 
 ```python
 from openai import OpenAI
@@ -25,31 +17,42 @@ from thinkless import habits
 client = habits.wrap(OpenAI())      # the only change
 ```
 
-Every response has the shape the LLM would have returned, so `parse()`,
-Pydantic models, LangChain's `with_structured_output`, LangGraph routers and
-the OpenAI Agents SDK see nothing different. A local answer costs nothing
-and takes about half a millisecond inside ThinkLess, or about 4 ms for the
-whole SDK call (see [Data, privacy and operations](#data-privacy-and-operations)).
+From then on ThinkLess watches the calls that go through this client. It notices which places
+in your app keep asking the same kind of question, and it trains a small model for each one
+from your LLM's own answers. Once a model has passed two tests, it starts answering. A local
+answer takes about 4 ms through the OpenAI SDK, costs nothing, and has the same shape as the
+LLM's response, so `parse()`, Pydantic models and LangChain's `with_structured_output` work as
+before.
+
+!!! tip "See one in action"
+    The [browser test](student-test.md) runs a model trained on a real LLM's answers. Type a
+    banking question and see whether it would answer or ask the LLM.
 
 ## Why it works
 
-Most agents make the same few decisions over and over, through an LLM: route
-the request, grade the retrieved document, check the reply, detect the
-language, decide whether a person is needed. Each of those call sites has a
-fixed prompt template and a small set of possible answers. Every answer the
-LLM gives is a labeled example. When the LLM answers a site consistently, a
-few hundred to a few thousand calls teach a linear model to give the same
-answer on the inputs it is sure about, and the rest go to the LLM as before.
-When the LLM answers similar inputs differently, no student can match it;
-ThinkLess leaves that site to the LLM and tells you it is hard to predict.
+Most apps make the same few decisions over and over: route the request, grade a search
+result, check a reply, detect the language, decide whether a person is needed. The prompt is
+always the same, only the message changes, and there are just a few possible answers.
 
-The first student has to pass twice before a site goes live.
-On past calls it was not trained on, its answers
-must match the LLM's at least 97% of the time, as a one-sided 95% lower
-confidence bound. Then on probation, on the next few hundred live calls,
-which the LLM still answers while the student answers them in shadow. Until a
-site clears both, it behaves exactly as it did before. On an active site,
-replacement students pass the historical check and start a new audit window.
+That makes every answer your LLM gives a labeled example. When it answers consistently, a few
+hundred to a few thousand examples are enough to teach a small model the cases it can be sure
+about. The rest still go to the LLM. If your LLM treats similar messages differently, no model
+can learn the pattern. ThinkLess then leaves that question alone and tells you it is hard to
+predict.
+
+Four words come up often on this page and in the command output:
+
+| Word | Meaning |
+|---|---|
+| **Site** | One place in your app that keeps asking the same kind of question |
+| **Student** | The small model ThinkLess trains for a site |
+| **Probation** | The trial on new calls, where the student is graded but doesn't answer yet |
+| **Audit** | A random local answer that is also sent to the LLM, to check they still agree |
+
+A site's first student has to pass twice before it answers anything. On past calls it never
+trained on, it must match the LLM at least 97% of the time, as a one-sided 95% lower confidence
+bound. Then it goes on probation for the next few hundred live calls, which the LLM still
+answers. Until a site clears both, your app behaves exactly as it did before.
 
 ## Get started
 

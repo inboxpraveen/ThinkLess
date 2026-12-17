@@ -1,10 +1,16 @@
+---
+description: "Find out how confident a model should be before you act on its answer, using a small set of labeled examples."
+---
+
 # Calibrating thresholds
 
-A threshold is a claim: "when this provider is at least this confident about
-this question, it is right often enough to act on." Calibration is how you
-check the claim. It takes a few dozen to a few hundred labeled examples and a
-few minutes, and it is the single most effective thing you can do before
-putting a cascade in front of real traffic.
+How sure is sure enough? When a model says it is 80% confident, should your app act on that,
+or ask someone else?
+
+You can find out from a few dozen to a few hundred messages that you have labeled by hand.
+Calibration runs the model on them and shows how often it was right at each level of
+confidence, so you can choose a threshold that meets the accuracy you need. It takes a few
+minutes, and nothing else you do before launch will help as much.
 
 ## The workflow
 
