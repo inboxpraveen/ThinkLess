@@ -18,7 +18,7 @@ one is sure enough.
 | A hosted decision model such as Jev | [SystemOne](#systemone-jev-kev-openjev) |
 | An LLM for whatever is left | [LLMDecider](#llmdecider) |
 
-None of them fits? [Writing a provider](#writing-a-provider) takes one class.
+If none of them fits, [writing your own](#writing-a-provider) takes one class.
 
 ## Rules
 

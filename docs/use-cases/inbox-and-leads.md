@@ -59,6 +59,9 @@ ignore | normal
 a person decides | normal
 ```
 
+Urgency has a low threshold because a rough guess is fine there: nothing goes to the wrong person
+if it is off.
+
 The last message could belong to more than one desk, so nobody guesses and a person
 decides. That is usually better than a confident answer in the wrong folder.
 
@@ -68,8 +71,8 @@ decides. That is usually better than a confident answer in the wrong folder.
     "something is broken or not working" it was 88% sure. If a model hesitates on
     messages you find obvious, look at your descriptions first.
 
-`pip install "thinkless[local]"` installs both models. They run on a normal
-computer. A graphics card makes them faster, but you don't need one.
+`pip install "thinkless[local]"` installs both models. They run on a normal computer.
+Without a graphics card, allow up to a second per message.
 
 ## Already doing this with an LLM?
 

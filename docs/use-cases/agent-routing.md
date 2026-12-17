@@ -107,8 +107,7 @@ and Pydantic AI.
 
 When the LLM is free to choose which tool to call, Habits always lets it. A wrong
 tool call can do real damage, so those steps stay with the LLM. Calls that force a
-single tool just to get structured output are treated as decisions, because that
-is what they are.
+single tool just to get structured output are treated as decisions.
 
 ## See why your agent did something
 

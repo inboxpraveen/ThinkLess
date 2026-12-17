@@ -11,8 +11,8 @@ With an LLM that means 200,000 calls. It costs real money, it takes a long time,
 you will run into rate limits, and when you rename a category you get to do it all
 again.
 
-Most of those rows are easy. A small model on your own machine can label them, and
-tell you which ones it isn't sure about.
+Most of those rows are easy. A small local model can label them, and tell you which
+ones it isn't sure about.
 
 ## Label a batch
 
@@ -55,8 +55,8 @@ service | The lady on the phone was lovely and sorted it at once.
 The second review complains about quality and calls the product cheap, so the model would rather you
 looked at it.
 
-`decide_batch` sends many rows through the model together. On a laptop GPU that
-handled 1.2 to 3 times as many rows per second as asking one at a time.
+`decide_batch` sends many rows through the model together. On a laptop GPU that was
+about 1.2 times as fast as asking one at a time for GLiNER, and up to 3 times for Laya.
 
 ## Send only the hard rows to an LLM
 
@@ -68,7 +68,7 @@ from thinkless import Engine, SpendLimit
 from thinkless.llm import from_spec
 from thinkless.providers import GLiNER, LLMDecider
 
-llm = from_spec("openrouter:qwen/qwen3.7-flash")
+llm = from_spec("openrouter:qwen/qwen3.7-flash", reasoning="off")
 engine = Engine([GLiNER(), LLMDecider(llm)], threshold=0.8, spend_limit=SpendLimit(5.00))
 
 answers = engine.decide_batch(reviews, [TOPIC], concurrency=8)
@@ -77,9 +77,9 @@ answers = engine.decide_batch(reviews, [TOPIC], concurrency=8)
 Once the five dollars are gone, the remaining hard rows come back marked as
 uncertain and the job still finishes.
 
-On Banking77, a public set of bank customers' questions with 77 categories, this
-setup was as accurate as the LLM alone or slightly better, and only a quarter of the
-questions reached the LLM. The [benchmarks](../benchmarks.md) page has the numbers
+We tried this on 500 questions from Banking77, a public set of bank customers' messages with 77
+categories. GLiNER, then Laya, then an LLM was as accurate as the LLM alone or slightly better, and
+only a quarter of the questions reached the LLM. The [benchmarks](../benchmarks.md) page has the numbers
 for each model.
 
 ## Check it on a sample first

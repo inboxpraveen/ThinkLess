@@ -26,6 +26,11 @@ ThinkLess learns how your LLM answers, so it can handle a message nobody has sen
 No. Anything that sends text to an LLM and gets back a label, a yes or no, a score or a copied value
 is a good match: a nightly script, a form handler, a moderation queue, a spreadsheet import.
 
+**I already ask everything in one prompt. Does it still help?**
+Yes, if the answer contains only decisions, such as a JSON object with a category and a yes or no. All of them
+have to match your LLM for an answer to count, so it may take longer to learn. If the same call also writes free
+text, ThinkLess leaves it to your LLM until you split the decision out.
+
 **Do I need to know machine learning?**
 No. With [Habits](habits.md) you change one line, and training, testing and checking happen in the
 background. If you set up your own questions, you write them in plain language.
@@ -43,7 +48,7 @@ and make no API calls. To measure on live traffic, use [shadow mode](guides/shad
 
 **How much does it save?**
 It depends on how much of your traffic repeats and how consistent your LLM is. In our tests it ranged
-from nothing, on a task where the LLM contradicted itself, to 26% on a banking task it learned from
+from nothing, on a task where it could not predict the LLM's answers, to 26% on a banking task it learned from
 scratch, and 40 to 44% for an agent whose decisions were set up by hand. That is the cost of those
 tasks, not of a whole LLM bill.
 
@@ -84,7 +89,8 @@ No. When the LLM is free to choose a tool, the call always goes to the LLM. Call
 to get structured output are treated as decisions.
 
 **What happens when ThinkLess itself breaks?**
-With Habits, the call goes to your LLM as if ThinkLess weren't there.
+With Habits in your app, the call goes to your LLM as if ThinkLess weren't there. The proxy is a service like any
+other: while it is down, calls through it fail, so run it accordingly.
 
 ## Speed, models and hardware
 
@@ -96,11 +102,12 @@ the LLM call.
 
 **Do I need a GPU?**
 No. Habits and rules run on any computer. The optional local models work on a normal processor too, only
-more slowly: GLiNER took about 60 ms for two questions on a laptop. A GPU helps with high volume.
+more slowly: about 85 ms per call for GLiNER and 650 ms for Laya on our laptop. A GPU helps with high volume.
 
 **Which LLMs and frameworks does it work with?**
 The OpenAI, Anthropic, Google Gemini and Amazon Bedrock clients, and anything that speaks the OpenAI API,
-such as OpenRouter, Groq, Ollama and vLLM. Habits sits below the framework, so LangChain, LangGraph and the
+such as OpenRouter, Groq, Ollama and vLLM. Gemini, Bedrock and the Anthropic SDK have been tested against recorded
+or simulated responses so far, not the live services. Habits sits below the framework, so LangChain, LangGraph and the
 OpenAI Agents SDK work unchanged. There are also [adapters](integrations/index.md) for decisions you design
 yourself.
 

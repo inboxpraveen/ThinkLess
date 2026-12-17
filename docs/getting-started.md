@@ -81,8 +81,7 @@ answer = engine.decide("Has my parcel left yet?", TOPIC)
 print(answer.accepted)                          # False: no rule matched
 ```
 
-The second message is the interesting one. No rule covers it, so ThinkLess says it doesn't
-know. It never guesses on your behalf.
+No rule covers the second message, so ThinkLess says it doesn't know.
 
 ### Add a small model
 
@@ -186,8 +185,8 @@ thinkless trace view
 
 ## Try a complete agent
 
-ThinkLess includes a support agent for a made-up shop, with 53 test tickets. It uses the
-local models:
+ThinkLess includes a support agent for a made-up shop, with 53 test tickets. It runs entirely on local
+models, and the first run downloads about 5 GB of them:
 
 ```bash
 thinkless demo --ticket T-016

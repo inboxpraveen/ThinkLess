@@ -43,7 +43,7 @@ for message in ("Thanks!", "You are a pathetic idiot and I will find you."):
         print("ask a moderator, or your LLM")
 ```
 
-The third branch is the one to think about. For anything that matters, treat "not
+For anything that matters, treat "not
 sure" as "not yet", and let a person or a stronger model look.
 
 You can use any moderation model from Hugging Face in place of the general one here;
@@ -57,9 +57,9 @@ Safety checks are different, for two reasons:
 - **People will try to get around it.** A small model that learned from everyday
   messages can be fooled by someone who sets out to fool it. Use rules and models
   made for the job, and keep an LLM or a person behind them.
-- **LLMs are often inconsistent about it.** We tested Habits on 10,000 real comments
-  that Qwen 3.7 Flash had judged as toxic or not. Its answers were too
-  unpredictable to learn, so ThinkLess answered none of them and
+- **An LLM's judgment can be hard to predict.** We tested Habits on 10,000 real comments that
+  Qwen 3.7 Flash had judged as toxic or not. ThinkLess could not learn to predict those answers
+  well enough, so it answered none of them and
   [said so](../habits.md#results). That is the right outcome, but it won't lower
   your bill.
 

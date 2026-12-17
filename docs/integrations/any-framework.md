@@ -4,7 +4,7 @@ description: "Two small helpers, route and gate, add local decisions to CrewAI, 
 
 # Any framework
 
-No adapter for your framework? You probably don't need one. Two small helpers cover most cases:
+Two small helpers cover the frameworks that don't have their own adapter:
 `route` sends a message to the right place, and `gate` decides whether a tool may run. They wrap
 ordinary Python functions, so they work with CrewAI, LlamaIndex, Pydantic AI, AutoGen, a web
 service or a loop you wrote yourself. Both come with the basic install.

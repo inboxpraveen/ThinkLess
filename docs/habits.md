@@ -518,8 +518,8 @@ and a learning round every 500 calls.
   `thinkless habits learn` flags such a site as hard to predict.
 - **The same streams with a teacher that never contradicts itself** reach
   43.2% and 18.7% of all calls (66.8% and 56.2% of the last 500), with 98.2%
-  of local answers matching. The gap to the Qwen rows is the LLM's own
-  inconsistency. How much ThinkLess can take over is bounded by how
+  of local answers matching. The gap to the Qwen
+  rows is how much harder Qwen's answers were to predict. How much ThinkLess can take over is bounded by how
   predictably your LLM answers a site, and ThinkLess measures that before it
   answers anything.
 - **At a few hundred calls, nothing is answered yet.** On the 500-row tasks

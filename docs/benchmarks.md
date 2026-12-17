@@ -4,14 +4,14 @@ description: "What happened to quality, cost and speed when a support agent aske
 
 # Benchmarks
 
-Does asking small models first actually work, or does the agent get worse? This page shows what we
-measured, how, and where it falls short. Every result can be rerun with one command.
+This page shows what happened to quality, cost and speed when an agent asked small models first, how we
+measured it, and where it falls short. Every result can be rerun with one command.
 
 In short: on our support agent, quality stayed the same or improved with every LLM we tried, and the
 bill for hosted ones fell by 40 to 44%. The test set is small, so read the
 [limits](#weak-areas-and-what-was-done-about-them) too.
 
-Looking for something else? [Habits results](habits.md#results) covers decisions learned from your own
+[Habits results](habits.md#results) covers decisions learned from your own
 LLM, and the [decision benchmark](decision-benchmark/index.md) compares individual models.
 
 Two benchmarks ship with ThinkLess. The **support benchmark** runs one
@@ -41,7 +41,7 @@ unsure.
 
 On every model, hybrid matched or beat the LLM-only design at 40 to 44
 percent lower billed cost, and cut the time spent on decisions by 35 to 55
-percent. On Banking77, a GLiNER-then-LLM cascade was more accurate than either
+percent. On Banking77, a cascade of GLiNER, Laya and an LLM was more accurate than either
 of its parts while sending a quarter of the traffic to the LLM (below).
 
 ## Support benchmark
@@ -128,8 +128,8 @@ take, and all three hybrid misses are intents the 1.7B model answered as
 ### Reading the results
 
 **Hybrid matches the LLM at about 60 percent of the cost.** The saving is the
-decisions that never reach the LLM: 87 percent of hybrid decisions were made
-by rules or small models. What remains of the bill is mostly reply
+decisions that no longer reach the LLM. It makes 12 to 13 percent of them in `hybrid` mode and
+66 to 67 percent in `llm` mode, where plain rules in the agent's code make the rest. What remains of the bill is mostly reply
 generation, which every mode pays (`models` mode, which never calls the LLM
 for decisions, shows that floor).
 

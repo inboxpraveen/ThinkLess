@@ -58,7 +58,7 @@ million input and output tokens:
 A "site" is one place in your app that asks the same kind of question. The lines marked
 `decision` are the ones that may not need an LLM every time. The percentage at the
 bottom is the most you could save, not a promise: how much of it you get depends on how
-consistently your LLM answers.
+predictable your LLM's answers are.
 
 To get closer to a real figure, run `thinkless habits replay logs/`. It learns from the
 first half of the log and tests itself on the second half, with no API calls. You need at
@@ -83,15 +83,16 @@ These solve different parts of the problem, and several work well together.
 | Approach | Good at | What to know |
 |---|---|---|
 | **A cheaper or smaller LLM** | Lowers the price of every call at once | Still an API call each time, and quality can drop where you don't expect it |
-| **Prompt caching** (from your provider) | Long instructions that repeat in every call | You get a discount on the repeated part; the model still runs and you still wait |
+| **Prompt caching** (from your provider) | Long instructions that repeat in every call | Cheaper, and often faster for long prompts, but the model still runs, and short prompts often don't qualify |
 | **A response or semantic cache** | Questions that come back in nearly the same words | Doesn't help with new wordings, and "similar enough" is usually a guess |
 | **Batch APIs** | Work that can wait for hours | Doesn't help while a user is waiting |
 | **Fine-tuning your own small model** | High volume, with people to look after it | You collect the data, train, host, monitor and retrain |
 | **ThinkLess** | Small decisions you make again and again | Doesn't help with writing, and needs enough traffic to learn from |
 
-You could think of ThinkLess as the fine-tuning row with the work taken out. It collects
-the examples from your normal traffic, trains a small model for each question, tests it
-against your LLM before using it, and keeps testing it afterwards.
+ThinkLess does a lighter version of the fine-tuning row for you. It collects examples from your
+normal traffic, trains a small, simple classifier for each question, tests it against your LLM
+before using it, and keeps testing it afterwards. A fine-tuned model can handle subtler questions.
+This one needs no GPU and nobody to look after it.
 
 ## What we measured
 
@@ -100,16 +101,17 @@ fell by 26%, with no change in accuracy. That includes the first 5,000 calls, wh
 ThinkLess was still learning and answered nothing. Over the last 500 calls it was
 handling 44% of them.
 
-On another task, judging whether comments are toxic, the saving was zero, because the LLM
-wasn't consistent enough to learn from. [Both results in full](../habits.md#results).
+On another task, judging whether comments are toxic, the saving was zero, because ThinkLess
+could not predict the LLM's answers well enough. [Both results in full](../habits.md#results).
 
 ## Cost is not the only reason
 
 - **Speed.** A local answer takes about 4 milliseconds through the OpenAI SDK. When three
   decisions come before every reply, your users feel the difference.
 - **Rate limits.** A call you don't make doesn't count against your quota.
-- **Outages.** When your provider is down, the questions ThinkLess has already learned
-  still get answers, apart from the few picked for a random check.
+- **Outages.** When your provider is down, the messages ThinkLess is sure about still get
+  answers. The ones it would have passed to your LLM still fail, and so do the few picked for a
+  random check.
 - **Privacy.** A message answered on your machine isn't sent to the provider. (While
   ThinkLess is learning, and for the random checks, messages go to your LLM as they do
   today.)

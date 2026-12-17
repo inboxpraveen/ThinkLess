@@ -43,7 +43,7 @@ covers the details.
 ## If you are building one now
 
 With no history to learn from, write the questions down. Rules catch the obvious
-messages, and small models on your own machine handle the rest:
+messages, and small local models handle the rest:
 
 ```python
 from thinkless import Choice, Engine, Extract, YesNo
@@ -88,13 +88,16 @@ LLM making every decision, and once with rules and small models going first.
 
 - It solved at least as many tickets with all four hosted LLMs.
 - The LLM bill was 40 to 44% lower.
-- Time spent on decisions fell by 35 to 55%.
+- Decisions took 35 to 55% less time, which made the typical full response 9 to 27% faster.
+
+The LLM-only version already asked all its questions in one prompt, so these are not savings from
+fixing a wasteful bot.
 
 The tickets are synthetic and there are only 53, so treat this as a sign that the
 approach works and not as a forecast for your inbox. The
 [benchmarks](../benchmarks.md) page has the details.
 
-You can try that agent yourself (it downloads the local models the first time):
+You can try that agent yourself (the first run downloads about 5 GB of local models):
 
 ```bash
 pip install "thinkless[local]"
