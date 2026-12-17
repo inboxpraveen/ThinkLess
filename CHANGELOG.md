@@ -30,6 +30,9 @@ All notable changes are recorded here. The format follows
 - `trace ls` and `trace view` show the newest traces when several processes
   write to one directory, and `trace ls` prints the ids that
   `trace show --trace` takes.
+- A few bad inputs side by side in a `decide_batch` no longer open the circuit
+  of a model that answers the others.
+- An input that runs out of GPU memory frees it before the next one is asked.
 - `SystemOne(client=..., timeout=...)` applies `timeout` to the client that was
   passed in, with or without a deadline. Without `timeout`, the client's own
   limits hold.
