@@ -1,11 +1,6 @@
 # Sources and licenses of the task files
 
-The files in this directory are samples of public datasets, redistributed under
-their licenses. Each was changed in the same ways: rows were sampled with a fixed
-seed, labels were renamed to readable text (underscores become spaces), and
-records were reformatted as JSON Lines with an `id`, a `state`, a `label` and a
-`source` pointing back to the original row. Task-specific changes are listed
-below. The ThinkLess license does not apply to these files; each keeps its own.
+The files in this directory are samples of public datasets, redistributed under their licenses. Each was changed in the same ways: rows were sampled with a fixed seed, labels were renamed to readable text (underscores become spaces), and records were reformatted as JSON Lines with an `id`, a `state`, a `label` and a `source` pointing back to the original row. Task-specific changes are listed below. The ThinkLess license does not apply to these files; each keeps its own.
 
 ## banking77
 
@@ -63,5 +58,4 @@ below. The ThinkLess license does not apply to these files; each keeps its own.
 - Citation: Derczynski et al., Results of the WNUT2017 Shared Task on Novel and Emerging Entity Recognition, 2017
 - Changes: Rows with at most one entity of each type; four in five rows mention at least one entity. Tokens are joined with spaces, as in the source.
 
-Civil Comments contains offensive language, and the jailbreak prompts try to
-make assistants misbehave. Both are included because detecting them is the task.
+Civil Comments contains offensive language, and the jailbreak prompts try to make assistants misbehave. Both are included because detecting them is the task.

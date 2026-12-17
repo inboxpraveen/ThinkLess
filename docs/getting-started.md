@@ -4,13 +4,10 @@ description: Install ThinkLess and make your first local decision in a few minut
 
 # Getting started
 
-There are two ways to begin, and the right one depends on whether your app is already
-talking to an LLM.
+There are two ways to begin, and the right one depends on whether your app is already talking to an LLM.
 
-- **It is.** Wrap the client, and ThinkLess learns from the answers you already get.
-  That is the first section, and it may be all you need.
-- **It isn't yet,** or you want to decide yourself what answers each question. Skip to
-  [Write the questions yourself](#write-the-questions-yourself).
+- **It is.** Wrap the client, and ThinkLess learns from the answers you already get. That is the first section, and it may be all you need.
+- **It isn't yet,** or you want to decide yourself what answers each question. Skip to [Write the questions yourself](#write-the-questions-yourself).
 
 You need Python 3.10 or newer.
 
@@ -20,8 +17,7 @@ pip install thinkless
 
 ## Learn from the LLM you already use
 
-To see the whole process before touching your own code, run the demo. It works offline
-and takes about a second:
+To see the whole process before touching your own code, run the demo. It works offline and takes about a second:
 
 ```bash
 thinkless habits demo
@@ -36,22 +32,17 @@ from thinkless import habits
 client = habits.wrap(OpenAI())
 ```
 
-Use `client` as you always have. At first every call still goes to your LLM. Check on
-progress whenever you like:
+Use `client` as you always have. At first every call still goes to your LLM. Check on progress whenever you like:
 
 ```bash
 thinkless habits status
 ```
 
-A question that comes up often, and that your LLM answers consistently, is usually ready
-after somewhere between a few hundred and a few thousand calls. Until then nothing about
-your app changes. [Habits](habits.md) covers the other SDKs, the proxy for other
-languages, and how to roll it out gradually.
+A question that comes up often, and that your LLM answers consistently, is usually ready after somewhere between a few hundred and a few thousand calls. Until then nothing about your app changes. [Habits](habits.md) covers the other SDKs, the proxy for other languages, and how to roll it out gradually.
 
 ## Write the questions yourself
 
-A question is a sentence and the answers you will accept. An engine is the list of things
-that may answer it, cheapest first.
+A question is a sentence and the answers you will accept. An engine is the list of things that may answer it, cheapest first.
 
 Start with rules alone. This needs nothing beyond the basic install:
 
@@ -85,9 +76,7 @@ No rule covers the second message, so ThinkLess says it doesn't know.
 
 ### Add a small model
 
-A small local model understands wordings you didn't think of. Install the local models
-(this brings in PyTorch; for a graphics card, see
-[Installation](guides/installation.md#local-models-install-pytorch-first)):
+A small local model understands wordings you didn't think of. Install the local models (this brings in PyTorch; for a graphics card, see [Installation](guides/installation.md#local-models-install-pytorch-first)):
 
 ```bash
 pip install "thinkless[local]"
@@ -102,14 +91,11 @@ answer = engine.decide("Has my parcel left yet?", TOPIC)
 print(answer.value, round(answer.confidence, 2), answer.provider)
 ```
 
-The model is downloaded the first time, about 0.8 GB. After that everything stays on your
-machine.
+The model is downloaded the first time, about 0.8 GB. After that everything stays on your machine.
 
 ### Add an LLM for the hard ones
 
-Put an LLM last, and it only sees what the others were unsure about. Any hosted or local
-model will do. This one goes through OpenRouter: run `pip install "thinkless[openai]"`, put
-`OPENROUTER_API_KEY=...` in a file named `.env`, and then:
+Put an LLM last, and it only sees what the others were unsure about. Any hosted or local model will do. This one goes through OpenRouter: run `pip install "thinkless[openai]"`, put `OPENROUTER_API_KEY=...` in a file named `.env`, and then:
 
 ```python
 from thinkless import load_env
@@ -125,15 +111,11 @@ from thinkless.providers import LLMDecider
 engine = Engine([rules, GLiNER(), LLMDecider(llm)], llm=llm, threshold=0.8)
 ```
 
-`threshold` is how sure an answer must be before ThinkLess accepts it. 0.8 is a fair place
-to start, and [calibration](guides/calibration.md) finds the right number from your own
-examples. [LLM backends](guides/llm-backends.md) lists the other options, including models
-that run on your machine.
+`threshold` is how sure an answer must be before ThinkLess accepts it. 0.8 is a fair place to start, and [calibration](guides/calibration.md) finds the right number from your own examples. [LLM backends](guides/llm-backends.md) lists the other options, including models that run on your machine.
 
 ### Ask several things at once
 
-Most messages need more than one answer. Ask together, and each model is called once for all
-the questions it can handle:
+Most messages need more than one answer. Ask together, and each model is called once for all the questions it can handle:
 
 ```python
 from thinkless import Extract, YesNo
@@ -162,8 +144,7 @@ elif not answers["topic"].accepted:
     print("ask a person")
 ```
 
-`is_()` is true only for an answer that cleared the threshold. A doubtful "refund" never
-starts a refund.
+`is_()` is true only for an answer that cleared the threshold. A doubtful "refund" never starts a refund.
 
 ## See what happened
 
@@ -185,16 +166,14 @@ thinkless trace view
 
 ## Try a complete agent
 
-ThinkLess includes a support agent for a made-up shop, with 53 test tickets. It runs entirely on local
-models, and the first run downloads about 5 GB of them:
+ThinkLess includes a support agent for a made-up shop, with 53 test tickets. It runs entirely on local models, and the first run downloads about 5 GB of them:
 
 ```bash
 thinkless demo --ticket T-016
 thinkless demo --message "Where is order 2290?" --customer C-1007
 ```
 
-[The support agent](guides/support-agent.md) explains how it is built, and you can copy its
-structure.
+[The support agent](guides/support-agent.md) explains how it is built, and you can copy its structure.
 
 ## Next
 

@@ -60,6 +60,7 @@ nav:
       - Confidence and thresholds: concepts/confidence.md
       - The engine and the cascade: concepts/cascade.md
       - Tracing: concepts/tracing.md
+      - Habits in detail: habits-details.md
   - Guides:
       - The support agent: guides/support-agent.md
       - Choosing thresholds from data: guides/calibration.md

@@ -4,21 +4,14 @@ description: What ThinkLess can do today, what is being worked on next, and what
 
 # Roadmap
 
-Plans change with what people build. If something here matters to you, or something is
-missing, tell us in [Discussions](https://github.com/inboxpraveen/ThinkLess/discussions).
+Plans change with what people build. If something here matters to you, or something is missing, tell us in [Discussions](https://github.com/inboxpraveen/ThinkLess/discussions).
 
 ## Next
 
-- **Useful from the first day.** Habits has to watch a few hundred calls before it can help.
-  Starting from models that already understand language, such as GLiNER or Laya, could
-  shorten that wait. They would have to pass the same tests.
-- **Better at subtle questions.** Today's learned models look at words and parts of words. An
-  optional, stronger kind would be used only where it measurably does better.
-- **More models on the [decision benchmark](decision-benchmark/index.md).** Jev and other
-  hosted decision models, large LLMs for reference, and more Hugging Face classifiers.
-  Later versions should add more languages and multi-turn conversations.
-- **Live tests against more providers.** Gemini, Bedrock, Jev and the Anthropic SDK are tested
-  against recorded or simulated responses, and not yet in the published benchmarks.
+- **Useful from the first day.** Habits has to watch a few hundred calls before it can help. Starting from models that already understand language, such as GLiNER or Laya, could shorten that wait. They would have to pass the same tests.
+- **Better at subtle questions.** Today's learned models look at words and parts of words. An optional, stronger kind would be used only where it measurably does better.
+- **More models on the [decision benchmark](decision-benchmark/index.md).** Jev and other hosted decision models, large LLMs for reference, and more Hugging Face classifiers. Later versions should add more languages and multi-turn conversations.
+- **Live tests against more providers.** Gemini, Bedrock, Jev and the Anthropic SDK are tested against recorded or simulated responses, and not yet in the published benchmarks.
 
 ## Later
 

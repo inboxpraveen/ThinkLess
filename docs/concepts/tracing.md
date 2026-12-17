@@ -4,12 +4,9 @@ description: "See what your AI app decided, which model decided it, how sure it 
 
 # Tracing
 
-"Why did the bot do that?" is hard to answer when the decision was made inside a prompt. A trace
-gives you something to look at. For each ticket or request, it records what was decided, who
-decided it, how sure they were, what it cost and where the time went.
+"Why did the bot do that?" is hard to answer when the decision was made inside a prompt. A trace gives you something to look at. For each ticket or request, it records what was decided, who decided it, how sure they were, what it cost and where the time went.
 
-To look at some right away, run `thinkless trace view` after any traced run. A trace is a tree of
-*spans*, one for each step.
+To look at some right away, run `thinkless trace view` after any traced run. A trace is a tree of *spans*, one for each step.
 
 ## Spans
 
@@ -23,8 +20,7 @@ To look at some right away, run `thinkless trace view` after any traced run. A t
 | `tool` | `@thinkless.tool` | tool | Arguments and result |
 | `rule` | `engine.rule(name, value)` | rule | A deterministic check made in application code |
 
-Span ids are W3C Trace Context compatible (128-bit trace ids, 64-bit span
-ids), so they map directly onto OpenTelemetry.
+Span ids are W3C Trace Context compatible (128-bit trace ids, 64-bit span ids), so they map directly onto OpenTelemetry.
 
 ## Setting up a tracer
 
@@ -42,9 +38,7 @@ with engine.run("support_ticket", ticket_id=ticket["id"], mode="hybrid") as run:
 print(run.summary())
 ```
 
-`engine.run()` returns a handle whose `summary()` gives a `TraceSummary` for
-that run: LLM calls, decisions by plane, escalations, tokens, cost and time by
-plane.
+`engine.run()` returns a handle whose `summary()` gives a `TraceSummary` for that run: LLM calls, decisions by plane, escalations, tokens, cost and time by plane.
 
 ## Sinks
 
@@ -56,26 +50,15 @@ plane.
 | `ConsoleSink()` | Prints each finished trace as a tree in the terminal. |
 | `OTelSink(tracer_provider)` | Mirrors spans into OpenTelemetry. Requires the `otel` extra. |
 
-A sink is any object with optional `on_start(span)`, `on_end(span)`, `flush()`
-and `close()` methods. Sink failures are logged and never reach application
-code: tracing must not take the agent down.
+A sink is any object with optional `on_start(span)`, `on_end(span)`, `flush()` and `close()` methods. Sink failures are logged and never reach application code: tracing must not take the agent down.
 
 ## Content capture and privacy
 
-With `capture_content=True` (the default, `THINKLESS_CAPTURE_CONTENT`), traces
-include the run input, decision states, prompts, completions, extracted values
-and tool arguments and results. That is what makes a trace useful for
-debugging, and also what makes it sensitive.
+With `capture_content=True` (the default, `THINKLESS_CAPTURE_CONTENT`), traces include the run input, decision states, prompts, completions, extracted values and tool arguments and results. That is what makes a trace useful for debugging, and also what makes it sensitive.
 
-With `capture_content=False`, those fields are replaced by `[redacted]`, while
-structure, timings, labels, confidences and token counts are kept. Choice
-labels and yes/no values come from your question definitions, not from user
-input, so they are always recorded; extracted field values are treated as user
-content.
+With `capture_content=False`, those fields are replaced by `[redacted]`, while structure, timings, labels, confidences and token counts are kept. Choice labels and yes/no values come from your question definitions, not from user input, so they are always recorded; extracted field values are treated as user content.
 
-`OTelSink` drops content attributes by default even when the tracer captures
-them, because telemetry backends are often shared more widely than local audit
-files. Pass `include_content=True` to export them.
+`OTelSink` drops content attributes by default even when the tracer captures them, because telemetry backends are often shared more widely than local audit files. Pass `include_content=True` to export them.
 
 ## OpenTelemetry
 
@@ -92,12 +75,7 @@ provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter()))
 tracer = Tracer([OTelSink(provider)])
 ```
 
-Spans are named `<kind> <name>`, carry their ThinkLess fields as
-`thinkless.*` attributes, and generation spans carry the GenAI semantic
-convention attributes (`gen_ai.operation.name`, `gen_ai.request.model`,
-`gen_ai.provider.name`, `gen_ai.usage.input_tokens`,
-`gen_ai.usage.output_tokens`). Any OTLP backend works: Jaeger, Grafana Tempo,
-Honeycomb, Langfuse, Arize Phoenix and others.
+Spans are named `<kind> <name>`, carry their ThinkLess fields as `thinkless.*` attributes, and generation spans carry the GenAI semantic convention attributes (`gen_ai.operation.name`, `gen_ai.request.model`, `gen_ai.provider.name`, `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`). Any OTLP backend works: Jaeger, Grafana Tempo, Honeycomb, Langfuse, Arize Phoenix and others.
 
 ## The viewer
 
@@ -106,11 +84,7 @@ thinkless trace view                  # every trace under THINKLESS_TRACE_DIR
 thinkless trace view path/to/traces --out report.html --no-open
 ```
 
-The viewer is a single HTML file with the data embedded and no external
-requests. It shows a per-mode comparison when traces carry a `mode`
-attribute, a filterable run list, and for each run a waterfall colored by
-plane with the decisions of every `decide` span inline. Clicking a span shows
-its attributes, prompt and completion.
+The viewer is a single HTML file with the data embedded and no external requests. It shows a per-mode comparison when traces carry a `mode` attribute, a filterable run list, and for each run a waterfall colored by plane with the decisions of every `decide` span inline. Clicking a span shows its attributes, prompt and completion.
 
 From the terminal:
 
@@ -119,13 +93,8 @@ thinkless trace ls
 thinkless trace show .thinkless/traces/demo/20260925T044421Z_support_ticket_1a2b3c4d.jsonl
 ```
 
-A `RollingJSONLSink` file holds many traces: `trace show` prints the newest, or
-the one whose id starts with `--trace`. `trace ls` lists the ids.
+A `RollingJSONLSink` file holds many traces: `trace show` prints the newest, or the one whose id starts with `--trace`. `trace ls` lists the ids.
 
 ## Cost
 
-Attempt and generation spans carry `cost_usd`, computed from token usage and a
-price table (`thinkless/data/pricing.toml`, overridable with
-`THINKLESS_PRICING`). Local models cost 0. Hosted models without a price entry
-are recorded with `cost_known=false` rather than a guessed number. Prices
-change; the bundled table lists its source and date for every entry.
+Attempt and generation spans carry `cost_usd`, computed from token usage and a price table (`thinkless/data/pricing.toml`, overridable with `THINKLESS_PRICING`). Local models cost 0. Hosted models without a price entry are recorded with `cost_known=false` rather than a guessed number. Prices change; the bundled table lists its source and date for every entry.

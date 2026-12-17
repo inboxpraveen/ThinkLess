@@ -4,24 +4,15 @@ description: "A walkthrough of the complete customer support agent that comes wi
 
 # The support agent
 
-Cobalt Market is a shop that doesn't exist, but its customers will look familiar. They are
-charged twice, they lose parcels, they ask for a manager, and now and then one tries to talk the
-bot into a refund.
+Cobalt Market is a shop that doesn't exist, but its customers will look familiar. They are charged twice, they lose parcels, they ask for a manager, and now and then one tries to talk the bot into a refund.
 
-ThinkLess comes with a complete support agent for this shop, so you can see how the pieces fit
-together in something realistic. It is also what our [benchmarks](../benchmarks.md) run. The code
-is in `thinkless.demo.support`, and `thinkless demo` works once the local models are installed
-(`pip install "thinkless[local]"`).
+ThinkLess comes with a complete support agent for this shop, so you can see how the pieces fit together in something realistic. It is also what our [benchmarks](../benchmarks.md) run. The code is in `thinkless.demo.support`, and `thinkless demo` works once the local models are installed (`pip install "thinkless[local]"`).
 
 ## What it handles
 
-A ticket is a subject, a message and the signed-in customer id. The agent can
-issue refunds for duplicate charges, report order status, cancel memberships,
-answer questions from a small help center, and hand anything else to the
-right human queue. 53 labeled tickets cover every path, including the hard
-cases: order numbers written in ways a regex misses, a customer asking about
-someone else's order, prompt injection attempts, explicit requests for a
-person, signed-out users, and tickets in Spanish and German.
+A ticket is a subject, a message and the customer's id. The agent can refund duplicate charges, report order status, cancel memberships, answer questions from a small help center, and hand anything else to the right people.
+
+The 53 labeled tickets include the hard cases: order numbers a regex misses, a customer asking about someone else's order, prompt injection attempts, requests for a person, signed-out users, and tickets in Spanish and German.
 
 ## The flow
 
@@ -40,14 +31,11 @@ reply          generate    two to four sentences from the established facts
                rule        every amount and id in the reply is backed by the facts
 ```
 
-The code is ordinary Python in `agent.py`. The decision plane is whatever
-engine the agent is given, which is what lets the benchmark run the same agent
-three ways.
+The code is ordinary Python in `agent.py`. The decision plane is whatever engine the agent is given, which is what lets the benchmark run the same agent three ways.
 
 ## Decisions versus rules
 
-The agent draws a hard line between what a model may decide and what code
-decides:
+The agent draws a hard line between what a model may decide and what code decides:
 
 | Models decide | Code decides |
 |---|---|
@@ -58,24 +46,17 @@ decides:
 | Which order they mean | |
 | Whether a help article answers the question | |
 
-The models never authorize anything. A model saying `refund_duplicate_charge`
-only selects the refund workflow; the refund itself happens only when the
-payment records show a duplicate.
+The models never authorize anything. A model saying `refund_duplicate_charge` only selects the refund workflow; the refund itself happens only when the payment records show a duplicate.
 
 ## Handling uncertainty
 
-- An intent below threshold goes to a person (`escalate_triage`) rather than
-  a guess.
-- Only a confident injection answer routes to the security queue. An unsure
-  answer that leans yes still fails closed: the ticket's priority rises, the
-  trace records `injection_suspected`, and automatic refunds are blocked.
-- Urgency and churn risk only set priority, so their thresholds are low (0.2
-  and 0.5).
+- An intent below threshold goes to a person (`escalate_triage`) rather than a guess.
+- Only a confident injection answer routes to the security queue. An unsure answer that leans yes still fails closed: the ticket's priority rises, the trace records `injection_suspected`, and automatic refunds are blocked.
+- Urgency and churn risk only set priority, so their thresholds are low (0.2 and 0.5).
 
 ## Thresholds
 
-Routing questions use per-provider thresholds calibrated on a separate labeled
-set; see [calibration](calibration.md) for the method and the numbers.
+Routing questions use per-provider thresholds calibrated on a separate labeled set; see [calibration](calibration.md) for the method and the numbers.
 
 ## Running it
 
@@ -103,7 +84,4 @@ print(summary.llm_calls, summary.decisions_by_plane)
 
 ## Adapting it
 
-To build your own agent from it, keep the structure and replace the parts:
-the questions in `questions.py`, the tools in `world.py`, and the routing in
-`agent.py`. Then write a calibration set for your questions before choosing
-thresholds.
+To build your own agent from it, keep the structure and replace the parts: the questions in `questions.py`, the tools in `world.py`, and the routing in `agent.py`. Then write a calibration set for your questions before choosing thresholds.

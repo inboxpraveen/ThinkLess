@@ -1,0 +1,76 @@
+---
+description: "The tests a learned model has to pass, what the 97% agreement covers and what it doesn't, and the full results behind Habits."
+---
+
+# Habits in detail
+
+This page is for readers who want to check the method before trusting it. To use Habits, you only need the [Habits](habits.md) page.
+
+## The tests
+
+A student goes through three checks.
+
+1. **The gate, on past calls.** Each learning round tests a new student. Candidate thresholds are tested in a fixed sequence on cross-fitted calls (each call scored by a student that never saw it), and the round keeps the least selective threshold at which the one-sided Clopper-Pearson lower bound on agreement stays at or above the target. Within one round, the chance of passing a threshold whose true agreement is below 97% is at most 5%.
+2. **Probation, on new calls.** Rounds repeat, so a marginal student could pass one by luck. Passing the gate therefore only starts a probation. The student answers new calls in shadow while the LLM keeps answering them, and the next round tests it once on the first 394 of those calls (at the default settings). The number is fixed in advance, and those calls were never used before.
+
+   If the LLM refuses or returns something unusable where the student would have answered, that counts as a disagreement, here and in live audits. Failed requests and interrupted streams are left out, since there is nothing to compare.
+3. **Audits, for as long as it serves.** A random share of live answers is compared with the LLM, and the site is suspended when the upper bound on agreement falls below the target. This catches a student whose traffic has changed, and one that should not have passed.
+
+   A newer student that replaces a serving one passes only the gate, without a second probation, because the site has already shown that it can be learned. Its audit window starts again.
+
+`confirm_calls` sets the size of the probation test; `confirm_calls=0` skips probation, for decisions where a single gate is enough. Raising the agreement target or confidence level during learning requires sites to qualify again under the new settings. Use the same settings on all workers that learn or audit the plan.
+
+What that covers, and what it does not:
+
+- **It is agreement with your LLM, not correctness.** When the LLM is wrong, a student that agrees with it is wrong too. On the replays below, accuracy against the true labels moved by the disagreement rate or less.
+- **It holds for traffic like the traffic it was measured on.** When your inputs change, audits notice and the site is suspended; the bound itself says nothing about inputs it has never seen.
+- **It is measured on students trained on four fifths of the calls.** The student that serves is trained on all of them, which usually makes it slightly better than the measurement.
+- **The whole answer counts.** A call with three fields agrees only when all three match.
+
+The target and confidence are settings: `Habits(target=0.99, confidence=0.99)`, or `thinkless habits learn --target 0.99 --confidence 0.99`. A stricter target needs more calls before a site is switched on.
+
+## How an offline replay works
+
+Use a log where the LLM answered every request, preferably from before deployment or from `mode="record"`. Local answers cannot tell you what the LLM would have said. Replay excludes them, so a log from an active site can overrepresent hard cases.
+
+```bash
+thinkless habits replay logs/
+thinkless habits replay logs/ --train-fraction 0.6 --price my-model=1,4 --json
+```
+
+Replay trains once on the first half by default. It discovers sites and chooses thresholds on that part alone, using the usual per-site training limits. When every call has a readable timestamp it sorts by time. Otherwise it uses input order, with files sorted by name within each directory. Put earlier logs first. Keep repeated exports out of the sample.
+
+On the remaining calls each qualifying student enters probation. The first 394 confident predictions at default settings must pass before the next eligible call can be local. A failed probation stays failed for this run. Audits use the normal 5% sample with a fixed seed and can suspend a site. Unmatched calls, probation, audits and fallbacks stay in the evaluation denominator. A single snapshot can yield zero savings even when periodic retraining would eventually activate a site.
+
+Agreement compares local answers to the recorded LLM. Check accuracy on human labels separately. Savings sum the original LLM cost of those local answers only, excluding local compute. A missing price on any such answer makes savings unavailable. Token rates are USD per million input and output tokens and require recorded usage. The JSON report includes site ids and counts, without prompts or answers. Replay reads the sample into memory and uses a temporary directory for its plan and models. It makes no network calls and leaves the live plan alone.
+
+## Full results
+
+The replays in `benchmarks/habits/` send real inputs through the OpenAI SDK with Habits under it. A stand-in replies with the answer a real model gave for each input, so every local answer can be checked against what the LLM would have said. The stand-in reports the tokens and cost the real model was billed.
+
+Each stream has two teachers. Qwen 3.7 Flash's recorded answers (through OpenRouter, temperature 0, reasoning off, the options listed in the prompt) are the production case. The dataset's own labels are a teacher that never contradicts itself, which shows how far a stream can go. Every setting is the default: 97% target at 95% confidence, probation on 394 new calls, 5% audits, and a learning round every 500 calls.
+
+| Stream | Teacher | Calls | Predictability | First local answer at call | Answered locally, whole stream | Answered locally, last 500 calls | Local answers matching the teacher | Accuracy vs labels, teacher alone to with Habits | Suspensions |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Banking77, 77 intents | Qwen 3.7 Flash | 13,083 | 79.9% | 5,014 | **26.3%** | 43.6% | 98.3% | 73.2% to 73.2% | 0 |
+| Banking77, 77 intents | dataset labels | 13,083 | 83.5% | 4,502 | **43.2%** | 66.8% | 98.2% | 100.0% to 99.2% | 0 |
+| Civil Comments, is it toxic | Qwen 3.7 Flash | 10,000 | 80.2% | never | **0.0%** | 0.0% | n/a | 82.2% to 82.2% | 0 |
+| Civil Comments, is it toxic | dataset labels | 10,000 | 91.7% | 6,001 | **18.7%** | 56.2% | 98.2% | 100.0% to 99.7% | 0 |
+
+- **Routing 77 banking intents with Qwen.** After probation, the site started answering at call 5,014. It answered 26.3% of the 13,083 calls locally, and 43.6% of the last 500; 98.3% of its answers matched what Qwen said. Accuracy against the dataset's labels stayed at 73.2%, and the billed LLM cost of the stream fell from $0.0975 to $0.0721, 26% less. 211 audits, no suspension.
+- **Judging toxicity with Qwen, ThinkLess declined.** A student trained on Qwen's answers matched its next ones 80.2% of the time, no better than always answering no (79.9%). One student passed the gate at call 7,500, at the edge of the bound, but never answered a call. When the stream ended it was still on probation with 111 of 116 new calls matching (95.7%), on track to fail. `thinkless habits learn` flags such a site as hard to predict.
+- **The same streams with a teacher that never contradicts itself** reach 43.2% and 18.7% of all calls (66.8% and 56.2% of the last 500), with 98.2% of local answers matching. The gap to the Qwen rows is how much harder Qwen's answers were to predict. How much ThinkLess can take over is bounded by how predictably your LLM answers a site, and ThinkLess measures that before it answers anything.
+- **At a few hundred calls, nothing is answered yet.** On the 500-row tasks of the [decision benchmark](decision-benchmark/index.md), with the answers Qwen gave in its benchmark run, jailbreak detection passed the gate after 200 calls and was on probation when the stream ended (88 of the first 89 shadow answers matched); the other sites need more traffic.
+
+| Task | Kind | Calls | Predictability | Status after the stream | Why |
+|---|---|---:|---:|---|---|
+| jailbreak | yes/no | 399 | 97.0% | probation | checking the student in shadow on new calls: 89 of 394 so far, 88 agreed with the LLM |
+| civil_comments | yes/no | 500 | 65.2% | learning | agreement with the LLM has not reached 97% at 95% confidence yet |
+| multiwoz | choice | 493 | 46.0% | learning | agreement with the LLM has not reached 97% at 95% confidence yet |
+| banking77 | choice | 499 | 52.8% | learning | agreement with the LLM has not reached 97% at 95% confidence yet |
+| clinc150 | choice | 500 | 39.6% | learning | agreement with the LLM has not reached 97% at 95% confidence yet |
+| massive | choice | 500 | 25.8% | learning | agreement with the LLM has not reached 97% at 95% confidence yet |
+| helpsteer2 | score | 500 | 51.6% | learning | agreement with the LLM has not reached 97% at 95% confidence yet |
+| wnut17 | extract | 500 | n/a | llm | the answers are free text |
+
+The replays, the recorded answers and the result files are in [`benchmarks/habits/`](https://github.com/inboxpraveen/ThinkLess/tree/main/benchmarks/habits); rerunning them costs nothing. Recording the Qwen answers cost $0.14 on OpenRouter.

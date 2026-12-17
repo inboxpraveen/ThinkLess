@@ -4,9 +4,7 @@ description: "Choice, Score, YesNo and Extract: how to ask for a decision so tha
 
 # Questions
 
-Instead of writing a prompt, you say what you want to know and which answers are allowed. That
-small change is what lets a one-line rule, a small local model or a large LLM answer the same
-question, with no change to the code that reads the answer.
+Instead of writing a prompt, you say what you want to know and which answers are allowed. That small change is what lets a one-line rule, a small local model or a large LLM answer the same question, with no change to the code that reads the answer.
 
 There are four kinds:
 
@@ -17,8 +15,7 @@ There are four kinds:
 | Yes or no | [`YesNo`](#yesno) | Is the customer asking for a person? |
 | Values from the text | [`Extract`](#extract) | What is the order number? |
 
-The first three follow the System One format that TypeSafe introduced for Jev, and that Kev,
-OpenJev and Laya also use.
+The first three follow the System One format that TypeSafe introduced for Jev, and that Kev, OpenJev and Laya also use.
 
 ## Choice
 
@@ -38,13 +35,9 @@ INTENT = Choice(
 )
 ```
 
-The decision value is the chosen label. `decision.probabilities` holds the
-full distribution when the provider has one.
+The decision value is the chosen label. `decision.probabilities` holds the full distribution when the provider has one.
 
-Options can also be a plain list of labels. Descriptions are worth writing:
-every provider, from GLiNER to an LLM, uses them to tell options apart. Write
-them the way you would brief a new teammate, and describe the boundary between
-similar options explicitly.
+Options can also be a plain list of labels. Descriptions are worth writing: every provider, from GLiNER to an LLM, uses them to tell options apart. Write them the way you would brief a new teammate, and describe the boundary between similar options explicitly.
 
 ## Score
 
@@ -56,8 +49,7 @@ from thinkless import Score
 URGENCY = Score("How urgent is the request?", name="urgency", levels=("low", "medium", "high"))
 ```
 
-The value is the expected level index as a float (for example `1.7`), and
-`decision.level` is the single most likely level.
+The value is the expected level index as a float (for example `1.7`), and `decision.level` is the single most likely level.
 
 ## YesNo
 
@@ -74,8 +66,7 @@ WANTS_HUMAN = YesNo(
 )
 ```
 
-`yes_means` and `no_means` are optional. They help most on questions whose
-boundary is subtle.
+`yes_means` and `no_means` are optional. They help most on questions whose boundary is subtle.
 
 ## Extract
 
@@ -91,10 +82,7 @@ ORDER = Extract(
 )
 ```
 
-The value is a dict of field values, with `None` for fields that were not
-found. Fields listed in `required` must be present for the answer to count as
-confident; a missing optional field is simply `None`. Extraction replaces one
-of the most common LLM calls in agents: turning a message into tool arguments.
+The value is a dict of field values, with `None` for fields that were not found. Fields listed in `required` must be present for the answer to count as confident; a missing optional field is simply `None`. Extraction replaces one of the most common LLM calls in agents: turning a message into tool arguments.
 
 ## Options shared by every question
 
@@ -112,20 +100,12 @@ Questions are immutable. Define them once, at module level, and reuse them.
 decisions = engine.decide_many(ticket, [INTENT, URGENCY, WANTS_HUMAN, ORDER])
 ```
 
-The questions travel through the cascade together. Each provider receives one
-call with every open question it supports, which is how System One models are
-designed to be used (one forward pass answers them all) and what keeps an
-LLM-only baseline fair: one prompt answers the whole batch.
+The questions travel through the cascade together. Each provider receives one call with every open question it supports, which is how System One models are designed to be used (one forward pass answers them all) and what keeps an LLM-only baseline fair: one prompt answers the whole batch.
 
 ## Writing questions that small models answer well
 
-- Ask about one thing. "Is the customer angry and asking for a refund?" is two
-  questions.
-- Name the population in the instructions: "the customer", "the message",
-  "the help article".
-- Prefer a `Choice` with an explicit `other` option over a set of yes/no
-  questions that could all be true.
-- Keep labels short and literal. The label is what your code switches on; the
-  description is where the nuance goes.
-- Measure, do not guess. [Calibration](../guides/calibration.md) tells you
-  whether a model can answer a question and at what threshold.
+- Ask about one thing. "Is the customer angry and asking for a refund?" is two questions.
+- Name the population in the instructions: "the customer", "the message", "the help article".
+- Prefer a `Choice` with an explicit `other` option over a set of yes/no questions that could all be true.
+- Keep labels short and literal. The label is what your code switches on; the description is where the nuance goes.
+- Measure, do not guess. [Calibration](../guides/calibration.md) tells you whether a model can answer a question and at what threshold.

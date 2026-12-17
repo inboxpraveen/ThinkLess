@@ -4,9 +4,7 @@ description: "Choose what answers your questions: rules, GLiNER, Laya, Hugging F
 
 # Providers
 
-A provider is anything that can answer a question: a rule, a small local model, a hosted model
-or an LLM. You list them in an engine, cheapest first, and ThinkLess works down the list until
-one is sure enough.
+A provider is anything that can answer a question: a rule, a small local model, a hosted model or an LLM. You list them in an engine, cheapest first, and ThinkLess works down the list until one is sure enough.
 
 | If you want | Use |
 |---|---|
@@ -22,8 +20,7 @@ If none of them fits, [writing your own](#writing-a-provider) takes one class.
 
 ## Rules
 
-Deterministic Python. The cheapest and most predictable provider, and the one
-that should come first in every cascade.
+Deterministic Python. The cheapest and most predictable provider, and the one that should come first in every cascade.
 
 ```python
 from thinkless.providers import Rules
@@ -37,15 +34,11 @@ def empty_message(state):
     return "other" if not state["message"].strip() else None
 ```
 
-A rule returns an answer to settle the question with confidence 1, or `None`
-to pass it on. Rules only claim questions they have been registered for. A
-rule that returns something invalid for the question (an unknown label, a
-non-bool for a yes/no) raises, which the engine records as a failed attempt.
+A rule returns an answer to settle the question with confidence 1, or `None` to pass it on. Rules only claim questions they have been registered for. A rule that returns something invalid for the question (an unknown label, a non-bool for a yes/no) raises, which the engine records as a failed attempt.
 
 ## GLiNER
 
-[GLiNER 2.5](https://github.com/fastino-ai/GLiNER2) by Fastino is a family of
-schema-driven encoders for classification and extraction, Apache 2.0.
+[GLiNER 2.5](https://github.com/fastino-ai/GLiNER2) by Fastino is a family of schema-driven encoders for classification and extraction, Apache 2.0.
 
 ```python
 from thinkless.providers import GLiNER
@@ -60,17 +53,11 @@ gliner = GLiNER("fastino/gliner2.5-base-v1", device="auto")
 | Checkpoints | `gliner2.5-small-v1` (74M), `gliner2.5-base-v1` (0.2B, default), `gliner2.5-multi-v1` (0.3B, multilingual) |
 | Measured latency | 16 ms per classification and 38 ms per extraction on an RTX 5060 laptop GPU; about 85 ms each on CPU |
 
-GLiNER scores every option independently; ThinkLess normalizes the scores
-into a distribution. All choice questions of one call share a forward pass,
-as do all extract questions. It reads the first 2,048 tokens of an input, about
-9,000 characters of English, because memory grows with the square of the
-length; `max_tokens=` changes that and `None` removes it. On Banking77 (77 intents) it was the most
-accurate provider in our [benchmarks](../benchmarks.md), ahead of a 1.7B LLM.
+GLiNER scores every option independently; ThinkLess normalizes the scores into a distribution. All choice questions of one call share a forward pass, as do all extract questions. It reads the first 2,048 tokens of an input, about 9,000 characters of English, because memory grows with the square of the length; `max_tokens=` changes that and `None` removes it. On Banking77 (77 intents) it was the most accurate provider in our [benchmarks](../benchmarks.md), ahead of a 1.7B LLM.
 
 ## Laya
 
-[Laya](https://github.com/NandhaKishorM/laya) by Convai Innovations is an
-open-weight, non-autoregressive System One model, Apache 2.0.
+[Laya](https://github.com/NandhaKishorM/laya) by Convai Innovations is an open-weight, non-autoregressive System One model, Apache 2.0.
 
 ```python
 from thinkless.providers import Laya
@@ -85,10 +72,7 @@ laya = Laya("convaiinnovations/laya", device="auto")
 | Checkpoints | `convaiinnovations/laya` (English, 421M); see the Laya project for multilingual and fine-tuned checkpoints |
 | Measured latency | 30 ms for three questions in one pass on an RTX 5060 laptop GPU; about 650 ms on CPU |
 
-Laya answers every question of a call in one forward pass. It is the only
-bundled local model for `Score` and `YesNo`. It is weaker on choices with many
-options: 35 percent on Banking77's 77 intents, which matches the Laya
-project's own report.
+Laya answers every question of a call in one forward pass. It is the only bundled local model for `Score` and `YesNo`. It is weaker on choices with many options: 35 percent on Banking77's 77 intents, which matches the Laya project's own report.
 
 ## SystemOne: Jev, Kev, OpenJev
 
@@ -108,15 +92,11 @@ kev = SystemOne.self_hosted("http://localhost:8009", name="kev", model="kev-late
 | Cost | Jev is priced at $0.042 per million input tokens with free output (TypeSafe, September 2026); self-hosted servers are recorded as free |
 | Retries | 429, 529, 5xx and connection errors, with exponential backoff that honors `Retry-After` |
 
-TypeSafe reports 70 to 500 ms per call for Jev. Kev and OpenJev need a large
-GPU to self-host (Kev-4B wants 32 GB).
+TypeSafe reports 70 to 500 ms per call for Jev. Kev and OpenJev need a large GPU to self-host (Kev-4B wants 32 GB).
 
 ## HFClassifier
 
-Any Hugging Face `text-classification` model, answering the questions it was
-trained for. A general decision model answers anything reasonably; a
-classifier trained for one narrow question usually answers that question much
-better.
+Any Hugging Face `text-classification` model, answering the questions it was trained for. A general decision model answers anything reasonably; a classifier trained for one narrow question usually answers that question much better.
 
 ```python
 from thinkless.providers import HFClassifier
@@ -138,20 +118,11 @@ sentiment = HFClassifier(
 | Answers | `Choice` and `YesNo`, only for the question names in `answers` |
 | Mapping | yes/no: the label that means yes; choice: option to model label |
 
-Put it in the cascade before the general models so it answers its questions
-first; it never claims any other question. Calibrate it on your own traffic
-before relying on it: the injection model above is a good example of why. It
-is widely used, and on customer support tickets it made confident mistakes
-(see the [production guide](production.md)).
+Put it in the cascade before the general models so it answers its questions first; it never claims any other question. Calibrate it on your own traffic before relying on it: the injection model above is a good example of why. It is widely used, and on customer support tickets it made confident mistakes (see the [production guide](production.md)).
 
 ## HFZeroShot
 
-A zero-shot natural language inference (NLI) model, answering any `Choice` or
-`YesNo` question without training. Each option becomes a hypothesis
-("This example is about a refund.") and the model scores how strongly the
-input entails it; the scores are softmaxed into a distribution over the
-options. It is a cheap, general baseline, and a useful second opinion beside
-a decision model.
+A zero-shot natural language inference (NLI) model, answering any `Choice` or `YesNo` question without training. Each option becomes a hypothesis ("This example is about a refund.") and the model scores how strongly the input entails it; the scores are softmaxed into a distribution over the options. It is a cheap, general baseline, and a useful second opinion beside a decision model.
 
 ```python
 from thinkless.providers import HFZeroShot
@@ -174,15 +145,11 @@ nli = HFZeroShot(
 | Hypotheses | choice: `template` filled with each option's description, or its label; yes/no: `yes_means`, or the instructions; `hypotheses` overrides either |
 | Cost | one forward pass per option, so a 77-option choice is 77 passes; the large model is slower and usually more accurate |
 
-Its results on the [decision benchmark](../decision-benchmark/leaderboard.md)
-use the default hypotheses with no tuning: the honest floor for a model that
-has never seen your questions. Write hypotheses for your own questions before
-judging it.
+Its results on the [decision benchmark](../decision-benchmark/leaderboard.md) use the default hypotheses with no tuning: the honest floor for a model that has never seen your questions. Write hypotheses for your own questions before judging it.
 
 ## LLMDecider
 
-Any `LLM` answering questions through a prompt, the way most agents make
-decisions today.
+Any `LLM` answering questions through a prompt, the way most agents make decisions today.
 
 ```python
 from thinkless.llm import AnthropicLLM
@@ -191,17 +158,11 @@ from thinkless.providers import LLMDecider
 decider = LLMDecider(AnthropicLLM("claude-haiku-4-5"))
 ```
 
-It answers every kind, including `Extract`, in one prompt per batch, and
-parses the reply leniently (code fences, trailing commas, label case and
-spacing). Invalid answers become abstentions. Its answers carry no
-probabilities, so the engine treats them as uncalibrated: accepted as the last
-word of a cascade by default.
+It answers every kind, including `Extract`, in one prompt per batch, and parses the reply leniently (code fences, trailing commas, label case and spacing). Invalid answers become abstentions. Its answers carry no probabilities, so the engine treats them as uncalibrated: accepted as the last word of a cascade by default.
 
 ### Confidence from token log probabilities
 
-Many hosted models can return, for every token they write, the most likely
-alternatives and their log probabilities. With `logprobs=`, `LLMDecider` asks
-for them and reads a probability for every option off the reply:
+Many hosted models can return, for every token they write, the most likely alternatives and their log probabilities. With `logprobs=`, `LLMDecider` asks for them and reads a probability for every option off the reply:
 
 ```python
 from thinkless.llm import OpenRouterLLM
@@ -210,37 +171,17 @@ qwen = OpenRouterLLM("qwen/qwen3.7-flash", reasoning={"enabled": False})
 decider = LLMDecider(qwen, logprobs=5)
 ```
 
-The option the model wrote gets the product of its tokens' probabilities;
-an alternative token that would have started another option gives that
-option its share. Choice, score and yes or no answers then carry a full
-distribution, and each extracted field a confidence. The decider counts as
-calibrated, so its answers are thresholded like any other provider's: a close
-call between two labels comes back `uncertain` instead of being trusted, and
-the decision benchmark reports its calibration error and coverage.
+The option the model wrote gets the product of its tokens' probabilities; an alternative token that would have started another option gives that option its share. Choice, score and yes or no answers then carry a full distribution, and each extracted field a confidence. The decider counts as calibrated, so its answers are thresholded like any other provider's: a close call between two labels comes back `uncertain` instead of being trusted, and the decision benchmark reports its calibration error and coverage.
 
-It needs a backend that returns log probabilities: OpenAI's Chat Completions,
-vLLM, and many OpenRouter models (OpenRouter lists `logprobs` among a model's
-supported parameters). Reasoning models generally do not, and Anthropic's API
-does not. Some hosts allow fewer alternatives than OpenAI's 20; the client
-reads the limit from the error and retries once at it. A reply that comes back
-without log probabilities has no confidence, is not accepted on its own, and
-is logged once as a warning.
+It needs a backend that returns log probabilities: OpenAI's Chat Completions, vLLM, and many OpenRouter models (OpenRouter lists `logprobs` among a model's supported parameters). Reasoning models generally do not, and Anthropic's API does not. Some hosts allow fewer alternatives than OpenAI's 20; the client reads the limit from the error and retries once at it. A reply that comes back without log probabilities has no confidence, is not accepted on its own, and is logged once as a warning.
 
-On the [decision benchmark](../decision-benchmark/leaderboard.md), Qwen 3.7
-Flash with `logprobs=5` gives the same answers as without it (accuracy within
-a point on the classification tasks, which is run-to-run noise for a hosted
-model; extraction moved from 48.8% to 45.8% between two runs months apart).
-What it gains is a confidence that is useful where the model is sure of
-itself: at a 95% accuracy target it answers
-100% of jailbreak prompts, 82% of CLINC150 and 59% of MASSIVE on its own. On
-fine-grained intents (Banking77, MultiWOZ) and on scores and extraction it is
-overconfident (calibration error 0.15 to 0.35), so no threshold reaches 95%
-there. Calibrate it on your own labels before relying on its numbers.
+On the [decision benchmark](../decision-benchmark/leaderboard.md), `logprobs=5` did not change how often Qwen 3.7 Flash was right. What it adds is a useful confidence: at a 95% accuracy target it could answer 100% of jailbreak prompts, 82% of CLINC150 and 59% of MASSIVE on its own.
+
+It is overconfident on fine-grained intents (Banking77, MultiWOZ), scores and extraction, where no threshold reaches 95%. Calibrate it on your own labels before relying on its numbers.
 
 ## Writing a provider
 
-Subclass `DecisionProvider`, declare what you answer, and return a
-`ProviderResult`:
+Subclass `DecisionProvider`, declare what you answer, and return a `ProviderResult`:
 
 ```python
 from typing import ClassVar
@@ -266,15 +207,9 @@ class SentimentProvider(DecisionProvider):
         return ProviderResult(answers={key: Answer(value=best, probabilities=scores) for key in questions})
 ```
 
-Return probabilities whenever you have them: that is what lets the engine
-threshold your answers consistently with every other provider. Return `None`
-for a question you cannot answer. Set `calibrated = False` on the class if your
-answers carry no meaningful confidence. Put slow setup in `warmup()` so the
-first request does not pay for it.
+Return probabilities whenever you have them: that is what lets the engine threshold your answers consistently with every other provider. Return `None` for a question you cannot answer. Set `calibrated = False` on the class if your answers carry no meaningful confidence. Put slow setup in `warmup()` so the first request does not pay for it.
 
-If the provider waits on a network, set `remote = True` on the class. The engine
-then stops waiting for it when the decision's deadline passes. Give its client
-the time that is left, so the request does not outlive the decision for long:
+If the provider waits on a network, set `remote = True` on the class. The engine then stops waiting for it when the decision's deadline passes. Give its client the time that is left, so the request does not outlive the decision for long:
 
 ```python
 from thinkless import remaining_s
@@ -283,6 +218,4 @@ left = remaining_s()                       # None without a deadline
 timeout = 10.0 if left is None else min(10.0, left)
 ```
 
-Any fine-tuned Hugging Face classifier can become a provider this way, which is
-often the best option for a narrow, high-volume question such as prompt
-injection or toxicity.
+Any fine-tuned Hugging Face classifier can become a provider this way, which is often the best option for a narrow, high-volume question such as prompt injection or toxicity.
