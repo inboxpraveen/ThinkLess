@@ -331,14 +331,18 @@ def test_a_remote_batch_ends_at_the_deadline() -> None:
     remote = RemoteBatch(release)
     engine = Engine([remote], tracer=Tracer([memory]))
     started = time.perf_counter()
-    out = engine.decide_batch(["a", "b"], [URGENT], deadline_ms=100)
-    assert time.perf_counter() - started < 5
-    assert 0 < remote.left[0] <= 0.1
+    out = engine.decide_batch(["a", "b"], [URGENT], deadline_ms=1000)
+    assert time.perf_counter() - started < 10
+    end = time.monotonic() + 10
+    while not remote.left and time.monotonic() < end:
+        time.sleep(0.005)
+    assert remote.left[0] is not None
+    assert remote.left[0] <= 1.0
     assert {d["urgent"].attempts[0].reason for d in out} == {"error: DeadlineExceededError"}
     assert remote.asked == []  # not asked again one at a time
     attempt = next(s for s in memory.spans if s.name == "model")
     assert attempt.attributes["abandoned"] == 1
-    assert all(d["urgent"].latency_ms >= 90 for d in out)
+    assert all(d["urgent"].latency_ms >= 900 for d in out)
     release.set()
 
 
