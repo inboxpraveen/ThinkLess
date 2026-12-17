@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import logging
 import os
+import ssl
 import threading
 import time
+from concurrent.futures import Future
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -91,6 +93,36 @@ def test_an_explicit_timeout_wins_over_the_clients() -> None:
         Engine([remote]).decide("x", URGENT, deadline_ms=20_000)
     assert [round(t["read"]) for t in seen] == [60, 20, 5, 5]
     assert [round(t["connect"]) for t in seen] == [10, 10, 5, 5]
+
+
+def test_a_clients_timeout_can_change_later() -> None:
+    seen = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        seen.append(request.extensions["timeout"]["read"])
+        return httpx.Response(200, json={"answers": {}})
+
+    client = httpx.Client(transport=httpx.MockTransport(answer), timeout=5)
+    remote = SystemOne.self_hosted("http://one", client=client)
+    client.timeout = 60
+    Engine([remote]).decide("x", URGENT)
+    Engine([remote]).decide("x", URGENT, deadline_ms=40_000)
+    assert [round(read) for read in seen] == [60, 40]
+
+
+def test_an_explicit_timeout_works_with_an_httpx2_client() -> None:
+    httpx2 = pytest.importorskip("httpx2")
+    seen = []
+
+    def answer(request):
+        seen.append(request.extensions["timeout"]["read"])
+        return httpx2.Response(200, json={"answers": {}})
+
+    client = httpx2.Client(transport=httpx2.MockTransport(answer))
+    remote = SystemOne.self_hosted("http://one", client=client, timeout=20.0)
+    Engine([remote], on_error="raise").decide("x", URGENT)
+    Engine([remote], on_error="raise").decide("x", URGENT, deadline_ms=10_000)
+    assert [round(read) for read in seen] == [20, 10]
 
 
 # ------------------------------------------------------------- a model is down
@@ -262,6 +294,13 @@ def test_a_rejected_trial_request_shows_the_provider_is_up(clock) -> None:
     assert not breaker.admit("p")
     breaker.record("p", _RejectedError())
     assert breaker.admit("p")
+    assert breaker.open_providers == []
+
+
+def test_bad_inputs_side_by_side_do_not_open_the_circuit() -> None:
+    model, breaker = Model(bad=lambda state: 100 <= state < 112), CircuitBreaker(failures=5)
+    out = Engine([model], breaker=breaker).decide_batch(list(range(1000)), [URGENT])
+    assert [i for i, d in enumerate(out) if not d["urgent"].accepted] == list(range(100, 112))
     assert breaker.open_providers == []
 
 
@@ -478,4 +517,56 @@ def test_the_proxy_reaches_local_upstreams_directly(
     client = made[0]
     direct = client._transport_for_url(httpx.URL(upstream)) is client._transport
     assert direct is not through_proxy
-    assert client.trust_env  # SSL_CERT_FILE still counts
+
+
+@pytest.mark.parametrize("setting", ["socks5://127.0.0.1:1080", "socks4://127.0.0.1:1080"])
+def test_a_local_upstream_does_not_need_a_usable_proxy(
+    tmp_path: Path, monkeypatch, setting: str
+) -> None:
+    pytest.importorskip("fastapi")
+    from thinkless.habits import Habits
+    from thinkless.habits.proxy import create_proxy
+
+    monkeypatch.setenv("ALL_PROXY", setting)
+    create_proxy("http://localhost:11434/v1", Habits(tmp_path, learn_every=None))
+
+
+def test_a_local_upstream_may_use_a_private_ca(tmp_path: Path, monkeypatch) -> None:
+    pytest.importorskip("fastapi")
+    from thinkless.habits import Habits
+    from thinkless.habits.proxy import create_proxy
+
+    broken = tmp_path / "corp.pem"
+    broken.write_text("not a certificate", encoding="utf-8")
+    monkeypatch.setenv("SSL_CERT_FILE", str(broken))
+    # Reading the file is what shows that it is used.
+    with pytest.raises(ssl.SSLError):
+        create_proxy("https://llm.internal/v1", Habits(tmp_path, learn_every=None))
+
+
+def test_running_out_of_memory_does_not_reach_the_next_caller() -> None:
+    held, seen = [], []
+    memory_error = type("OutOfMemoryError", (RuntimeError,), {})
+
+    class Tensors:
+        def __init__(self) -> None:
+            held.append(1)
+
+        def __del__(self) -> None:
+            held.pop()
+
+    class Small(FakeProvider):
+        def answer(self, state, questions):
+            seen.append(len(held))
+            if state == "huge":
+                tensors = Tensors()
+                raise memory_error(f"out of memory {bool(tensors)}")
+            return super().answer(state, questions)
+
+    wrapped = Batched(Small("model", {"urgent": yes_answer(0.99)}))
+    calls = [(state, {"urgent": URGENT}, Future()) for state in ("huge", "a", "b")]
+    wrapped._one_by_one(calls)
+    assert seen == [0, 0, 0]
+    assert isinstance(calls[0][2].exception(), memory_error)
+    assert calls[1][2].result().answers["urgent"].value is True
+    wrapped.close()

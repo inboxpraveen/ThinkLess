@@ -98,13 +98,10 @@ def create_proxy(
         library="httpx",
         transport=transport,
         # HTTP_PROXY and the system's proxy settings are for hosts outside: a
-        # corporate proxy cannot reach a model server on this machine. Only they
-        # are turned off; ``trust_env=False`` would also drop SSL_CERT_FILE.
-        mounts=(
-            dict.fromkeys(("http://", "https://", "all://"))
-            if _is_local(httpx.URL(base).host)
-            else None
-        ),
+        # corporate proxy cannot reach a model server on this machine.
+        trust_env=not _is_local(httpx.URL(base).host),
+        # Without trust_env the client would ignore SSL_CERT_FILE as well.
+        verify=httpx.create_ssl_context(),
         # An upstream that cannot be reached fails in seconds, as a 502.
         timeout=httpx.Timeout(timeout, connect=min(timeout, 10.0)),
     )

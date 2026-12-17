@@ -211,7 +211,14 @@ class Batched(DecisionProvider):
             try:
                 future.set_result(self.inner.answer(state, questions))
             except Exception as exc:
+                out_of_memory = is_out_of_memory(exc)
+                if out_of_memory:
+                    exc.__traceback__ = None  # it holds the call's tensors
                 future.set_exception(exc)
+            else:
+                continue
+            if out_of_memory:
+                release_memory()
 
     def _together(self, live: Sequence[Any]) -> None:
         try:

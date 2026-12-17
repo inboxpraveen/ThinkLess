@@ -86,13 +86,11 @@ class SystemOne(DecisionProvider):
         self._url = base_url.rstrip("/") + "/v1/systemone"
         self._api_key = api_key or (os.environ.get(api_key_env) if api_key_env else None)
         self._max_retries = max_retries
-        if timeout is None and client is not None:
-            self._timeout = client.timeout
-        else:
-            seconds = 30.0 if timeout is None else timeout
-            self._timeout = httpx.Timeout(seconds, connect=min(seconds, 10.0))
+        seconds = 30.0 if timeout is None else timeout
+        # Only a client that was passed in can have other limits than these.
+        self._override = None if client is None else timeout
         self._client = client or httpx.Client(
-            timeout=self._timeout,
+            timeout=httpx.Timeout(seconds, connect=min(seconds, 10.0)),
             limits=httpx.Limits(max_connections=1000, max_keepalive_connections=100),
         )
 
@@ -139,10 +137,9 @@ class SystemOne(DecisionProvider):
             if left is not None and left <= 0:
                 raise DeadlineExceededError("the deadline passed before the call was sent")
             bounded: dict[str, Any] = {}
-            if left is not None:
-                bounded["timeout"] = within(self._timeout, left)
-            elif self._timeout != self._client.timeout:
-                bounded["timeout"] = self._timeout
+            if left is not None or self._override is not None:
+                limits = self._limits()
+                bounded["timeout"] = limits if left is None else within(limits, left)
             try:
                 response = self._client.post(self._url, json=payload, headers=headers, **bounded)
             except httpx.TransportError as exc:
@@ -167,6 +164,13 @@ class SystemOne(DecisionProvider):
                 )
             time.sleep(delay)
             attempt += 1
+
+    def _limits(self) -> Any:
+        limits = self._client.timeout
+        if self._override is None:
+            return limits
+        # The client's own class: an httpx2 client does not take httpx's.
+        return type(limits)(self._override, connect=min(self._override, 10.0))
 
     @staticmethod
     def _backoff(attempt: int, retry_after: str | None) -> float:

@@ -1194,7 +1194,8 @@ class Engine:
                         raise DeadlineExceededError(f"{type(exc).__name__}: {exc}") from exc
                     raise
 
-        def one(position: int) -> _Call:
+        def one(position: int, blame: bool = True) -> _Call:
+            """Ask about one input. ``blame`` the provider for a failure, or the input."""
             item, asked = active[position]
             context = bool(self.escalation_context and provider.accepts_context and item.resolved)
             if stop_on_error.is_set():
@@ -1234,7 +1235,8 @@ class Engine:
                     call.error.__traceback__ = None  # it holds the call's tensors
                 release_memory()
             waited_s = time.perf_counter() - started
-            report(call.error, waited_s)
+            if blame or call.error is None or isinstance(call.error, DeadlineExceededError):
+                report(call.error, waited_s)
             call.elapsed = waited_s * 1000.0
             if meter is not None and meter.count:
                 call.cost, call.source, call.count = meter.cost, meter.source, meter.count
@@ -1341,9 +1343,12 @@ class Engine:
                 for position in waiting:
                     calls[position] = _Call(error=last)
                 break
+            # With an answer among the probes, the provider is up and the bad
+            # inputs are to blame: a few in a row must not open the circuit.
+            alive = any(calls[p].result is not None for p in probes)
             for position in chunk:
                 if position not in asked:
-                    calls[position] = one(position)
+                    calls[position] = one(position, blame=not alive)
                     if stop_on_error.is_set():
                         return calls
             done = set(chunk)
