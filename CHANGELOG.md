@@ -2,7 +2,9 @@
 
 All notable changes are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [semantic versioning](https://semver.org/).
 
-## 0.9.2 - 2026-12-17
+## 0.9.3 - 2026-12-17
+
+The same code as 0.9.1. Version 0.9.2 was tagged but never published, because its source archive was missing a page that one of the tests reads.
 
 ### Documentation
 
