@@ -100,13 +100,19 @@ class CircuitBreaker:
             circuit.trial = threading.get_ident()
             return True
 
-    def release(self, provider: str) -> None:
-        """Let the next caller try: this one's call ended without saying if the provider is up."""
+    def release(self, provider: str, waited_s: float = 0.0) -> None:
+        """End a trial that ran out of time, which does not say if the provider is up.
+
+        The next trial may start after ten times ``waited_s``, the time this one
+        lost, and after a cooldown at most. A caller in a hurry then holds nobody
+        back for long, and a provider that hangs does not cost every caller its
+        deadline.
+        """
         with self._lock:
             circuit = self._circuits.get(provider)
             if circuit is not None and circuit.trial == threading.get_ident():
                 circuit.trial = None
-                circuit.open_until = time.monotonic()
+                circuit.open_until = time.monotonic() + min(10 * waited_s, self.cooldown_s)
 
     def record(self, provider: str, error: BaseException | None = None) -> bool:
         """Count a finished call. Returns ``True`` when this one opened the circuit."""

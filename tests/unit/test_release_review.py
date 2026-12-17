@@ -77,6 +77,22 @@ def test_an_unreachable_host_is_tried_once_under_a_deadline() -> None:
     assert breaker.open_providers == ["systemone"]
 
 
+def test_an_explicit_timeout_wins_over_the_clients() -> None:
+    seen = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        seen.append(request.extensions["timeout"])
+        return httpx.Response(200, json={"answers": {}})
+
+    client = httpx.Client(transport=httpx.MockTransport(answer))  # 5 seconds each
+    for timeout in (60.0, None):
+        remote = SystemOne.self_hosted("http://one", client=client, timeout=timeout)
+        Engine([remote]).decide("x", URGENT)
+        Engine([remote]).decide("x", URGENT, deadline_ms=20_000)
+    assert [round(t["read"]) for t in seen] == [60, 20, 5, 5]
+    assert [round(t["connect"]) for t in seen] == [10, 10, 5, 5]
+
+
 # ------------------------------------------------------------- a model is down
 
 
@@ -106,24 +122,62 @@ def test_a_model_that_is_down_is_not_asked_about_every_input() -> None:
     out = Engine([model, backup]).decide_batch([f"s{i}" for i in range(1000)], [URGENT])
     assert {d["urgent"].provider for d in out} == {"backup"}
     assert {d["urgent"].attempts[0].reason for d in out} == {"error: ValueError"}
-    assert model.asked == [256, 1, 1, 1, 1, 1, 251]
+    assert model.asked == [256, *[1] * 16]
 
 
-@pytest.mark.parametrize("bad", [range(7), range(5), range(3, 18), [0, 4, 8, 12, 16]])
-def test_bad_inputs_next_to_each_other_do_not_fail_the_rest(bad) -> None:
-    out = Engine([Model(bad=lambda state: state in bad)]).decide_batch(list(range(20)), [URGENT])
+@pytest.mark.parametrize(
+    "bad",
+    [
+        range(256),  # a whole call of inputs that are too long, sorted first
+        range(300, 900),
+        [0, 4, 8, 12, 16, 17],
+        range(0, 1000, 2),
+        [999],
+        range(0, 1000, 63),
+    ],
+)
+def test_bad_inputs_fail_alone(bad) -> None:
+    model = Model(bad=lambda state: state in bad)
+    out = Engine([model]).decide_batch(list(range(1000)), [URGENT])
     assert [i for i, d in enumerate(out) if not d["urgent"].accepted] == list(bad)
 
 
-def test_bad_inputs_after_a_good_one_fail_alone() -> None:
-    model = Model(bad=lambda state: 1 <= state <= 12 or state == 400)
-    out = Engine([model]).decide_batch(list(range(600)), [URGENT])
-    assert [i for i, d in enumerate(out) if not d["urgent"].accepted] == [*range(1, 13), 400]
+def test_a_model_that_dies_halfway_is_noticed() -> None:
+    model = Model()
+    model.bad = lambda state: len(model.asked) > 1
+    out = Engine([model]).decide_batch(list(range(5000)), [URGENT])
+    assert sum(d["urgent"].accepted for d in out) == 256
+    assert len(model.asked) == 1 + 1 + 16
 
 
-@pytest.mark.parametrize("down", [True, False])
-def test_batched_callers_do_not_queue_behind_a_model_that_is_down(down: bool) -> None:
+def test_the_probes_respect_the_breaker() -> None:
+    model = Model(down=True)
+    breaker = CircuitBreaker(failures=5)
+    out = Engine([model], breaker=breaker).decide_batch(list(range(1000)), [URGENT])
+    assert model.asked == [256, 1, 1, 1, 1, 1]
+    reasons = [d["urgent"].attempts[0].reason for d in out]
+    assert reasons.count("error: ValueError") == 5
+    assert reasons.count("circuit_open") == 995
+
+
+def test_a_deadline_during_the_probes_is_reported_as_one() -> None:
+    model = Model(down=True)
+
+    def slow(states) -> None:
+        if len(states) == 1:
+            time.sleep(1.6)  # the first input tried alone ends after the deadline
+        raise ValueError("cannot answer")
+
+    model._check = slow
+    out = Engine([model]).decide_batch(list(range(1000)), [URGENT], deadline_ms=1500)
+    reasons = [d["urgent"].attempts[0].reason for d in out]
+    assert reasons.count("error: ValueError") == 1
+    assert reasons.count("deadline") == 999
+
+
+def test_batched_callers_each_get_their_own_attempt() -> None:
     started, release = threading.Event(), threading.Event()
+    bad = {0, 4, 8, 12, 16, 17}
 
     class Held(Model):
         def answer(self, state, questions):
@@ -133,31 +187,27 @@ def test_batched_callers_do_not_queue_behind_a_model_that_is_down(down: bool) ->
                 return FakeProvider.answer(self, state, questions)
             return super().answer(state, questions)
 
-    bad = [0, 4, 8, 12, 16]  # the five that are asked first
-    model = Held(down=down, bad=lambda state: state in bad)
-    wrapped = Batched(model)
-    threads, errors = [], {}
+    wrapped = Batched(Held(bad=lambda state: state in bad))
+    failed = set()
 
     def ask(state) -> None:
         try:
             wrapped.answer(state, {"urgent": URGENT})
-        except ValueError as exc:
-            errors[state] = exc
+        except ValueError:
+            failed.add(state)
 
-    for number, state in enumerate(["first", *range(20)]):
-        threads.append(threading.Thread(target=ask, args=(state,)))
-        threads[-1].start()
-        if state == "first":
-            assert started.wait(10)
-        else:
-            end = time.monotonic() + 10
-            while wrapped._queue.qsize() < number and time.monotonic() < end:
-                time.sleep(0.001)
+    threads = [threading.Thread(target=ask, args=(state,)) for state in ("first", *range(20))]
+    threads[0].start()
+    assert started.wait(10)
+    for thread in threads[1:]:
+        thread.start()
+    end = time.monotonic() + 10
+    while wrapped._queue.qsize() < 20 and time.monotonic() < end:
+        time.sleep(0.001)
     release.set()
     for thread in threads:
         thread.join(20)
-    assert model.asked == [20, 1, 1, 1, 1, 1, 15]
-    assert sorted(errors) == (list(range(20)) if down else bad)
+    assert failed == bad
     wrapped.close()
 
 
@@ -233,7 +283,23 @@ def test_a_trial_that_runs_out_of_time_passes_the_turn_on(clock) -> None:
     hurried = engine.decide("x", URGENT, deadline_ms=20)
     assert hurried.attempts[0].reason == "error: DeadlineExceededError"
     release.set()
+    # Ten times the 20 ms it waited, and not another 30 s.
+    assert engine.decide("x", URGENT).attempts[0].reason == "circuit_open"
+    clock.now += 5
     assert engine.decide("x", URGENT).accepted
+
+
+def test_a_provider_that_hangs_does_not_cost_every_caller_its_deadline(clock) -> None:
+    breaker = CircuitBreaker(failures=1, cooldown_s=30)
+    breaker.record("p", TimeoutError())
+    clock.now += 31
+    assert breaker.admit("p")
+    breaker.release("p", waited_s=5.0)
+    assert not breaker.admit("p")
+    clock.now += 29
+    assert not breaker.admit("p")
+    clock.now += 2
+    assert breaker.admit("p")
 
 
 def test_only_the_trial_can_pass_the_turn_on(clock) -> None:
@@ -271,7 +337,8 @@ def test_a_remote_batch_ends_at_the_deadline() -> None:
     assert {d["urgent"].attempts[0].reason for d in out} == {"error: DeadlineExceededError"}
     assert remote.asked == []  # not asked again one at a time
     attempt = next(s for s in memory.spans if s.name == "model")
-    assert attempt.attributes["abandoned"] == 2
+    assert attempt.attributes["abandoned"] == 1
+    assert all(d["urgent"].latency_ms >= 90 for d in out)
     release.set()
 
 
@@ -405,6 +472,6 @@ def test_the_proxy_reaches_local_upstreams_directly(
     )
     module.create_proxy(upstream, Habits(tmp_path, learn_every=None))
     client = made[0]
-    assert (client._transport_for_url(httpx.URL(upstream)) is not client._transport) is (
-        through_proxy
-    )
+    direct = client._transport_for_url(httpx.URL(upstream)) is client._transport
+    assert direct is not through_proxy
+    assert client.trust_env  # SSL_CERT_FILE still counts

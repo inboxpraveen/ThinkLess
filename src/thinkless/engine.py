@@ -6,6 +6,7 @@ import asyncio
 import contextvars
 import functools
 import math
+import random
 import threading
 import time
 from collections import defaultdict
@@ -27,7 +28,6 @@ from .llm.base import LLM, Completion, Message, as_messages
 from .logs import get_logger
 from .pricing import LOCAL_PROVIDERS, PriceTable, default_prices
 from .providers.base import BatchItem, DecisionProvider, ProviderResult, State
-from .providers.batching import GIVE_UP_AFTER, probes_first
 from .providers.llm import LLMDecider, _meter_completions
 from .questions import Choice, Extract, Kind, Question, Score
 from .tracing.span import Span
@@ -43,6 +43,9 @@ logger = get_logger("engine")
 # States per ``answer_batch`` call in ``decide_batch``. Between calls the
 # deadline is checked and the model's lock is free for live requests.
 SHARED_CALL_ITEMS = 256
+# When a batch fails, this many inputs are asked one at a time. If every one
+# fails, the provider counts as down and the others move on without a call.
+PROBES = 16
 # Remote calls to one provider that may still run after their decision left at
 # its deadline. Past this, the provider is skipped until some of them end.
 MAX_ABANDONED = 256
@@ -962,7 +965,11 @@ class Engine:
                             provider.name,
                             failure if self.tracer.capture_content else type(failure).__name__,
                         )
-                abandoned = sum(isinstance(f, DeadlineExceededError) for f in failures)
+                # A shared call counts once, on the first of its inputs.
+                abandoned = sum(
+                    isinstance(call.error, DeadlineExceededError) and call.count > 0
+                    for call in calls
+                )
                 if abandoned and provider.remote:
                     # Billed if they finish, but after this span: the spend
                     # limits get the cost, the trace does not.
@@ -1147,12 +1154,12 @@ class Engine:
             self._charge(cost, source)
             return cost, source
 
-        def report(error: Exception | None) -> None:
+        def report(error: Exception | None, waited_s: float = 0.0) -> None:
             if isinstance(error, DeadlineExceededError):
                 # It says how long this caller would wait, or how long the
                 # queue is, and not that the provider is down.
                 if self.breaker is not None:
-                    self.breaker.release(provider.name)
+                    self.breaker.release(provider.name, waited_s)
                 return
             if self.breaker is not None and self.breaker.record(provider.name, error):
                 logger.warning(
@@ -1222,8 +1229,13 @@ class Engine:
                     call.error = exc
                     if self.on_error == "raise":
                         stop_on_error.set()
-            report(call.error)
-            call.elapsed = (time.perf_counter() - started) * 1000.0
+            if call.error is not None and is_out_of_memory(call.error):
+                if self.on_error != "raise":
+                    call.error.__traceback__ = None  # it holds the call's tensors
+                release_memory()
+            waited_s = time.perf_counter() - started
+            report(call.error, waited_s)
+            call.elapsed = waited_s * 1000.0
             if meter is not None and meter.count:
                 call.cost, call.source, call.count = meter.cost, meter.source, meter.count
                 if call.result is None and meter.model is not None:
@@ -1276,24 +1288,27 @@ class Engine:
                 calls[position] = completed(result, elapsed, int(position == chunk[0]))
             return None
 
-        answered = False  # whether the provider has answered anything here
         waiting = list(shared)
         while waiting and not stop_on_error.is_set():
-            chunk, rest = waiting[:SHARED_CALL_ITEMS], waiting[SHARED_CALL_ITEMS:]
             skip = self._skip_reason(provider, cascade_started, deadline_ms)
             if skip:
                 for position in waiting:
                     calls[position] = _Call(skipped=skip)
                 break
+            chunk = waiting[:SHARED_CALL_ITEMS]
+            began = time.perf_counter()
             error = together(chunk)
             if error is None:
-                answered, waiting = True, rest
+                waiting = waiting[len(chunk) :]
                 continue
             if isinstance(error, DeadlineExceededError):
                 report(error)
+                elapsed = (time.perf_counter() - began) * 1000.0
                 for position in chunk:
-                    calls[position] = _Call(error=error, count=int(position == chunk[0]))
-                waiting = rest
+                    calls[position] = _Call(
+                        error=error, elapsed=elapsed, count=int(position == chunk[0])
+                    )
+                waiting = waiting[len(chunk) :]
                 continue
             logger.warning(
                 "provider %s failed on a batch of %d (%s); asking it one at a time",
@@ -1305,30 +1320,32 @@ class Engine:
             error = None  # its traceback holds the batch's tensors
             if out_of_memory:
                 release_memory()
-            failed = 0
-            chunk = probes_first(chunk)
-            while chunk and not stop_on_error.is_set():
-                position = chunk.pop(0)
+            # A bad input, or a provider that is down? Ask about a few inputs
+            # from everywhere in what is left. Bad ones often sit together or
+            # at regular steps, so take a random sample, the same on every run.
+            probes = random.Random(0).sample(waiting, min(PROBES, len(waiting)))
+            for position in probes:
                 calls[position] = one(position)
-                if calls[position].error is None:
-                    answered = answered or calls[position].skipped is None
-                    continue
-                failed += 1
-                if answered or failed != GIVE_UP_AFTER or not chunk:
-                    continue
-                # Nothing has worked yet: bad inputs, or a provider that is
-                # down. One more call tells them apart.
-                error = together(chunk)
-                if error is None:
-                    answered, chunk = True, []
-                else:
-                    for position in (*chunk, *rest):
-                        calls[position] = _Call(error=error)
-                    logger.warning(
-                        "provider %s is down; %d inputs move on without it",
-                        provider.name,
-                        len(chunk) + len(rest),
-                    )
-                    chunk, rest = [], []
-            waiting = rest
+                if stop_on_error.is_set():
+                    return calls
+            last = calls[probes[-1]].error
+            asked = set(probes)
+            waiting = [p for p in waiting if p not in asked]
+            if waiting and last and all(calls[p].error is not None for p in probes):
+                logger.warning(
+                    "provider %s failed on all %d inputs tried; the other %d move on without it",
+                    provider.name,
+                    len(probes),
+                    len(waiting),
+                )
+                for position in waiting:
+                    calls[position] = _Call(error=last)
+                break
+            for position in chunk:
+                if position not in asked:
+                    calls[position] = one(position)
+                    if stop_on_error.is_set():
+                        return calls
+            done = set(chunk)
+            waiting = [p for p in waiting if p not in done]
         return calls
