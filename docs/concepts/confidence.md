@@ -1,9 +1,16 @@
+---
+description: "What confidence means in ThinkLess, why models report it differently, and how to choose a threshold."
+---
+
 # Confidence and thresholds
 
-Every accepted decision in a cascade depends on one comparison: is the
-provider's confidence at least the question's threshold? That comparison is
-only meaningful if confidence means the same thing no matter which provider
-produced it. Out of the box, it does not.
+ThinkLess acts on an answer when the model is sure enough, and asks someone else when it isn't.
+So a lot depends on what "sure" means. Two models can look at the same message, be equally
+certain, and report different numbers.
+
+This page explains how ThinkLess puts them on one scale, and how to choose the point where an
+answer is good enough. If you only want to set a threshold, go straight to
+[Choosing thresholds](#choosing-thresholds).
 
 ## Providers disagree about "confidence"
 

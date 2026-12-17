@@ -1,4 +1,12 @@
+---
+description: "Route LangGraph graphs with rules and small models instead of an LLM call, and send only unclear messages to your LLM node."
+---
+
 # LangGraph
+
+Many graphs begin with an LLM node whose only job is to choose the next node. With ThinkLess,
+that choice can come from a rule or a small model, and the LLM node becomes the place where
+unclear messages go.
 
 ```bash
 pip install "thinkless[langgraph]"

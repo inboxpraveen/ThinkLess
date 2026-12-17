@@ -1,9 +1,15 @@
+---
+description: "Share decisions between apps and languages by running ThinkLess as an HTTP server or as MCP tools."
+---
+
 # Serving decisions
 
-An engine in one process serves that process. When several agents, services
-or languages need the same decisions, run the engine once behind HTTP or MCP:
-models load once, GPU memory is spent once, and every caller gets the same
-calibrated thresholds and the same traces.
+When one Python app makes the decisions, you don't need a server. You want one when several
+apps need the same decisions, when some of them aren't written in Python, or when they should
+share a single graphics card.
+
+Run the engine once, behind HTTP or MCP. The models load once, every caller gets the same
+answers, and there is one place to look when something seems off.
 
 ```bash
 pip install "thinkless[server]"   # HTTP

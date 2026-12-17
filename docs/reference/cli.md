@@ -1,4 +1,19 @@
+---
+description: "Every thinkless command and option, starting with the ones most people need."
+---
+
 # Command line
+
+The commands most people start with:
+
+| You want to | Run |
+|---|---|
+| See Habits work, offline | `thinkless habits demo` |
+| Find the small decisions in your LLM logs | `thinkless habits scan logs/` |
+| Estimate what Habits would have answered | `thinkless habits replay logs/` |
+| See what it has learned so far | `thinkless habits status` |
+| Look at what your app decided | `thinkless trace view` |
+| Check your setup | `thinkless doctor` |
 
 Every command has `--help`. The reasoning model is chosen with
 `--llm backend[:model]` (for example `openrouter:qwen/qwen3.7-flash`) and its

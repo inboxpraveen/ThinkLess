@@ -1,6 +1,18 @@
+---
+description: "Install ThinkLess with pip or conda, add local models, set up a GPU, and run it offline."
+---
+
 # Installation
 
-ThinkLess needs Python 3.10 or newer and runs on Linux, macOS and Windows.
+For most people this is all there is to it:
+
+```bash
+pip install thinkless
+```
+
+That covers Habits, rules, traces and the command line, on Python 3.10 or newer, on Linux, macOS
+and Windows. The rest of this page is for when you want local models, a server or a framework
+adapter.
 
 ## Pick what you need
 

@@ -1,9 +1,13 @@
+---
+description: "Use ThinkLess with LangGraph, LangChain, the OpenAI Agents SDK, CrewAI, LlamaIndex, Pydantic AI or your own agent loop, without replacing any of them."
+---
+
 # Use ThinkLess in your agent
 
-ThinkLess does not replace your agent framework. It sits inside it, at the
-points where the agent makes a decision, and answers those decisions with
-rules and small models when they are confident and with your LLM when they
-are not.
+You can keep the framework you have. ThinkLess fits in at the points where your agent has
+to decide something: which step comes next, whether a message is safe, whether a refund is
+within policy. Rules and small models answer when they are confident, and your LLM answers
+when they are not.
 
 !!! tip "No code changes: Habits"
     With [Habits](../habits.md), ThinkLess works one level lower, under the
@@ -13,10 +17,10 @@ are not.
     adapters on these pages are for decisions you want to design yourself,
     with rules, GLiNER, Laya or a hosted decision model in the loop.
 
-## Where it gets more powerful
+## Where it helps
 
-A typical agent spends most of its LLM calls on judgments that are not
-reasoning at all:
+Many of the LLM calls in a typical agent aren't reasoning at all. They are checks and
+choices like these:
 
 | In your agent today | What ThinkLess does there | Adapter |
 |---|---|---|

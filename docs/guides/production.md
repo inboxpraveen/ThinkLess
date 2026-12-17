@@ -1,6 +1,13 @@
+---
+description: "What to set up before ThinkLess handles real traffic: limits, timeouts, failing providers, monitoring, privacy and rollout."
+---
+
 # Running ThinkLess in production
 
-A checklist, roughly in the order problems show up.
+What works in a demo meets bad inputs, busy hours and providers that go down. This page goes
+through what to set up before that happens, roughly in the order the problems tend to appear.
+
+In a hurry? Read [Before launch](#before-launch) and [Limits](#limits) first.
 
 ## Before launch
 

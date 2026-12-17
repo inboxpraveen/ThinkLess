@@ -1,6 +1,12 @@
+---
+description: "How ThinkLess asks the cheapest provider first and moves on when it is not sure, including errors, deadlines and async use."
+---
+
 # The engine and the cascade
 
-`Engine` owns the decision cascade, the reasoning model and the tracer.
+The engine is the part you talk to. You give it a question and a message, and it asks each
+provider in turn, cheapest first, until one is sure enough. That order of asking is the cascade.
+This page covers what happens on the way, including when nobody is sure or something fails.
 
 ```python
 from thinkless import Engine, JSONLSink, Tracer

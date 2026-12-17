@@ -1,11 +1,15 @@
+---
+description: "A four-week plan for trying ThinkLess in a team, ending with numbers from your own traffic."
+---
+
 # Running a pilot
 
-A pilot answers one question with evidence: *on this team's traffic, can
-ThinkLess make these decisions as well as the current system, for less?* It
-takes about four weeks, touches no user-facing behavior until week three, and
-ends with a report both sides can stand behind. This page is the playbook,
-for a team trying ThinkLess on its own and for design partners working with
-the maintainers.
+If several people have to agree before your team adopts something, a short pilot beats a long
+debate. This one answers a single question with your own numbers: *can ThinkLess make these
+decisions as well as what we have now, for less?*
+
+It takes about four weeks, and nothing changes for your users until week three. You can run it
+yourselves or together with the maintainers.
 
 ## What makes a good pilot
 

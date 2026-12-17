@@ -1,8 +1,18 @@
+---
+description: "What happened to quality, cost and speed when a support agent asked rules and small models before the LLM, with five different LLMs."
+---
+
 # Benchmarks
 
-For a provider-neutral comparison of decision models on eight public tasks,
-see the [decision benchmark](decision-benchmark/index.md). This page covers
-ThinkLess as a system.
+Does asking small models first actually work, or does the agent get worse? This page shows what we
+measured, how, and where it falls short. Every result can be rerun with one command.
+
+In short: on our support agent, quality stayed the same or improved with every LLM we tried, and the
+bill for hosted ones fell by 40 to 44%. The test set is small, so read the
+[limits](#weak-areas-and-what-was-done-about-them) too.
+
+Looking for something else? [Habits results](habits.md#results) covers decisions learned from your own
+LLM, and the [decision benchmark](decision-benchmark/index.md) compares individual models.
 
 Two benchmarks ship with ThinkLess. The **support benchmark** runs one
 realistic agent end to end with three different decision planes. The

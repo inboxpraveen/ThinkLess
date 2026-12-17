@@ -1,13 +1,24 @@
+---
+description: "Choice, Score, YesNo and Extract: how to ask for a decision so that a rule, a small model or an LLM can answer it."
+---
+
 # Questions
 
-A question declares what the application wants to know and which answers are
-allowed. Providers never receive free-form prompts from application code, only
-these declarations. That is what lets the same question be answered by a
-regular expression, a 200M parameter encoder or a frontier LLM without any
-change to the code that reads the answer.
+Instead of writing a prompt, you say what you want to know and which answers are allowed. That
+small change is what lets a one-line rule, a small local model or a large LLM answer the same
+question, with no change to the code that reads the answer.
 
-The four kinds follow the System One wire format that TypeSafe introduced for
-Jev and that Kev, OpenJev and Laya also implement, plus `Extract`.
+There are four kinds:
+
+| You want | Use | Example |
+|---|---|---|
+| One option from a list | [`Choice`](#choice) | Which team should handle this? |
+| A place on a scale | [`Score`](#score) | How urgent is it? |
+| Yes or no | [`YesNo`](#yesno) | Is the customer asking for a person? |
+| Values from the text | [`Extract`](#extract) | What is the order number? |
+
+The first three follow the System One format that TypeSafe introduced for Jev, and that Kev,
+OpenJev and Laya also use.
 
 ## Choice
 

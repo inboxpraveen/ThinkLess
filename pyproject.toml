@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "thinkless"
 dynamic = ["version"]
-description = "Stop using an LLM for every decision. Rules and small local models answer an AI agent's routine decisions, including ones learned from its own LLM once proven; the LLM keeps the steps that need it, and every step is traced."
+description = "Cut LLM costs and latency by answering the small, repeated decisions locally. ThinkLess learns routing, classification, yes/no checks and extraction from your own LLM, and takes over only once it has proven that it agrees."
 readme = "README.md"
 requires-python = ">=3.10"
 license = "Apache-2.0"
@@ -18,6 +18,11 @@ keywords = [
   "llm-routing",
   "llm-cost",
   "cost-optimization",
+  "reduce-llm-costs",
+  "text-classification",
+  "intent-classification",
+  "customer-support",
+  "content-moderation",
   "knowledge-distillation",
   "openai",
   "anthropic",

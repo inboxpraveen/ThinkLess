@@ -1,9 +1,17 @@
+---
+description: "A walkthrough of the complete customer support agent that comes with ThinkLess, including which decisions belong to models and which belong to code."
+---
+
 # The support agent
 
-`thinkless.demo.support` is a complete customer support agent for a fictional
-store, Cobalt Market. It exists to show the pattern on something realistic
-and to give the benchmarks a workload. Everything is in the package, so
-`thinkless demo` and `thinkless bench support` work right after installing.
+Cobalt Market is a shop that doesn't exist, but its customers will look familiar. They are
+charged twice, they lose parcels, they ask for a manager, and now and then one tries to talk the
+bot into a refund.
+
+ThinkLess comes with a complete support agent for this shop, so you can see how the pieces fit
+together in something realistic. It is also what our [benchmarks](../benchmarks.md) run. The code
+is in `thinkless.demo.support`, and `thinkless demo` works once the local models are installed
+(`pip install "thinkless[local]"`).
 
 ## What it handles
 

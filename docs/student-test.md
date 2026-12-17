@@ -2,12 +2,14 @@
 description: Type a banking question and watch a Habits student, trained on an LLM's own answers, decide in your browser whether it can answer without the LLM.
 ---
 
-# Test a student in your browser
+# Try it in your browser
 
-[Habits](habits.md) learns small local models, called students, from the
-answers your LLM already gives, and lets one answer a call only once it has
-shown it agrees with the LLM. This page runs one of those students in your
-browser, with nothing to install.
+Can a tiny model really stand in for an LLM? Here is one you can try, with nothing
+to install.
+
+Type a message you might send to your bank. The model either answers on the spot or
+tells you that it isn't sure and would ask the LLM. That second answer is as important as
+the first: it is how [Habits](habits.md) stays safe to use.
 
 It learned from 8,000 answers Qwen 3.7 Flash gave to Banking77 customer
 messages (77 intents), recorded through OpenRouter. The gate then chose its
@@ -16,8 +18,8 @@ confidence clears the lowest threshold whose agreement with the LLM is at
 least 97 percent as a 95 percent lower bound. Below that, the call goes to
 the LLM as it would without ThinkLess.
 
-Type a message a bank customer might send. What you type stays in this page;
-the student runs in JavaScript, on your machine.
+What you type stays in this page. The model (a "student", in these docs) runs in
+JavaScript on your machine.
 
 <link rel="stylesheet" href="../assets/student/student.css">
 <div id="student-test"><p>Loading the student (1.2 MB)...</p></div>

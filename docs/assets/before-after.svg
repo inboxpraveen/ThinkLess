@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 560" width="1200" height="560" role="img" aria-labelledby="t d">
+<title id="t">One customer message, before and after ThinkLess</title>
+<desc id="d">A customer writes that they were charged twice for order 4471. Today the LLM is asked five things: which team, is it urgent, do they want a person, which order, and to write the reply. With ThinkLess, the first four are answered on your own machine in about 4 milliseconds each once they are proven, and the LLM only writes the reply.</desc>
+<rect width="1200" height="560" rx="24" fill="#F6F6FC"/><g font-family="'Segoe UI', system-ui, -apple-system, Helvetica, Arial, sans-serif">
+<rect x="40" y="32" width="1120" height="76" rx="16" fill="#1B1848"/><text x="68" y="64" font-size="17" fill="#A9A8E8">A customer writes</text><text x="68" y="92" font-size="22" font-weight="600" fill="#FFFFFF">"I was charged twice for order #4471. Please fix this today."</text>
+<rect x="40" y="132" width="540" height="396" rx="18" fill="#FFFFFF" stroke="#DEDDF2"/>
+<text x="68" y="174" font-size="24" font-weight="700" fill="#1B1848">Today</text><text x="68" y="200" font-size="17" fill="#66648A">Every question is a paid LLM call</text>
+<rect x="68" y="238" width="76" height="28" rx="14" fill="#F0E6FD"/><text x="106" y="257" text-anchor="middle" font-size="14" font-weight="700" fill="#7A35D8">LLM</text>
+<text x="162" y="259" font-size="20" fill="#1B1848">Which team should handle this?</text>
+<text x="552" y="259" text-anchor="end" font-size="17" fill="#66648A">API call</text>
+<line x1="68" x2="552" y1="281" y2="281" stroke="#ECEBF7"/>
+<rect x="68" y="297" width="76" height="28" rx="14" fill="#F0E6FD"/><text x="106" y="316" text-anchor="middle" font-size="14" font-weight="700" fill="#7A35D8">LLM</text>
+<text x="162" y="318" font-size="20" fill="#1B1848">Is it urgent?</text>
+<text x="552" y="318" text-anchor="end" font-size="17" fill="#66648A">API call</text>
+<line x1="68" x2="552" y1="340" y2="340" stroke="#ECEBF7"/>
+<rect x="68" y="356" width="76" height="28" rx="14" fill="#F0E6FD"/><text x="106" y="375" text-anchor="middle" font-size="14" font-weight="700" fill="#7A35D8">LLM</text>
+<text x="162" y="377" font-size="20" fill="#1B1848">Do they want a person?</text>
+<text x="552" y="377" text-anchor="end" font-size="17" fill="#66648A">API call</text>
+<line x1="68" x2="552" y1="399" y2="399" stroke="#ECEBF7"/>
+<rect x="68" y="415" width="76" height="28" rx="14" fill="#F0E6FD"/><text x="106" y="434" text-anchor="middle" font-size="14" font-weight="700" fill="#7A35D8">LLM</text>
+<text x="162" y="436" font-size="20" fill="#1B1848">Which order is it about?</text>
+<text x="552" y="436" text-anchor="end" font-size="17" fill="#66648A">API call</text>
+<line x1="68" x2="552" y1="458" y2="458" stroke="#ECEBF7"/>
+<rect x="68" y="474" width="76" height="28" rx="14" fill="#F0E6FD"/><text x="106" y="493" text-anchor="middle" font-size="14" font-weight="700" fill="#7A35D8">LLM</text>
+<text x="162" y="495" font-size="20" fill="#1B1848">Write the reply</text>
+<text x="552" y="495" text-anchor="end" font-size="17" fill="#66648A">API call</text>
+<rect x="620" y="132" width="540" height="396" rx="18" fill="#FFFFFF" stroke="#DEDDF2"/>
+<text x="648" y="174" font-size="24" font-weight="700" fill="#1B1848">With ThinkLess</text><text x="648" y="200" font-size="17" fill="#66648A">Once proven, the routine ones stay on your machine</text>
+<rect x="648" y="238" width="76" height="28" rx="14" fill="#E5EEFF"/><text x="686" y="257" text-anchor="middle" font-size="14" font-weight="700" fill="#1D5BD6">LOCAL</text>
+<text x="742" y="259" font-size="20" fill="#1B1848">Which team should handle this?</text>
+<text x="1132" y="259" text-anchor="end" font-size="17" fill="#1D5BD6">about 4 ms</text>
+<line x1="648" x2="1132" y1="281" y2="281" stroke="#ECEBF7"/>
+<rect x="648" y="297" width="76" height="28" rx="14" fill="#E5EEFF"/><text x="686" y="316" text-anchor="middle" font-size="14" font-weight="700" fill="#1D5BD6">LOCAL</text>
+<text x="742" y="318" font-size="20" fill="#1B1848">Is it urgent?</text>
+<text x="1132" y="318" text-anchor="end" font-size="17" fill="#1D5BD6">about 4 ms</text>
+<line x1="648" x2="1132" y1="340" y2="340" stroke="#ECEBF7"/>
+<rect x="648" y="356" width="76" height="28" rx="14" fill="#E5EEFF"/><text x="686" y="375" text-anchor="middle" font-size="14" font-weight="700" fill="#1D5BD6">LOCAL</text>
+<text x="742" y="377" font-size="20" fill="#1B1848">Do they want a person?</text>
+<text x="1132" y="377" text-anchor="end" font-size="17" fill="#1D5BD6">about 4 ms</text>
+<line x1="648" x2="1132" y1="399" y2="399" stroke="#ECEBF7"/>
+<rect x="648" y="415" width="76" height="28" rx="14" fill="#E5EEFF"/><text x="686" y="434" text-anchor="middle" font-size="14" font-weight="700" fill="#1D5BD6">LOCAL</text>
+<text x="742" y="436" font-size="20" fill="#1B1848">Which order is it about?</text>
+<text x="1132" y="436" text-anchor="end" font-size="17" fill="#1D5BD6">about 4 ms</text>
+<line x1="648" x2="1132" y1="458" y2="458" stroke="#ECEBF7"/>
+<rect x="648" y="474" width="76" height="28" rx="14" fill="#F0E6FD"/><text x="686" y="493" text-anchor="middle" font-size="14" font-weight="700" fill="#7A35D8">LLM</text>
+<text x="742" y="495" font-size="20" fill="#1B1848">Write the reply</text>
+<text x="1132" y="495" text-anchor="end" font-size="17" fill="#66648A">API call</text>
+</g></svg>

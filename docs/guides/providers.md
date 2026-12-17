@@ -1,7 +1,24 @@
+---
+description: "Choose what answers your questions: rules, GLiNER, Laya, Hugging Face classifiers, hosted decision models, an LLM, or your own provider."
+---
+
 # Providers
 
-A provider answers typed questions. ThinkLess ships five, and writing your own
-takes one class.
+A provider is anything that can answer a question: a rule, a small local model, a hosted model
+or an LLM. You list them in an engine, cheapest first, and ThinkLess works down the list until
+one is sure enough.
+
+| If you want | Use |
+|---|---|
+| Answers that are certain and free | [Rules](#rules) |
+| Categories, or values pulled out of text, on your own machine | [GLiNER](#gliner) |
+| Yes or no, scores and categories on your own machine | [Laya](#laya) |
+| A classifier from Hugging Face that already knows your question | [HFClassifier](#hfclassifier) |
+| A general classifier with no training | [HFZeroShot](#hfzeroshot) |
+| A hosted decision model such as Jev | [SystemOne](#systemone-jev-kev-openjev) |
+| An LLM for whatever is left | [LLMDecider](#llmdecider) |
+
+None of them fits? [Writing a provider](#writing-a-provider) takes one class.
 
 ## Rules
 

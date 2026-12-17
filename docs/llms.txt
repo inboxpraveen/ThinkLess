@@ -1,0 +1,29 @@
+# ThinkLess
+
+> ThinkLess is an open-source Python library (Apache 2.0) that takes over the small, repeated decisions an app asks an LLM, such as which category, yes or no, a score, or a value copied from the text. It learns them from the app's own LLM, answers them locally in about 4 ms once it has proven that it agrees with that LLM, and sends everything else to the LLM unchanged.
+
+Install with `pip install thinkless`. For an app that already calls an LLM, add one line: `client = habits.wrap(OpenAI())` (`from thinkless import habits`). For a new app, declare questions with `Choice`, `Score`, `YesNo` or `Extract`, and pass an `Engine` the providers that may answer, cheapest first.
+
+A good fit: support ticket triage, agent routing, email and lead sorting, bulk labeling, and other classification or extraction calls that repeat hundreds of times or more. Not a fit: writing replies, summaries or code, open-ended tool choice, or very low traffic.
+
+## Start
+
+- [Is this for you?](https://inboxpraveen.github.io/ThinkLess/use-cases/): common situations and when not to use it
+- [Getting started](https://inboxpraveen.github.io/ThinkLess/getting-started/): both ways to use it, with code
+- [Habits](https://inboxpraveen.github.io/ThinkLess/habits/): learning from your own LLM, supported clients, guarantees and results
+- [Lowering your LLM bill](https://inboxpraveen.github.io/ThinkLess/use-cases/lower-llm-costs/): finding small decisions in logs, and how it compares with caching, cheaper models and fine-tuning
+- [FAQ](https://inboxpraveen.github.io/ThinkLess/faq/)
+
+## Use
+
+- [Integrations](https://inboxpraveen.github.io/ThinkLess/integrations/): LangGraph, OpenAI Agents SDK and other frameworks
+- [Questions](https://inboxpraveen.github.io/ThinkLess/concepts/questions/)
+- [Providers](https://inboxpraveen.github.io/ThinkLess/guides/providers/)
+- [Production](https://inboxpraveen.github.io/ThinkLess/guides/production/)
+- [Command line](https://inboxpraveen.github.io/ThinkLess/reference/cli/)
+- [Python API](https://inboxpraveen.github.io/ThinkLess/reference/api/)
+
+## Evidence
+
+- [Benchmarks](https://inboxpraveen.github.io/ThinkLess/benchmarks/)
+- [Decision benchmark leaderboard](https://inboxpraveen.github.io/ThinkLess/decision-benchmark/leaderboard/)

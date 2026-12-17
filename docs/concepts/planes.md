@@ -1,96 +1,90 @@
-# The four planes
+---
+description: An agent does four kinds of work. Splitting them shows which steps need an LLM, which need a small model, and which are plain code.
+---
 
-Most agents send every judgment to one generative model: what the user wants,
-which tool to call, whether the tool result is good enough, whether the reply
-is safe, and finally the reply itself. Each of those is a full LLM call with a
-prompt, a completion, a parser and a few hundred milliseconds to several
-seconds of latency.
+# How an agent splits its work
 
-Most of those judgments are not open-ended. "Which of these seven intents is
-this?" has seven possible answers. "Is the customer asking for a human?" has
-two. A small model trained to answer bounded questions with calibrated
-probabilities answers them in tens of milliseconds, locally, for free, and
-tells you how sure it is. Deterministic code answers some of them outright.
+Watch what an agent does with one message and you will see four kinds of work:
 
-ThinkLess organizes an agent into four planes and makes it explicit which one
-handled each step.
+| Kind of work | Example | Who should do it |
+|---|---|---|
+| **Deciding** | Is this a refund request? | a rule or a small model, and an LLM when they are unsure |
+| **Writing and reasoning** | Write the reply | an LLM |
+| **Doing** | Issue the refund | your own code |
+| **Keeping a record** | What happened, and why? | a trace |
 
-| Plane | What runs there | Typical latency | Examples |
-|---|---|---|---|
-| Decision | Rules, small decision models, and an LLM as the last resort | under 1 ms to 100 ms, seconds on escalation | intent, routing, yes/no checks, field extraction |
-| Reasoning | Generative models | 1 to 30 s | replies, summaries, plans |
-| Execution | Your tools and APIs | depends | refunds, lookups, tickets |
-| Observability | Traces, summaries, cost | none on the hot path | JSONL audit files, OpenTelemetry, the viewer |
+Most agents hand the first two to the same LLM, because that is the easiest thing to build.
+It works, but every small decision then takes as long and costs as much as a paragraph of
+prose.
 
-There are two ways to give an agent a decision plane. [Habits](../habits.md)
-learns it from the LLM calls the agent already makes; with typed decisions,
-you declare the questions yourself:
+ThinkLess separates them. In the code and the traces these four are called *planes*: the
+decision plane, the reasoning plane, the execution plane and the observability plane. You
+don't need the words to use the library, but you will meet them in the trace viewer.
 
 [![How ThinkLess works: Habits under the LLM client, typed decisions through a cascade of providers, and traces for every step](../assets/architecture.svg)](../assets/architecture.svg)
 
-## The decision plane
+## Deciding
 
-The decision plane answers typed questions: a `Choice` among options, a
-`Score` on an ordered scale, a `YesNo`, or an `Extract` of named fields. Every
-answer is a `Decision` with a value, a normalized confidence, the provider that
-answered, and the full list of providers that were tried.
+"Which of these seven topics is this?" has seven possible answers. "Is the customer asking
+for a person?" has two. Questions like these don't need a model that can write poetry. A
+small one can pick from the list in a few hundredths of a second, on your own machine, and
+tell you how sure it is. Sometimes a single line of code is enough.
 
-Behind one call to `engine.decide()` sits a cascade of providers, cheapest
-first:
+So ThinkLess asks the cheapest option first and moves on only when the answer isn't
+convincing. This is called a *cascade*:
 
 ```text
-question ──► rules ──► GLiNER ──► Laya ──► Jev ──► LLM
-               │          │         │        │       │
-            answer if   answer if confidence ≥ threshold,
-            it fires    otherwise pass to the next provider
+question ──► rules ──► small local models ──► LLM
+               │               │               │
+         answer if a      answer if sure    answer if sure,
+         rule matches     enough            otherwise "uncertain"
 ```
 
-Application code does not know or care which provider answered. It reads the
-decision and acts:
+Your code doesn't need to know who answered. It reads the decision and acts on it:
 
 ```python
-intent = engine.decide(ticket, INTENT)
-if intent.is_("refund_duplicate_charge"):
-    ...
-elif not intent.accepted:
-    escalate_to_a_person()
+topic = engine.decide(message, TOPIC)
+if topic.is_("refund"):
+    start_refund()
+elif not topic.accepted:
+    ask_a_person()
 ```
 
-`is_()` only returns true for an accepted decision, so an uncertain answer
-never triggers an action by accident.
+`is_()` is true only for an answer that was confident enough, so a doubtful one never sets
+something in motion by accident.
 
-## The reasoning plane
+You can get there in two ways. [Habits](../habits.md) learns the decisions from the LLM calls
+you already make. Or you write the questions down yourself, as in
+[Getting started](../getting-started.md).
 
-Generation stays with an LLM, and ThinkLess does not try to replace it. What
-changes is how often the LLM is called and what it is asked to do: write the
-reply, from facts the rest of the agent already established, instead of also
-classifying, extracting and routing along the way.
+## Writing and reasoning
 
-`engine.generate()` records every generation as an `llm` span with the model,
-token usage, latency and estimated cost.
+This stays with your LLM, and ThinkLess doesn't try to replace it. The LLM just gets a better
+job: it writes the reply from facts that are already settled, instead of classifying,
+extracting and routing along the way. `engine.generate()` makes the call and records what it
+cost.
 
-## The execution plane
+## Doing
 
-Tools are ordinary functions. Decorate them with `@thinkless.tool` and each
-call inside a traced run becomes a `tool` span with its arguments and result.
-Outside a run the decorator does nothing, so tools remain easy to test.
+Refunds, lookups and cancellations are ordinary functions in your code. Add
+`@thinkless.tool` to one and its calls show up in the trace. Outside a traced run the
+decorator does nothing, so your tests stay simple.
 
-## The observability plane
+The check that matters belongs here too. A model can tell you that someone *wants* a refund.
+Whether they *get* one should depend on your payment records.
 
-Every decision, attempt, generation, tool call and rule check is a span in
-one trace per run. The trace answers the questions that matter when an agent
-misbehaves or costs too much: which plane made each decision, how confident it
-was, what it cost, and where the time went. See [Tracing](tracing.md).
+## Keeping a record
 
-## Why keep the LLM in the decision cascade at all
+Every decision, LLM call and tool call in a run is saved together, with its answer, its
+confidence, its cost and how long it took. When an agent misbehaves, or the bill jumps, you can
+see where. [Tracing](tracing.md) shows how to read it and where to send it.
 
-Because small models are not always sure, and when they are not, the right
-move is to ask something stronger rather than guess. The cascade uses the LLM
-exactly where a small model reports low confidence. On the bundled support
-benchmark this keeps accuracy at or above the LLM-only design while most
-decisions never reach the LLM. The [benchmarks](../benchmarks.md) show the
-numbers, including where the small models fall short.
+## Why keep an LLM in the list at all?
 
-A cascade without an LLM (the `models` mode in the benchmarks) is also a valid
-design when latency or data residency rules out a hosted model: uncertain
-decisions then go to a person instead.
+Because small models meet messages they don't understand, and the honest response is to ask
+someone who might. In our [support agent test](../benchmarks.md), 87% of decisions never reached
+the LLM, and the agent solved at least as many tickets as when the LLM decided everything. The
+other 13% are why the LLM is there.
+
+You can leave it out. Then anything unclear comes back as `uncertain`, and a person or your
+existing code takes over. That is a good design when data may not leave your network.
