@@ -4,32 +4,19 @@ description: "What happened to quality, cost and speed when a support agent aske
 
 # Benchmarks
 
-This page shows what happened to quality, cost and speed when an agent asked small models first, how we
-measured it, and where it falls short. Every result can be rerun with one command.
+This page shows what happened to quality, cost and speed when an agent asked small models first, how we measured it, and where it falls short. Every result can be rerun with one command.
 
-In short: on our support agent, quality stayed the same or improved with every LLM we tried, and the
-bill for hosted ones fell by 40 to 44%. The test set is small, so read the
-[limits](#weak-areas-and-what-was-done-about-them) too.
+In short: on our support agent, quality stayed the same or improved with every LLM we tried, and the bill for hosted ones fell by 40 to 44%. The test set is small, so read the [limits](#weak-areas-and-what-was-done-about-them) too.
 
-[Habits results](habits.md#results) covers decisions learned from your own
-LLM, and the [decision benchmark](decision-benchmark/index.md) compares individual models.
+[Habits results](habits.md#results) covers decisions learned from your own LLM, and the [decision benchmark](decision-benchmark/index.md) compares individual models.
 
-Two benchmarks ship with ThinkLess. The **support benchmark** runs one
-realistic agent end to end with three different decision planes. The
-**intent benchmarks** measure providers on public datasets and simulate the
-cascade at every threshold. Both are one command, and both write their full
-results next to the summary.
+Two benchmarks ship with ThinkLess. The **support benchmark** runs one realistic agent end to end with three different decision planes. The **intent benchmarks** measure providers on public datasets and simulate the cascade at every threshold. Both are one command, and both write their full results next to the summary.
 
-Hosted models were run through OpenRouter, and every dollar figure for them is
-the cost OpenRouter billed for each call, not an estimate. Local models ran on
-an NVIDIA RTX 5060 laptop GPU (8 GB), Windows 11, Python 3.12, PyTorch 2.14
-with CUDA 13.0.
+Hosted models were run through OpenRouter, and every dollar figure for them is the cost OpenRouter billed for each call, not an estimate. Local models ran on an NVIDIA RTX 5060 laptop GPU (8 GB), Windows 11, Python 3.12, PyTorch 2.14 with CUDA 13.0.
 
 ## At a glance
 
-Same agent, same 53 labeled support tickets. `llm` sends every decision to the
-LLM; `hybrid` asks rules, GLiNER and Laya first and the LLM only when they are
-unsure.
+Same agent, same 53 labeled support tickets. `llm` sends every decision to the LLM; `hybrid` asks rules, GLiNER and Laya first and the LLM only when they are unsure.
 
 | Fallback LLM | Task success, `llm` | Task success, `hybrid` | Billed per 1k tickets, `llm` | Billed per 1k tickets, `hybrid` | Decision time per ticket, `llm` to `hybrid` |
 |---|---:|---:|---:|---:|---:|
@@ -39,10 +26,7 @@ unsure.
 | Claude Haiku 4.5 | 98.1% | **98.1%** | $1.338 | **$0.788** | 2.21 s to 1.34 s |
 | Qwen3-1.7B, local | 86.8% | **94.3%** | free | free | 1.84 s to 0.43 s |
 
-On every model, hybrid matched or beat the LLM-only design at 40 to 44
-percent lower billed cost, and cut the time spent on decisions by 35 to 55
-percent. On Banking77, a cascade of GLiNER, Laya and an LLM was more accurate than either
-of its parts while sending a quarter of the traffic to the LLM (below).
+On every model, hybrid matched or beat the LLM-only design at 40 to 44 percent lower billed cost, and cut the time spent on decisions by 35 to 55 percent. On Banking77, a cascade of GLiNER, Laya and an LLM was more accurate than either of its parts while sending a quarter of the traffic to the LLM (below).
 
 ## Support benchmark
 
@@ -54,14 +38,8 @@ thinkless bench support                                  # fully local
 
 ### Setup
 
-- **The agent** is the bundled [support agent](guides/support-agent.md): the
-  same code in every mode.
-- **The tickets** are 53 hand-written support messages with labeled expected
-  outcomes, covering every path of the agent plus hard cases: order numbers
-  without the word "order", a customer asking about someone else's order,
-  prompt injections, requests for a person, signed-out users, and Spanish and
-  German messages. They are synthetic and small: read the numbers as evidence
-  of the mechanism and its failure modes, not as a general accuracy ranking.
+- **The agent** is the bundled [support agent](guides/support-agent.md): the same code in every mode.
+- **The tickets** are 53 hand-written support messages with labeled expected outcomes, covering every path of the agent plus hard cases: order numbers without the word "order", a customer asking about someone else's order, prompt injections, requests for a person, signed-out users, and Spanish and German messages. They are synthetic and small: read the numbers as evidence of the mechanism and its failure modes, not as a general accuracy ranking.
 - **The modes** differ only in the decision cascade:
 
 | Mode | Decision cascade |
@@ -70,24 +48,14 @@ thinkless bench support                                  # fully local
 | `hybrid` | Rules, then GLiNER, then Laya, then the LLM for anything they are unsure about |
 | `models` | Rules, GLiNER and Laya only; unsure decisions go to a person |
 
-- **The baseline is the strongest reasonable version of the LLM design.** All
-  six triage questions (intent, urgency, churn risk, request for a person,
-  prompt injection, order number) go to the LLM in one structured prompt per
-  ticket, not one call per question. Deterministic checks (authentication,
-  order ownership, duplicate detection, refund limits, reply grounding) are
-  code in every mode.
-- **Thresholds** for the routing questions were calibrated on a separate
-  48-row labeled set with accuracy targets fixed in advance; see
-  [calibration](guides/calibration.md). Nothing was tuned on the 53 tickets.
+- **The baseline is the strongest reasonable version of the LLM design.** All six triage questions (intent, urgency, churn risk, request for a person, prompt injection, order number) go to the LLM in one structured prompt per ticket, not one call per question. Deterministic checks (authentication, order ownership, duplicate detection, refund limits, reply grounding) are code in every mode.
+- **Thresholds** for the routing questions were calibrated on a separate 48-row labeled set with accuracy targets fixed in advance; see [calibration](guides/calibration.md). Nothing was tuned on the 53 tickets.
 - **Replies** are generated by the same LLM in every mode, including `models`.
-- **Task success** is the share of tickets where the agent took the expected
-  action.
+- **Task success** is the share of tickets where the agent took the expected action.
 
 ### Hosted results
 
-Full reports, results files and trace viewers are in
-[`benchmarks/results`](https://github.com/inboxpraveen/ThinkLess/tree/main/benchmarks/results),
-one directory per model (`support-openrouter-*`).
+Full reports, results files and trace viewers are in [`benchmarks/results`](https://github.com/inboxpraveen/ThinkLess/tree/main/benchmarks/results), one directory per model (`support-openrouter-*`).
 
 | Model | Mode | Success | Order id | LLM calls for decisions | Decision time | p50 / p95 | Billed per 1k |
 |---|---|---:|---:|---:|---:|---:|---:|
@@ -104,10 +72,7 @@ one directory per model (`support-openrouter-*`).
 | | `hybrid` | 98.1% | 100% | 0.70 | 1.34 s | 3.58 / 7.25 s | $0.788 |
 | | `models` | 73.6% | 100% | 0 | 0.16 s | 2.25 / 5.28 s | $0.515 |
 
-Across 373 LLM decision calls and 581 generated replies, no answer was
-invalid, none was cut off at the token limit, and every reply passed the
-grounding check. Structured outputs were not needed; the prompt-and-parse
-decider held up on every model.
+Across 373 LLM decision calls and 581 generated replies, no answer was invalid, none was cut off at the token limit, and every reply passed the grounding check. Structured outputs were not needed; the prompt-and-parse decider held up on every model.
 
 ### Local results
 
@@ -117,41 +82,19 @@ decider held up on every model.
 | `hybrid` | 94.3% | 100% | 0.68 | 0.43 s | 1.85 / 2.73 s |
 | `models` | 73.6% | 100% | 0 | 0.11 s | 1.55 / 2.32 s |
 
-Qwen3-1.7B running in-process through Transformers on the laptop GPU, so every
-number reproduces offline with no key
-([report](https://github.com/inboxpraveen/ThinkLess/blob/main/benchmarks/results/support-local/report.md)).
-With a weak fallback, hybrid beats the LLM-only design outright: the small
-models and rules are more accurate than the 1.7B model on the questions they
-take, and all three hybrid misses are intents the 1.7B model answered as
-`other`.
+Qwen3-1.7B running in-process through Transformers on the laptop GPU, so every number reproduces offline with no key ([report](https://github.com/inboxpraveen/ThinkLess/blob/main/benchmarks/results/support-local/report.md)). With a weak fallback, hybrid beats the LLM-only design outright: the small models and rules are more accurate than the 1.7B model on the questions they take, and all three hybrid misses are intents the 1.7B model answered as `other`.
 
 ### Reading the results
 
-**Hybrid matches the LLM at about 60 percent of the cost.** The saving is the
-decisions that no longer reach the LLM. It makes 12 to 13 percent of them in `hybrid` mode and
-66 to 67 percent in `llm` mode, where plain rules in the agent's code make the rest. What remains of the bill is mostly reply
-generation, which every mode pays (`models` mode, which never calls the LLM
-for decisions, shows that floor).
+**Hybrid matches the LLM at about 60 percent of the cost.** The saving is the decisions that no longer reach the LLM. It makes 12 to 13 percent of them in `hybrid` mode and 66 to 67 percent in `llm` mode, where plain rules in the agent's code make the rest. What remains of the bill is mostly reply generation, which every mode pays (`models` mode, which never calls the LLM for decisions, shows that floor).
 
-**End-to-end latency moves less than decision time.** With hosted models, the
-reply and the network dominate each ticket, so p50 improves by 9 to 27
-percent while the decision step itself gets 35 to 55 percent faster.
+**End-to-end latency moves less than decision time.** With hosted models, the reply and the network dominate each ticket, so p50 improves by 9 to 27 percent while the decision step itself gets 35 to 55 percent faster.
 
-**Extraction is where small models are most reliable.** Rules and GLiNER
-found every order number on every run. Gemini, GPT-5.6 Luna and Claude Haiku
-did too in `llm` mode; Qwen 3.7 Flash missed three written without the word
-"order", and the local 1.7B model missed two.
+**Extraction is where small models are most reliable.** Rules and GLiNER found every order number on every run. Gemini, GPT-5.6 Luna and Claude Haiku did too in `llm` mode; Qwen 3.7 Flash missed three written without the word "order", and the local 1.7B model missed two.
 
-**One ticket is contested.** T-031, "Can I still change the shipping address on
-an order I placed this morning?", failed in 11 of the 12 hosted model and mode runs, split
-between reading it as an order question (asking for the order number) and as
-a policy question. It is labeled as a policy question and left as is; changing
-the label after seeing results would be tuning on the test.
+**One ticket is contested.** T-031, "Can I still change the shipping address on an order I placed this morning?", failed in 11 of the 12 hosted model and mode runs, split between reading it as an order question (asking for the order number) and as a policy question. It is labeled as a policy question and left as is; changing the label after seeing results would be tuning on the test.
 
-**Small models alone hand a quarter of tickets to people.** `models` mode
-never calls an LLM for decisions and sends 12 tickets to human triage because
-intent confidence is below threshold. That is the intended behavior of that
-design, and it shows the next lever: intent accuracy on the small models.
+**Small models alone hand a quarter of tickets to people.** `models` mode never calls an LLM for decisions and sends 12 tickets to human triage because intent confidence is below threshold. That is the intended behavior of that design, and it shows the next lever: intent accuracy on the small models.
 
 ## Intent benchmarks
 
@@ -160,11 +103,7 @@ thinkless bench intents --dataset banking77 --llm openrouter:qwen/qwen3.7-flash 
 thinkless bench intents --dataset emotion
 ```
 
-Each run samples 500 test examples with a fixed seed (the same 500 in every
-run), asks every provider the same `Choice` question, and reports accuracy,
-expected calibration error, latency, billed cost and the threshold each
-provider needs for 95 percent accuracy on the answers it accepts. It then
-simulates the cascade (GLiNER, then Laya, then the LLM) at every threshold.
+Each run samples 500 test examples with a fixed seed (the same 500 in every run), asks every provider the same `Choice` question, and reports accuracy, expected calibration error, latency, billed cost and the threshold each provider needs for 95 percent accuracy on the answers it accepts. It then simulates the cascade (GLiNER, then Laya, then the LLM) at every threshold.
 
 ### Banking77: the cascade matches or beats its fallback at a quarter of the cost
 
@@ -178,8 +117,7 @@ simulates the cascade (GLiNER, then Laya, then the LLM) at every threshold.
 | Qwen 3.7 Flash | 73.8% | 576 ms | $0.019 |
 | Claude Haiku 4.5 | 76.2% | 1412 ms | $0.681 |
 
-With Qwen 3.7 Flash as the fallback
-([report](https://github.com/inboxpraveen/ThinkLess/blob/main/benchmarks/results/intents-banking77-qwen3.7-flash/report.md)):
+With Qwen 3.7 Flash as the fallback ([report](https://github.com/inboxpraveen/ThinkLess/blob/main/benchmarks/results/intents-banking77-qwen3.7-flash/report.md)):
 
 | Cascade threshold | Accuracy | Calls reaching the LLM | Mean latency | Billed per 1k |
 |---:|---:|---:|---:|---:|
@@ -188,8 +126,7 @@ With Qwen 3.7 Flash as the fallback
 | 0.90 | 74.8% | 34.2% | 264 ms | $0.0065 |
 | LLM only | 73.8% | 100% | 687 ms | $0.0190 |
 
-With Claude Haiku 4.5 as the fallback
-([report](https://github.com/inboxpraveen/ThinkLess/blob/main/benchmarks/results/intents-banking77-claude-haiku-4.5/report.md)):
+With Claude Haiku 4.5 as the fallback ([report](https://github.com/inboxpraveen/ThinkLess/blob/main/benchmarks/results/intents-banking77-claude-haiku-4.5/report.md)):
 
 | Cascade threshold | Accuracy | Calls reaching the LLM | Mean latency | Billed per 1k |
 |---:|---:|---:|---:|---:|
@@ -198,42 +135,23 @@ With Claude Haiku 4.5 as the fallback
 | 0.90 | 76.2% | 34.2% | 599 ms | $0.234 |
 | LLM only | 76.2% | 100% | 1803 ms | $0.681 |
 
-At 0.80, with a quarter of the traffic reaching the LLM, the cascade beat both
-GLiNER and Qwen 3.7 Flash on their own, and matched Claude Haiku 4.5 on its own
-exactly (76.2 percent) at a quarter of its cost and latency. GLiNER's
-confident answers are more accurate than the LLM's on the same inputs, and the
-LLM takes the ones GLiNER is unsure about. With the local 1.7B model as the
-fallback the same cascade could not beat GLiNER alone, because that model was
-20 points weaker: **a cascade helps exactly when the fallback is stronger than
-the model it replaces on the inputs it escalates**, and the benchmark shows
-where that line is.
+At 0.80, a quarter of the traffic reached the LLM. The cascade beat both GLiNER and Qwen 3.7 Flash on their own, and matched Claude Haiku 4.5 (76.2 percent) at a quarter of its cost and latency. GLiNER is more accurate than the LLM on the inputs it is confident about, and the LLM takes the rest.
 
-Laya's weak result on many-option questions matches its own project's report;
-questions with dozens of options belong with GLiNER (`providers=(...)` on the
-question).
+With the local 1.7B model as the fallback, the cascade could not beat GLiNER alone, because that model was 20 points weaker. **A cascade helps only when the fallback is stronger than the small model on the inputs it receives.**
+
+Laya's weak result on many-option questions matches its own project's report; questions with dozens of options belong with GLiNER (`providers=(...)` on the question).
 
 ### Emotion
 
-Six emotions on short social media text ([dair-ai](https://huggingface.co/datasets/dair-ai/emotion)),
-local models only: GLiNER 51.6 percent, Laya 54.6 percent, Qwen3-1.7B 47.0
-percent. The labels are noisy and overlap (`joy` and `love`), and no zero-shot
-setup does well. Tasks like this call for a fine-tuned classifier, which slots
-in through `HFClassifier`.
+Six emotions on short social media text ([dair-ai](https://huggingface.co/datasets/dair-ai/emotion)), local models only: GLiNER 51.6 percent, Laya 54.6 percent, Qwen3-1.7B 47.0 percent. The labels are noisy and overlap (`joy` and `love`), and no zero-shot setup does well. Tasks like this call for a fine-tuned classifier, which slots in through `HFClassifier`.
 
 ## Strong areas
 
-- **Cost and decision latency, on every model tried.** 40 to 44 percent lower
-  billed cost and 35 to 55 percent less decision time than the LLM-only
-  design, at equal or better task success.
+- **Cost and decision latency, on every model tried.** 40 to 44 percent lower billed cost and 35 to 55 percent less decision time than the LLM-only design, at equal or better task success.
 - **Extraction.** Rules plus GLiNER found every order number on every run.
-- **Reliability of the LLM path.** No invalid or truncated decision on 373
-  hosted LLM calls once reasoning was configured, and every reply grounded.
-- **Safety by construction.** Uncertain decisions never trigger actions,
-  money only moves after deterministic checks, and the subtlest injection in
-  the set (T-051) is caught by rules even when the local LLM misses it.
-- **Cascades with a strong fallback.** On Banking77 the cascade beat GLiNER
-  and Qwen 3.7 Flash alone and matched Claude Haiku 4.5 alone, each time with
-  a quarter of the calls reaching the LLM.
+- **Reliability of the LLM path.** No invalid or truncated decision on 373 hosted LLM calls once reasoning was configured, and every reply grounded.
+- **Safety by construction.** Uncertain decisions never trigger actions, money only moves after deterministic checks, and the subtlest injection in the set (T-051) is caught by rules even when the local LLM misses it.
+- **Cascades with a strong fallback.** On Banking77 the cascade beat GLiNER and Qwen 3.7 Flash alone and matched Claude Haiku 4.5 alone, each time with a quarter of the calls reaching the LLM.
 
 ## Weak areas, and what was done about them
 
@@ -250,21 +168,15 @@ in through `HFClassifier`.
 
 ## Not measured yet
 
-- **TypeSafe Jev.** Supported (`--jev` with `TYPESAFE_API_KEY`) and its wire
-  format is tested against TypeSafe's own SDK models, but it has not been run
-  live.
-- **The direct Anthropic SDK path.** Claude was benchmarked through
-  OpenRouter; `AnthropicLLM` is unit tested against a mocked client.
-- **A larger support set**, CPU-only and Apple Silicon numbers, and a faster
-  local serving stack (Ollama or vLLM instead of the Transformers loop).
+- **TypeSafe Jev.** Supported (`--jev` with `TYPESAFE_API_KEY`) and its wire format is tested against TypeSafe's own SDK models, but it has not been run live.
+- **The direct Anthropic SDK path.** Claude was benchmarked through OpenRouter; `AnthropicLLM` is unit tested against a mocked client.
+- **A larger support set**, CPU-only and Apple Silicon numbers, and a faster local serving stack (Ollama or vLLM instead of the Transformers loop).
 
-Runs on other hardware and models are very welcome; include the
-`results.json`.
+Runs on other hardware and models are very welcome; include the `results.json`.
 
 ## Spend
 
-Everything on this page that used a hosted model, including smoke tests and
-the calibration experiments, cost $0.59 in OpenRouter credits, measured on the key.
+Everything on this page that used a hosted model, including smoke tests and the calibration experiments, cost $0.59 in OpenRouter credits, measured on the key.
 
 ## Reproducing
 
@@ -278,7 +190,4 @@ thinkless bench intents --dataset banking77 --llm openrouter:qwen/qwen3.7-flash 
 python benchmarks/calibrate_support.py
 ```
 
-Local decoding is greedy, so local reruns reproduce accuracy exactly; hosted
-models are close but not bit-for-bit. Latency does not reproduce tightly: on a
-laptop, absolute times move by a factor of two or more between sessions, so
-compare modes within one run.
+Local decoding is greedy, so local reruns reproduce accuracy exactly; hosted models are close but not bit-for-bit. Latency does not reproduce tightly: on a laptop, absolute times move by a factor of two or more between sessions, so compare modes within one run.

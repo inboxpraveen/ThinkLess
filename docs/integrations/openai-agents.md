@@ -4,28 +4,19 @@ description: "Faster guardrails, specialist routing and tool checks for the Open
 
 # OpenAI Agents SDK
 
-A guardrail in the OpenAI Agents SDK is usually a second agent, which means a second LLM call
-before your agent can start. ThinkLess can do that check with a rule or a classifier, pick the
-right specialist without a triage call, and stop a tool from running outside your policy.
+A guardrail in the OpenAI Agents SDK is usually a second agent, which means a second LLM call before your agent can start. ThinkLess can do that check with a rule or a classifier, pick the right specialist without a triage call, and stop a tool from running outside your policy.
 
 ```bash
 pip install "thinkless[openai-agents]"
 ```
 
-The adapter lives in `thinkless.integrations.openai_agents` and returns the
-SDK's own objects: an `InputGuardrail`, a `ToolInputGuardrail` and plain
-`Agent` instances. Runs, handoffs, sessions and SDK tracing work as before.
+The adapter lives in `thinkless.integrations.openai_agents` and returns the SDK's own objects: an `InputGuardrail`, a `ToolInputGuardrail` and plain `Agent` instances. Runs, handoffs, sessions and SDK tracing work as before.
 
-The complete example is
-[`examples/09_openai_agents.py`](https://github.com/inboxpraveen/ThinkLess/blob/main/examples/09_openai_agents.py).
-It runs against OpenRouter or OpenAI when a key is set, and prints the
-ThinkLess decisions without one.
+The complete example is [`examples/09_openai_agents.py`](https://github.com/inboxpraveen/ThinkLess/blob/main/examples/09_openai_agents.py). It runs against OpenRouter or OpenAI when a key is set, and prints the ThinkLess decisions without one.
 
 ## Input guardrails
 
-The SDK's guardrail pattern runs a second agent, and so a second LLM call, to
-check the input. A ThinkLess guardrail answers the same question with a rule
-or a classifier first:
+The SDK's guardrail pattern runs a second agent, and so a second LLM call, to check the input. A ThinkLess guardrail answers the same question with a rule or a classifier first:
 
 ```python
 from agents import Agent, InputGuardrailTripwireTriggered, Runner
@@ -54,21 +45,13 @@ except InputGuardrailTripwireTriggered as blocked:
     info = blocked.guardrail_result.output.output_info   # the decision summary
 ```
 
-The guardrail trips only when the decision is accepted with the tripping
-answer (`trip_when=True` by default). An uncertain decision does not trip it,
-so give the engine an LLM decider as its last provider when every input needs
-a verdict.
+The guardrail trips only when the decision is accepted with the tripping answer (`trip_when=True` by default). An uncertain decision does not trip it, so give the engine an LLM decider as its last provider when every input needs a verdict.
 
-By default the check runs before the agent (`run_in_parallel=False`). Rules
-and small models answer in milliseconds, so waiting costs little, and a
-tripped check stops the run before the agent's model is called at all. Pass
-`run_in_parallel=True` for the SDK's own behavior.
+By default the check runs before the agent (`run_in_parallel=False`). Rules and small models answer in milliseconds, so waiting costs little, and a tripped check stops the run before the agent's model is called at all. Pass `run_in_parallel=True` for the SDK's own behavior.
 
 ## Tool guardrails
 
-A tool input guardrail sees the tool's name and JSON arguments before it
-runs. The ThinkLess version allows the call only on a confident decision, and
-otherwise sends the model a message in place of the tool result:
+A tool input guardrail sees the tool's name and JSON arguments before it runs. The ThinkLess version allows the call only on a confident decision, and otherwise sends the model a message in place of the tool result:
 
 ```python
 from agents import function_tool
@@ -107,15 +90,11 @@ The question is asked about `{"tool": "refund", "arguments": {...}}`.
 | `on_reject` | `"reject"` | `raise` stops the run with `ToolInputGuardrailTripwireTriggered` instead |
 | `message` | a generic refusal | text, or a function of the decision |
 
-For limits that must hold, write the check as a rule. A model is for the
-judgment calls a rule cannot express, such as "does this message come from
-the account holder?".
+For limits that must hold, write the check as a rule. A model is for the judgment calls a rule cannot express, such as "does this message come from the account holder?".
 
 ## Route to a specialist
 
-A triage agent whose only job is to hand off costs one LLM call per request,
-and that call is often the slowest step. `route_agent` decides the intent
-first and starts the run on the right agent directly:
+A triage agent whose only job is to hand off costs one LLM call per request, and that call is often the slowest step. `route_agent` decides the intent first and starts the run on the right agent directly:
 
 ```python
 from thinkless.integrations.openai_agents import route_agent
@@ -132,8 +111,7 @@ agent = await route_agent(
 result = await Runner.run(agent, message)
 ```
 
-Unclear requests still start at `triage`, with its handoffs intact. In the
-example, three of five requests skip the triage call entirely.
+Unclear requests still start at `triage`, with its handoffs intact. In the example, three of five requests skip the triage call entirely.
 
 ## Using a model other than OpenAI
 
@@ -150,6 +128,4 @@ set_tracing_disabled(True)   # SDK traces upload to OpenAI and need an OpenAI ke
 agent = Agent(name="support", instructions="...", model=model)
 ```
 
-ThinkLess's own `LLMDecider` can use the same account:
-`from_spec("openrouter:qwen/qwen3.7-flash")`, see
-[LLM backends](../guides/llm-backends.md).
+ThinkLess's own `LLMDecider` can use the same account: `from_spec("openrouter:qwen/qwen3.7-flash")`, see [LLM backends](../guides/llm-backends.md).

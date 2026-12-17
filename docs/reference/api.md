@@ -1,10 +1,6 @@
 # Python API
 
-The public API is everything importable from `thinkless`,
-`thinkless.providers`, `thinkless.llm`, `thinkless.tracing`,
-`thinkless.shadow`, `thinkless.habits`, `thinkless.integrations` and
-`thinkless.server`. Anything with a leading underscore is internal and may
-change.
+The public API is everything importable from `thinkless`, `thinkless.providers`, `thinkless.llm`, `thinkless.tracing`, `thinkless.shadow`, `thinkless.habits`, `thinkless.integrations` and `thinkless.server`. Anything with a leading underscore is internal and may change.
 
 ## Engine
 

@@ -4,27 +4,19 @@ description: "Route LangGraph graphs with rules and small models instead of an L
 
 # LangGraph
 
-Many graphs begin with an LLM node whose only job is to choose the next node. With ThinkLess,
-that choice can come from a rule or a small model, and the LLM node becomes the place where
-unclear messages go.
+Many graphs begin with an LLM node whose only job is to choose the next node. With ThinkLess, that choice can come from a rule or a small model, and the LLM node becomes the place where unclear messages go.
 
 ```bash
 pip install "thinkless[langgraph]"
 ```
 
-The adapter lives in `thinkless.integrations.langgraph`. It adds no node
-types of its own: a router is a plain function for `add_conditional_edges`,
-and a decision node is a plain node function. Graphs, checkpointers,
-streaming and LangSmith tracing keep working as before.
+The adapter lives in `thinkless.integrations.langgraph`. It adds no node types of its own: a router is a plain function for `add_conditional_edges`, and a decision node is a plain node function. Graphs, checkpointers, streaming and LangSmith tracing keep working as before.
 
-The complete example is
-[`examples/08_langgraph_router.py`](https://github.com/inboxpraveen/ThinkLess/blob/main/examples/08_langgraph_router.py).
-It runs with no model downloads and no API key.
+The complete example is [`examples/08_langgraph_router.py`](https://github.com/inboxpraveen/ThinkLess/blob/main/examples/08_langgraph_router.py). It runs with no model downloads and no API key.
 
 ## Route on a decision
 
-A common graph starts with an LLM node that reads the message and decides
-where to go. Replace the decision, keep the node:
+A common graph starts with an LLM node that reads the message and decides where to go. Replace the decision, keep the node:
 
 ```python
 from langgraph.graph import START, MessagesState, StateGraph
@@ -59,11 +51,7 @@ builder.add_node("agent", agent)
 builder.add_conditional_edges(START, intent, intent.destinations)
 ```
 
-The router reads the latest user message from `state["messages"]`, decides
-the intent, and returns the node for an accepted answer. Uncertain answers,
-abstentions and answers without a route go to `default`. Passing
-`intent.destinations` as the path map lets `graph.get_graph().draw_mermaid()`
-show every edge.
+The router reads the latest user message from `state["messages"]`, decides the intent, and returns the node for an accepted answer. Uncertain answers, abstentions and answers without a route go to `default`. Passing `intent.destinations` as the path map lets `graph.get_graph().draw_mermaid()` show every edge.
 
 For inputs other than the last message, pass `state=`:
 
@@ -74,9 +62,7 @@ router(engine, INTENT, routes, default="agent",
 
 ## Answer several questions in one node
 
-Most turns need more than one decision: the intent, an order number, whether
-the customer asks for a person. `decision_node` answers them as one batch
-(one call per provider) and writes plain dictionaries into the state:
+Most turns need more than one decision: the intent, an order number, whether the customer asks for a person. `decision_node` answers them as one batch (one call per provider) and writes plain dictionaries into the state:
 
 ```python
 from thinkless import Extract, YesNo
@@ -105,15 +91,9 @@ state["decisions"]["intent"]
 #  "question": "intent", "input_hash": "..."}
 ```
 
-A router reuses the stored answer when the question and its input match the
-decision node's record. A new user message, a change to an input assembled by
-`state=`, or an older checkpoint without an input fingerprint makes it ask
-again. Use the same `state=` function on the node and router to share results
-for custom inputs. Inputs that cannot be encoded as JSON are decided afresh.
-Pass `key=None` to always ask.
+A router reuses the stored answer when the question and its input match the decision node's record. A new user message, a change to an input assembled by `state=`, or an older checkpoint without an input fingerprint makes it ask again. Use the same `state=` function on the node and router to share results for custom inputs. Inputs that cannot be encoded as JSON are decided afresh. Pass `key=None` to always ask.
 
-Nodes downstream read the values directly, and should check `accepted`
-before acting on one:
+Nodes downstream read the values directly, and should check `accepted` before acting on one:
 
 ```python
 def tracking(state: State) -> dict:
@@ -125,8 +105,7 @@ def tracking(state: State) -> dict:
 
 ## Gate a tool
 
-Put `gate` under LangChain's `@tool`. The tool keeps its name, docstring and
-argument schema, so `ToolNode` and `bind_tools` see no difference:
+Put `gate` under LangChain's `@tool`. The tool keeps its name, docstring and argument schema, so `ToolNode` and `bind_tools` see no difference:
 
 ```python
 from langchain_core.tools import tool
@@ -150,16 +129,11 @@ def refund(order_id: str, amount: float) -> str:
     return payments.refund(order_id, amount)
 ```
 
-The question is asked about `{"tool": "refund", "arguments": {...}}`. A
-blocked call returns the `on_block` text as the tool result, so the model can
-tell the user what happened. Without `on_block`, `ToolBlockedError` is raised.
-For policy checks, prefer rules: a limit that must hold should be code.
+The question is asked about `{"tool": "refund", "arguments": {...}}`. A blocked call returns the `on_block` text as the tool result, so the model can tell the user what happened. Without `on_block`, `ToolBlockedError` is raised. For policy checks, prefer rules: a limit that must hold should be code.
 
 ## Async graphs
 
-`router` and `decision_node` call the engine synchronously. In a graph run
-with `ainvoke` or `astream`, use the async forms, which run the engine on a
-worker thread so model inference never blocks the event loop:
+`router` and `decision_node` call the engine synchronously. In a graph run with `ainvoke` or `astream`, use the async forms, which run the engine on a worker thread so model inference never blocks the event loop:
 
 ```python
 from thinkless.integrations.langgraph import adecision_node
@@ -176,8 +150,7 @@ builder.add_conditional_edges("triage", route_intent, intent.destinations)
 
 ## Tracing
 
-ThinkLess spans go to the engine's tracer, LangGraph's to LangSmith. To see a
-whole turn in one ThinkLess trace, invoke the graph inside a run:
+ThinkLess spans go to the engine's tracer, LangGraph's to LangSmith. To see a whole turn in one ThinkLess trace, invoke the graph inside a run:
 
 ```python
 with engine.run("ticket", user=user_id) as run:
@@ -185,5 +158,4 @@ with engine.run("ticket", user=user_id) as run:
 print(run.summary().llm_calls, run.summary().cost_usd)
 ```
 
-Every decision, `engine.generate` call and function decorated with
-`thinkless.tool` inside the block becomes part of that trace.
+Every decision, `engine.generate` call and function decorated with `thinkless.tool` inside the block becomes part of that trace.

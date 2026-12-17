@@ -1,8 +1,6 @@
 # Decision benchmark
 
-A provider-neutral benchmark for the models that make an agent's routine
-decisions. The method, the leaderboard and the submission guide are in the
-documentation: https://inboxpraveen.github.io/ThinkLess/decision-benchmark/
+A provider-neutral benchmark for the models that make an agent's routine decisions. The method, the leaderboard and the submission guide are in the documentation: https://inboxpraveen.github.io/ThinkLess/decision-benchmark/
 
 | Path | |
 |---|---|

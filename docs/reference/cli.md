@@ -15,24 +15,17 @@ The commands most people start with:
 | Look at what your app decided | `thinkless trace view` |
 | Check your setup | `thinkless doctor` |
 
-Every command has `--help`. The reasoning model is chosen with
-`--llm backend[:model]` (for example `openrouter:qwen/qwen3.7-flash`) and its
-reasoning with `--reasoning default|off|minimal|low|medium|high`; see
-[LLM backends](../guides/llm-backends.md#spec-strings).
+Every command has `--help`. The reasoning model is chosen with `--llm backend[:model]` (for example `openrouter:qwen/qwen3.7-flash`) and its reasoning with `--reasoning default|off|minimal|low|medium|high`; see [LLM backends](../guides/llm-backends.md#spec-strings).
 
-Every command reads `./.env` first. Variables already set in the environment
-win, and values are never printed.
+Every command reads `./.env` first. Variables already set in the environment win, and values are never printed.
 
 ## `thinkless doctor`
 
-Checks the environment: Python, torch and the accelerator, which optional
-backends are installed, which API keys are set, and the active settings.
-Include its output in bug reports.
+Checks the environment: Python, torch and the accelerator, which optional backends are installed, which API keys are set, and the active settings. Include its output in bug reports.
 
 ## `thinkless demo`
 
-Runs the support agent on one ticket and prints the trace tree, the action
-and the reply.
+Runs the support agent on one ticket and prints the trace tree, the action and the reply.
 
 | Option | Default | |
 |---|---|---|
@@ -46,8 +39,7 @@ and the reply.
 
 ## `thinkless bench support`
 
-Runs every scenario in every mode and writes `results.json`, `report.md`,
-per-ticket traces and `viewer.html` to the output directory.
+Runs every scenario in every mode and writes `results.json`, `report.md`, per-ticket traces and `viewer.html` to the output directory.
 
 | Option | Default | |
 |---|---|---|
@@ -74,8 +66,7 @@ Accuracy, calibration and the simulated cascade on a public dataset.
 
 ## `thinkless calibrate DATA`
 
-Sweeps thresholds for one question and provider on labeled JSON Lines and
-recommends the lowest threshold that meets the target.
+Sweeps thresholds for one question and provider on labeled JSON Lines and recommends the lowest threshold that meets the target.
 
 | Option | Default | |
 |---|---|---|
@@ -107,16 +98,11 @@ Reads the logs written by [shadow mode](../guides/shadow-mode.md).
 | `shadow check LOGS...` | Check each question against rollout limits. Use `--question`, `--target`, `--min-calls`, `--min-coverage`, `--min-savings`, `--max-p95-ms` and `--json`. [Exit codes and examples](../guides/shadow-mode.md#check-a-release-in-ci) |
 | `shadow export LOGS... --out FILE` | Disagreements (or every call with `--all`) as labeling rows for `calibrate` |
 
-`shadow report` options: `--target` (agreement the lower bound must reach,
-default `0.95`), `--min-calls` (default `100`), `--volume` (decisions a month,
-for the monthly projection) and `--json`. `shadow export` options:
-`--question`, `--all` and `--label-from primary|shadow|none`.
+`shadow report` options: `--target` (agreement the lower bound must reach, default `0.95`), `--min-calls` (default `100`), `--volume` (decisions a month, for the monthly projection) and `--json`. `shadow export` options: `--question`, `--all` and `--label-from primary|shadow|none`.
 
 ## `thinkless habits`
 
-Finds the decisions in recorded LLM calls, learns them, and reports what
-[Habits](../habits.md) answered. Commands that use a live plan take
-`--dir` (default `.thinkless/habits`).
+Finds the decisions in recorded LLM calls, learns them, and reports what [Habits](../habits.md) answered. Commands that use a live plan take `--dir` (default `.thinkless/habits`).
 
 | Command | |
 |---|---|
@@ -132,8 +118,7 @@ Finds the decisions in recorded LLM calls, learns them, and reports what
 
 ## `thinkless serve ENGINE`
 
-Serves an engine over HTTP; see [serving](../guides/serving.md). `ENGINE` is
-`module:attribute`, an engine or a function that returns one.
+Serves an engine over HTTP; see [serving](../guides/serving.md). `ENGINE` is `module:attribute`, an engine or a function that returns one.
 
 | Option | Default | |
 |---|---|---|
@@ -150,8 +135,7 @@ Serves an engine over HTTP; see [serving](../guides/serving.md). `ENGINE` is
 
 ## `thinkless mcp ENGINE`
 
-Serves the registered questions as MCP tools, one `decide_<question>` tool
-each. `--transport stdio` (default) or `streamable-http`.
+Serves the registered questions as MCP tools, one `decide_<question>` tool each. `--transport stdio` (default) or `streamable-http`.
 
 ## Environment variables
 

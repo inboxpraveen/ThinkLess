@@ -1,8 +1,6 @@
 # Code of conduct
 
-ThinkLess is built by people with different backgrounds, levels of
-experience and opinions. We want taking part to be a good experience for all
-of them.
+ThinkLess is built by people with different backgrounds, levels of experience and opinions. We want taking part to be a good experience for all of them.
 
 ## What we expect
 
@@ -22,18 +20,12 @@ of them.
 
 ## Scope
 
-This applies in every project space: issues, pull requests, discussions and
-any other channel where someone represents the project.
+This applies in every project space: issues, pull requests, discussions and any other channel where someone represents the project.
 
 ## Reporting
 
-Report unacceptable behavior privately to the maintainer through
-[GitHub](https://github.com/inboxpraveen). Reports are handled confidentially.
-Maintainers may remove comments, reject contributions, and temporarily or
-permanently ban participants whose behavior is harmful, with an explanation
-where appropriate.
+Report unacceptable behavior privately to the maintainer through [GitHub](https://github.com/inboxpraveen). Reports are handled confidentially. Maintainers may remove comments, reject contributions, and temporarily or permanently ban participants whose behavior is harmful, with an explanation where appropriate.
 
 ## Attribution
 
-This code of conduct is adapted from the
-[Contributor Covenant](https://www.contributor-covenant.org), version 2.1.
+This code of conduct is adapted from the [Contributor Covenant](https://www.contributor-covenant.org), version 2.1.

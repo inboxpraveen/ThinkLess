@@ -4,9 +4,7 @@ description: "Connect ThinkLess to OpenAI, Anthropic, OpenRouter, Ollama, vLLM o
 
 # LLM backends
 
-ThinkLess works with the LLM you already have, hosted or on your own machine. The same one can
-write replies and act as the backup for decisions the small models aren't sure about. Four
-backends are included, and between them they cover nearly every way of running a model.
+ThinkLess works with the LLM you already have, hosted or on your own machine. The same one can write replies and act as the backup for decisions the small models aren't sure about. Four backends are included, and between them they cover nearly every way of running a model.
 
 | Backend | Class | Covers | Install |
 |---|---|---|---|
@@ -15,8 +13,7 @@ backends are included, and between them they cover nearly every way of running a
 | OpenAI-compatible | `OpenAICompatibleLLM` | OpenAI, Ollama, vLLM, LM Studio, llama.cpp server, Groq, Together | `thinkless[openai]` |
 | Anthropic | `AnthropicLLM` | Claude models on the Claude API | `thinkless[anthropic]` |
 
-The same backend is used for generation (`engine.generate`) and, wrapped in
-`LLMDecider`, as the last provider of the decision cascade.
+The same backend is used for generation (`engine.generate`) and, wrapped in `LLMDecider`, as the last provider of the decision cascade.
 
 ## Spec strings
 
@@ -36,26 +33,16 @@ The CLI and `thinkless.llm.from_spec()` accept `backend[:model]`:
 
 ## Reasoning
 
-Many current models reason before they answer, and the reasoning tokens are
-billed as output and count against `max_tokens`. For short decisions and
-replies that is usually wasted, and on some models it is worse: in testing,
-Qwen 3.7 Flash spent its entire budget reasoning and returned an empty reply.
+Many current models reason before they answer, and the reasoning tokens are billed as output and count against `max_tokens`. For short decisions and replies that is usually wasted, and on some models it is worse: in testing, Qwen 3.7 Flash spent its entire budget reasoning and returned an empty reply.
 
-`from_spec(..., reasoning=...)` and the CLI's `--reasoning` option set it per
-backend: `off`, `minimal`, `low`, `medium`, `high`, or `default` for the model's
-own default. They map to OpenRouter's `reasoning` option, Anthropic's
-`effort`, and the thinking switch of local chat templates.
+`from_spec(..., reasoning=...)` and the CLI's `--reasoning` option set it per backend: `off`, `minimal`, `low`, `medium`, `high`, or `default` for the model's own default. They map to OpenRouter's `reasoning` option, Anthropic's `effort`, and the thinking switch of local chat templates.
 
 ```bash
 thinkless bench support --llm openrouter:qwen/qwen3.7-flash --reasoning off
 thinkless bench support --llm openrouter:openai/gpt-5.6-luna --reasoning low
 ```
 
-As a safety net, `LLMDecider` detects a reply cut off at the token limit with
-answers missing, logs a warning naming the likely cause, and retries once with
-three times the budget. The retry is recorded on the attempt span
-(`truncated`, `retried`), so it shows up in traces rather than as silent
-abstentions.
+As a safety net, `LLMDecider` detects a reply cut off at the token limit with answers missing, logs a warning naming the likely cause, and retries once with three times the budget. The retry is recorded on the attempt span (`truncated`, `retried`), so it shows up in traces rather than as silent abstentions.
 
 ## In-process with Transformers
 
@@ -65,17 +52,9 @@ from thinkless.llm import TransformersLLM
 llm = TransformersLLM("Qwen/Qwen3-1.7B", device="auto", enable_thinking=False)
 ```
 
-Decoding is greedy by default, so benchmark runs are reproducible.
-Transformers normally swaps an explicit `do_sample=False` for the
-checkpoint's own sampling defaults; ThinkLess passes `use_model_defaults=False`
-to stop that. For Qwen3 and other models with a thinking switch, thinking is
-off: decisions and short replies do not benefit from long reasoning traces,
-and they cost latency.
+Decoding is greedy by default, so benchmark runs are reproducible. Transformers normally swaps an explicit `do_sample=False` for the checkpoint's own sampling defaults; ThinkLess passes `use_model_defaults=False` to stop that. For Qwen3 and other models with a thinking switch, thinking is off: decisions and short replies do not benefit from long reasoning traces, and they cost latency.
 
-This backend is the zero-setup option, and also the slowest: about 22 tokens
-per second for Qwen3-1.7B on an RTX 5060 laptop GPU. For real throughput, serve
-the same weights with Ollama, vLLM or llama.cpp and use the OpenAI-compatible
-backend.
+This backend is the zero-setup option, and also the slowest: about 22 tokens per second for Qwen3-1.7B on an RTX 5060 laptop GPU. For real throughput, serve the same weights with Ollama, vLLM or llama.cpp and use the OpenAI-compatible backend.
 
 ## OpenRouter
 
@@ -87,15 +66,10 @@ luna = OpenRouterLLM("openai/gpt-5.6-luna", reasoning={"effort": "low"})
 cheapest = OpenRouterLLM("google/gemini-2.5-flash-lite", provider_preferences={"sort": "price"})
 ```
 
-- The key comes from `OPENROUTER_API_KEY`. The CLI reads `./.env`, so a
-  line in that file is enough.
-- OpenRouter reports the billed cost of every call. ThinkLess records it on
-  the span with `cost_source="reported"` and uses it instead of the price
-  table, so benchmark reports show what you actually paid.
-- `reasoning` and `provider_preferences` pass through to OpenRouter's
-  `reasoning` and `provider` request options.
-- OpenRouter's key usage endpoint lags behind real spend by a few minutes;
-  the per-call costs in traces are immediate.
+- The key comes from `OPENROUTER_API_KEY`. The CLI reads `./.env`, so a line in that file is enough.
+- OpenRouter reports the billed cost of every call. ThinkLess records it on the span with `cost_source="reported"` and uses it instead of the price table, so benchmark reports show what you actually paid.
+- `reasoning` and `provider_preferences` pass through to OpenRouter's `reasoning` and `provider` request options.
+- OpenRouter's key usage endpoint lags behind real spend by a few minutes; the per-call costs in traces are immediate.
 
 ## OpenAI-compatible servers
 
@@ -106,17 +80,9 @@ ollama = OpenAICompatibleLLM("qwen3:8b", base_url="http://localhost:11434/v1", p
 openai = OpenAICompatibleLLM("<model-id>")  # reads OPENAI_API_KEY
 ```
 
-`provider` names the backend in traces and in the price table. Local servers
-(`ollama`, `vllm`, `lmstudio`, `llamacpp`) are recorded at zero cost. When a
-server reports cost in `usage.cost`, as OpenRouter does, that number is used.
+`provider` names the backend in traces and in the price table. Local servers (`ollama`, `vllm`, `lmstudio`, `llamacpp`) are recorded at zero cost. When a server reports cost in `usage.cost`, as OpenRouter does, that number is used.
 
-When `LLMDecider` asks for JSON, the client sends
-`response_format={"type": "json_object"}`. Some endpoints reject it; the
-client then retries once without it, logs a warning, and stops sending it for
-that instance, instead of failing every decision.
-`token_param` picks between `max_completion_tokens` (OpenAI's current name) and
-`max_tokens` (what most compatible servers accept); it is chosen from
-`base_url` when omitted.
+When `LLMDecider` asks for JSON, the client sends `response_format={"type": "json_object"}`. Some endpoints reject it; the client then retries once without it, logs a warning, and stops sending it for that instance, instead of failing every decision. `token_param` picks between `max_completion_tokens` (OpenAI's current name) and `max_tokens` (what most compatible servers accept); it is chosen from `base_url` when omitted.
 
 ## Anthropic
 
@@ -126,21 +92,10 @@ from thinkless.llm import AnthropicLLM
 claude = AnthropicLLM("claude-sonnet-5", effort="low")
 ```
 
-- Credentials resolve through the SDK: `ANTHROPIC_API_KEY`,
-  `ANTHROPIC_AUTH_TOKEN`, or a profile from `ant auth login`.
-- Sampling parameters are never sent. Current Claude models reject
-  `temperature`, and control depth with `effort` instead. `low` suits short
-  replies and decision questions. `effort` is supported on Opus 4.6 and later,
-  Sonnet 5 and Fable; Haiku 4.5 and Sonnet 4.5 reject it, so leave it unset for
-  those models.
-- Server-side refusal fallbacks (`fallbacks="default"` with the
-  `server-side-fallback-2026-07-01` beta) re-run a request that a safety
-  classifier declines on the recommended fallback model, within the same call.
-  They are on by default for the model families that document them (Opus 5 and
-  later, Fable 5, Mythos 5) and off for others. Pass `fallbacks=False` when
-  routing through Amazon Bedrock, Google Vertex AI or Microsoft Foundry.
-- A response with `stop_reason == "refusal"` returns empty text, so it is never
-  mistaken for an answer.
+- Credentials resolve through the SDK: `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, or a profile from `ant auth login`.
+- Sampling parameters are never sent. Current Claude models reject `temperature`, and control depth with `effort` instead. `low` suits short replies and decision questions. `effort` is supported on Opus 4.6 and later, Sonnet 5 and Fable; Haiku 4.5 and Sonnet 4.5 reject it, so leave it unset for those models.
+- Server-side refusal fallbacks (`fallbacks="default"` with the `server-side-fallback-2026-07-01` beta) re-run a request that a safety classifier declines on the recommended fallback model, within the same call. They are on by default for the model families that document them (Opus 5 and later, Fable 5, Mythos 5) and off for others. Pass `fallbacks=False` when routing through Amazon Bedrock, Google Vertex AI or Microsoft Foundry.
+- A response with `stop_reason == "refusal"` returns empty text, so it is never mistaken for an answer.
 
 ## Test status
 
@@ -168,5 +123,4 @@ class MyLLM(LLM):
         return Completion(text=text, model=self.model, usage=Usage(input_tokens=tokens_in, output_tokens=tokens_out))
 ```
 
-Add a price entry with `provider = "mycompany"` to your pricing file to have
-its cost show up in traces.
+Add a price entry with `provider = "mycompany"` to your pricing file to have its cost show up in traces.

@@ -5,13 +5,9 @@ description: Your app asks an LLM the same small questions all day. ThinkLess le
 
 # Stop using an LLM for every decision
 
-*Which team should get this? Is it urgent? Does this person want to talk to a human?* If your
-app uses an LLM, it probably asks questions like these all day, and pays for each one-word
-answer while a user waits.
+*Which team should get this? Is it urgent? Does this person want to talk to a human?* If your app uses an LLM, it probably asks questions like these all day, and pays for each one-word answer while a user waits.
 
-ThinkLess watches how your LLM answers them and learns to do it itself. When it has proven that
-the two agree, the easy ones are answered on your own machine in about 4 milliseconds. Your LLM
-keeps the unusual cases, along with all the thinking and writing.
+ThinkLess watches how your LLM answers them and learns to do it itself. When it has proven that the two agree, the easy ones are answered on your own machine in about 4 milliseconds. Your LLM keeps the unusual cases, along with all the thinking and writing.
 
 ```python
 from openai import OpenAI
@@ -20,8 +16,7 @@ from thinkless import habits
 client = habits.wrap(OpenAI())      # the only change to your code
 ```
 
-[Is this for you?](use-cases/index.md){ .md-button .md-button--primary }
-[Try it in your browser](student-test.md){ .md-button }
+[Is this for you?](use-cases/index.md){ .md-button .md-button--primary } [Try it in your browser](student-test.md){ .md-button }
 
 ![One customer message, before and after. Today five questions go to the LLM. With ThinkLess, four of them are answered locally once they are proven, and the LLM only writes the reply.](assets/before-after.svg)
 
@@ -31,8 +26,7 @@ client = habits.wrap(OpenAI())      # the only change to your code
 
 -   **[Customer support](use-cases/customer-support.md)**
 
-    Sort the ticket, find the order number and notice who wants a person, before the
-    LLM writes a word.
+    Sort the ticket, find the order number and notice who wants a person, before the LLM writes a word.
 
 -   **[AI agents](use-cases/agent-routing.md)**
 
@@ -65,26 +59,18 @@ pip install thinkless
 thinkless habits demo
 ```
 
-A pretend support bot sends its messages to a stand-in LLM. ThinkLess records the
-first 300, quietly checks itself on the next 450, and then answers most of the rest on
-its own.
+A pretend support bot sends its messages to a stand-in LLM. ThinkLess records the first 300, quietly checks itself on the next 450, and then answers most of the rest on its own.
 
-If you have logs of real LLM calls, `thinkless habits scan logs/` shows which of them are
-small decisions. It sends nothing anywhere.
+If you have logs of real LLM calls, `thinkless habits scan logs/` shows which of them are small decisions. It sends nothing anywhere.
 
 ## How it earns the job
 
 1. **It watches.** Your LLM answers everything, as it does today.
-2. **It learns.** Each repeated question gets a small model of its own, trained on your
-   LLM's answers.
-3. **It is tested twice.** Before its first answer, the cases it is confident about must match your LLM at
-   least 97% of the time, on past calls and then again on new ones.
-4. **It stays under review.** A random 5% of its answers are still compared with your LLM. If
-   they stop matching, your LLM gets the question back.
+2. **It learns.** Each repeated question gets a small model of its own, trained on your LLM's answers.
+3. **It is tested twice.** Before its first answer, the cases it is confident about must match your LLM at least 97% of the time, on past calls and then again on new ones.
+4. **It stays under review.** A random 5% of its answers are still compared with your LLM. If they stop matching, your LLM gets the question back.
 
-On 13,083 real banking questions this took over 26% of the calls, and 44% by the end, with
-98.3% agreement and no loss of accuracy. On a task where it could not predict the LLM's answers well enough, it
-took over nothing. [See the results](habits.md#results).
+On 13,083 real banking questions this took over 26% of the calls, and 44% by the end, with 98.3% agreement and no loss of accuracy. On a task where it could not predict the LLM's answers well enough, it took over nothing. [See the results](habits.md#results).
 
 ## Where to start
 
@@ -99,10 +85,8 @@ took over nothing. [See the results](habits.md#results).
 
 ## You can see every decision
 
-Each answer is recorded with who gave it, how sure they were, how long it took and what
-it cost. When someone asks why the app did something, you can look it up.
+Each answer is recorded with who gave it, how sure they were, how long it took and what it cost. When someone asks why the app did something, you can look it up.
 
 ![The ThinkLess trace viewer showing one support ticket: six small decisions, then one LLM call for the reply](assets/trace-viewer.png)
 
-ThinkLess is open source under the Apache 2.0 license, and it runs on your own machines. If you get stuck or want to tell us how it went, come to
-[Discussions](https://github.com/inboxpraveen/ThinkLess/discussions).
+ThinkLess is open source under the Apache 2.0 license, and it runs on your own machines. If you get stuck or want to tell us how it went, come to [Discussions](https://github.com/inboxpraveen/ThinkLess/discussions).
