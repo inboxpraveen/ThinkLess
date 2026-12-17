@@ -553,11 +553,14 @@ def trace_ls(
 
     root = directory or Settings().trace_dir
     table = Table(title=str(root))
+    # The id never wraps or shortens: ``trace show --trace`` needs it.
+    table.add_column("trace", no_wrap=True, min_width=8)
     for column in ("file", "name", "mode", "time", "LLM calls", "decisions", "cost"):
         table.add_column(column)
     for trace in collect_traces([root], limit=limit) if limit > 0 else []:
         s = summarize(trace["spans"])
         table.add_row(
+            str(trace["spans"][0].get("trace_id", ""))[:8],
             trace["file"],
             s.name,
             str(s.attributes.get("mode", "")),

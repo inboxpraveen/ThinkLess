@@ -9,7 +9,13 @@ from typing import Any, ClassVar
 
 import httpx
 
-from ..deadline import DeadlineExceededError, backoff_s, remaining_s
+from ..deadline import (
+    DeadlineExceededError,
+    backoff_s,
+    could_not_connect,
+    remaining_s,
+    within,
+)
 from ..decision import Plane, Usage
 from ..logs import get_logger
 from ..questions import Kind, Question
@@ -80,7 +86,6 @@ class SystemOne(DecisionProvider):
         self._url = base_url.rstrip("/") + "/v1/systemone"
         self._api_key = api_key or (os.environ.get(api_key_env) if api_key_env else None)
         self._max_retries = max_retries
-        self._timeout = timeout
         self._client = client or httpx.Client(
             timeout=httpx.Timeout(timeout, connect=min(timeout, 10.0)),
             limits=httpx.Limits(max_connections=1000, max_keepalive_connections=100),
@@ -128,12 +133,15 @@ class SystemOne(DecisionProvider):
             left = remaining_s()
             if left is not None and left <= 0:
                 raise DeadlineExceededError("the deadline passed before the call was sent")
-            bounded: dict[str, Any] = {} if left is None else {"timeout": min(left, self._timeout)}
+            bounded: dict[str, Any] = (
+                {} if left is None else {"timeout": within(self._client.timeout, left)}
+            )
             try:
                 response = self._client.post(self._url, json=payload, headers=headers, **bounded)
             except httpx.TransportError as exc:
                 delay = self._backoff(attempt, None)
-                if attempt >= self._max_retries or not self._time_for(delay):
+                hopeless = left is not None and could_not_connect(exc)
+                if hopeless or attempt >= self._max_retries or not self._time_for(delay):
                     raise
                 logger.warning("System One connection error (%s), retrying in %.1f s", exc, delay)
             else:

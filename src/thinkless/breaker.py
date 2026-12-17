@@ -18,6 +18,8 @@ PROVIDER_STATUS = frozenset({401, 402, 403, 404, 408, 409, 425, 429})
 class _Circuit:
     failures: int = 0
     open_until: float | None = None
+    # The thread whose call was let through to see if the provider is back.
+    trial: int | None = None
 
 
 def _blames_request(error: BaseException) -> bool:
@@ -38,8 +40,8 @@ class CircuitBreaker:
     back, otherwise the wait starts again.
 
     Timeouts, connection errors, exceptions, HTTP 5xx and statuses such as
-    401 and 429 count as failures. Other 4xx responses do not: they mean the
-    request was wrong, not that the provider is down. Neither does a call cut
+    401 and 429 count as failures. Other 4xx responses count as answers: the
+    request was wrong, and the provider is up. Nothing is learned from a call cut
     off by the decision's own deadline: a short deadline or a busy queue must
     not take a working provider away from every other caller. A provider that
     hangs past every deadline therefore stays in the cascade, and costs each
@@ -95,14 +97,21 @@ class CircuitBreaker:
             # This caller is the trial. The others keep skipping until it
             # reports back, or for another cooldown if it never does.
             circuit.open_until = now + self.cooldown_s
+            circuit.trial = threading.get_ident()
             return True
+
+    def release(self, provider: str) -> None:
+        """Let the next caller try: this one's call ended without saying if the provider is up."""
+        with self._lock:
+            circuit = self._circuits.get(provider)
+            if circuit is not None and circuit.trial == threading.get_ident():
+                circuit.trial = None
+                circuit.open_until = time.monotonic()
 
     def record(self, provider: str, error: BaseException | None = None) -> bool:
         """Count a finished call. Returns ``True`` when this one opened the circuit."""
-        if error is not None and _blames_request(error):
-            return False
         with self._lock:
-            if error is None:
+            if error is None or _blames_request(error):
                 self._circuits.pop(provider, None)
                 return False
             circuit = self._circuits.setdefault(provider, _Circuit())
@@ -111,6 +120,7 @@ class CircuitBreaker:
                 return False
             opened = circuit.open_until is None
             circuit.open_until = time.monotonic() + self.cooldown_s
+            circuit.trial = None
             return opened
 
     def __repr__(self) -> str:

@@ -4,6 +4,34 @@ All notable changes are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [semantic versioning](https://semver.org/).
 
+## Unreleased
+
+### Fixed
+
+- `decide_batch` and `Batched` stop asking a model that is down. Since 0.9.0 a
+  failed batch was asked again one input at a time, so a model that could not
+  load was called once for each input: 1,004 times for 1,000 inputs, now 7.
+  One bad input still fails alone.
+- `thinkless habits proxy` connects directly to an upstream on this machine or
+  a private network. Since 0.9.0 it sent those requests to the proxy in
+  `HTTP_PROXY` or the system settings, which usually cannot reach them.
+- With a deadline, the bundled clients keep their 10 second connect limit and
+  try an unreachable host once, so the rest of the cascade gets its turn. The
+  deadline used to replace the limit.
+- The deadline also holds for a remote provider with its own `answer_batch`,
+  and `remaining_s()` works inside it. `thinkless serve` no longer puts such a
+  provider behind one batching thread.
+- Calls abandoned at their deadline can no longer pile up without end. Past
+  256 still running for one provider, it is skipped with the reason
+  `too_many_abandoned`.
+- `CircuitBreaker` no longer keeps a provider that is back waiting for another
+  cooldown when the trial call ran out of time or was a bad request. The trial
+  call may also retry an answer cut off at the token limit.
+- `trace ls` and `trace view` show the newest traces when several processes
+  write to one directory, and `trace ls` prints the ids that
+  `trace show --trace` takes.
+- Two `RollingJSONLSink`s of one process no longer write to the same file.
+
 ## 0.9.0 - 2026-12-16
 
 ### Added

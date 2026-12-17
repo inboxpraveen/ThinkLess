@@ -7,9 +7,10 @@ request as-is.
 
 from __future__ import annotations
 
+import contextlib
+import heapq
 import json
 import time
-from collections import deque
 from collections.abc import Iterable, Sequence
 from importlib import resources
 from pathlib import Path
@@ -27,19 +28,40 @@ def collect_traces(
     paths: Iterable[str | Path], *, limit: int | None = None
 ) -> list[dict[str, Any]]:
     """Load trace files, expanding directories, newest first."""
-    files: list[Path] = []
+    files: dict[Path, float] = {}
     for raw in paths:
         path = Path(raw)
-        files.extend(iter_trace_files(path) if path.is_dir() else [path])
-    traces: list[dict[str, Any]] = []
-    for file in files:
-        left = limit - len(traces) if limit else None
-        if left == 0:
+        if not path.is_dir():
+            files[path] = path.stat().st_mtime * 1000.0
+            continue
+        for file in iter_trace_files(path):
+            # A busy service may delete its oldest files meanwhile.
+            with contextlib.suppress(FileNotFoundError):
+                files[file] = file.stat().st_mtime * 1000.0
+    # The newest ``limit`` traces, as a heap with the oldest of them on top.
+    # A file's name says when it was started, and its last write says how new
+    # its traces can be: processes that share a directory write side by side.
+    newest: list[tuple[float, int, dict[str, Any]]] = []
+    number = 0
+    for file, written_ms in sorted(files.items(), key=lambda item: -item[1]):
+        if limit and len(newest) == limit and written_ms < newest[0][0]:
             break
-        # Within a file the newest trace is the last one.
-        newest = deque(read_traces(file), maxlen=left)
-        traces.extend({"file": file.name, "spans": spans} for spans in reversed(newest))
-    return traces
+        with contextlib.suppress(FileNotFoundError):
+            for spans in read_traces(file):
+                number += 1
+                started = max((s["start_ms"] for s in _roots(spans)), default=0.0)
+                entry = (started, number, {"file": file.name, "spans": spans})
+                if not limit or len(newest) < limit:
+                    heapq.heappush(newest, entry)
+                else:
+                    heapq.heappushpop(newest, entry)
+    return [trace for _, _, trace in sorted(newest, key=lambda e: e[:2], reverse=True)]
+
+
+def _roots(spans: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The spans a trace's start is read from: its root, or all of them without one."""
+    timed = [s for s in spans if isinstance(s.get("start_ms"), (int, float))]
+    return [s for s in timed if s.get("parent_id") is None] or timed
 
 
 def build_viewer(

@@ -84,10 +84,32 @@ def _retry_delay(error: Exception, attempt: int) -> float | None:
     return backoff_s(attempt, headers.get("retry-after"))
 
 
-def _read_timeout(client: Any) -> float | None:
-    timeout = getattr(client, "timeout", None)
-    value = getattr(timeout, "read", timeout)
-    return float(value) if isinstance(value, (int, float)) else None
+def within(timeout: Any, left: float) -> Any:
+    """``timeout`` with every part of it at most ``left`` seconds.
+
+    An httpx timeout keeps its separate limits, so an upstream that cannot be
+    reached still fails on the shorter connect limit. One number would replace
+    all four.
+    """
+    if hasattr(timeout, "connect") and hasattr(timeout, "read"):
+        limits = {name: getattr(timeout, name) for name in ("connect", "read", "write", "pool")}
+        return type(timeout)(
+            **{name: left if at is None else min(at, left) for name, at in limits.items()}
+        )
+    return min(float(timeout), left) if isinstance(timeout, (int, float)) else left
+
+
+def could_not_connect(error: BaseException | None) -> bool:
+    """Whether a call spent its whole connect limit without reaching the host.
+
+    Under a deadline that is not worth repeating: the rest of the cascade needs
+    the time more.
+    """
+    while error is not None:
+        if type(error).__name__ == "ConnectTimeout":
+            return True
+        error = error.__cause__
+    return False
 
 
 def call_sdk(client: Any, send: Callable[[Any], T]) -> T:
@@ -101,18 +123,17 @@ def call_sdk(client: Any, send: Callable[[Any], T]) -> T:
     configure = getattr(client, "with_options", None)
     if remaining_s() is None or configure is None:
         return send(client)
-    configured = _read_timeout(client)
+    configured = getattr(client, "timeout", None)
     retries = getattr(client, "max_retries", 0)
     attempt = 0
     while True:
         left = remaining_s() or 0.0
         if left <= 0:
             raise DeadlineExceededError("the deadline passed before the call was sent")
-        timeout = left if configured is None else min(left, configured)
         try:
-            return send(configure(timeout=timeout, max_retries=0))
+            return send(configure(timeout=within(configured, left), max_retries=0))
         except Exception as exc:
-            delay = _retry_delay(exc, attempt)
+            delay = None if could_not_connect(exc) else _retry_delay(exc, attempt)
             if delay is None or attempt >= retries or delay >= (remaining_s() or 0.0):
                 raise
         time.sleep(delay)

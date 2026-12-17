@@ -18,6 +18,7 @@ Needs ``pip install "thinkless[server]"``.
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
@@ -69,6 +70,15 @@ async def _body(response: httpx.Response) -> AsyncIterator[bytes]:
             await response.aclose()
 
 
+def _is_local(host: str) -> bool:
+    """Whether ``host`` is this machine or a name or address of a private network."""
+    name = host.rstrip(".").lower()
+    try:
+        return not ipaddress.ip_address(name).is_global
+    except ValueError:
+        return "." not in name or name.endswith((".localhost", ".local", ".internal"))
+
+
 def create_proxy(
     upstream: str, habits: Habits, *, timeout: float = 600.0, transport: Any = None
 ) -> FastAPI:
@@ -87,6 +97,9 @@ def create_proxy(
         habits,
         library="httpx",
         transport=transport,
+        # HTTP_PROXY and the system's proxy settings are for hosts outside: a
+        # corporate proxy cannot reach a model server on this machine.
+        trust_env=not _is_local(httpx.URL(base).host),
         # An upstream that cannot be reached fails in seconds, as a 502.
         timeout=httpx.Timeout(timeout, connect=min(timeout, 10.0)),
     )
