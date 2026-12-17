@@ -23,7 +23,7 @@ Say you handle 100,000 messages a day and ask three small questions about each o
 question takes about 400 tokens of instructions and text, and 10 tokens of answer. At
 $0.25 per million input tokens and $2 per million output tokens, that comes to:
 
-| | |
+| Three questions per message | |
 |---|---|
 | Calls per day | 300,000 |
 | Cost per call | $0.00012 |
