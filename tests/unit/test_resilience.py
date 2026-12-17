@@ -234,7 +234,7 @@ def test_sdk_retries_stop_at_the_deadline() -> None:
         assert [o["max_retries"] for o in sdk.options] == [0, 0, 0]
         assert all(o["timeout"] <= 5 for o in sdk.options)
 
-        short = _SDK(["ok"], timeout=SimpleNamespace(read=0.5))
+        short = _SDK(["ok"], timeout=0.5)
         call_sdk(short, lambda c: c.create())
         assert short.options[0]["timeout"] == 0.5
 

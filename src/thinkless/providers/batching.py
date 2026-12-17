@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import math
 import queue
 import threading
 import time
 from collections.abc import Mapping, Sequence
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutureTimeoutError
-from typing import Any
+from typing import Any, TypeVar
 
 from .._hub import is_out_of_memory, release_memory
 from ..deadline import DeadlineExceededError, remaining_s
@@ -22,6 +23,22 @@ __all__ = ["Batched"]
 logger = get_logger("providers.batched")
 
 _STOP = object()
+T = TypeVar("T")
+
+# When a whole batch fails, its inputs are asked one at a time. After this many
+# failures with no success, the others are tried together once more; if that
+# fails too, the model is down and they fail without a call each.
+GIVE_UP_AFTER = 5
+
+
+def probes_first(items: Sequence[T]) -> list[T]:
+    """``items`` with ``GIVE_UP_AFTER`` of them, spread evenly, moved to the front.
+
+    Bad inputs often sit next to each other, so the first few say little about
+    the rest.
+    """
+    step = math.ceil(len(items) / GIVE_UP_AFTER) or 1
+    return [*items[::step], *(item for i, item in enumerate(items) if i % step)]
 
 
 class Batched(DecisionProvider):
@@ -42,7 +59,8 @@ class Batched(DecisionProvider):
 
     Callers share a pass, not each other's failures: when a batch raises, its
     calls are answered one at a time, so an input the model cannot take fails
-    only for the caller that sent it.
+    only for the caller that sent it. When those keep failing too, the model is
+    down, and the rest of the batch fails without asking it for each one.
 
     Use it for local models that batch (GLiNER, Laya, ``HFClassifier``,
     ``HFZeroShot``). Hosted providers gain nothing: their calls are already
@@ -207,13 +225,20 @@ class Batched(DecisionProvider):
                     raise
 
     def _one_by_one(self, live: Sequence[Any]) -> None:
-        for state, questions, future in live:
+        failed = 0
+        live = probes_first(live)
+        for done, (state, questions, future) in enumerate(live, start=1):
             try:
                 future.set_result(self.inner.answer(state, questions))
             except Exception as exc:
                 future.set_exception(exc)
+                failed += 1
+            if done == failed == GIVE_UP_AFTER and len(live) > done:
+                # Bad inputs, or a model that is down: one more batch tells.
+                self._together(live[done:], last=True)
+                return
 
-    def _together(self, live: Sequence[Any]) -> None:
+    def _together(self, live: Sequence[Any], last: bool = False) -> None:
         try:
             results = self.inner.answer_batch([(s, q) for s, q, _ in live])
             if len(results) != len(live):
@@ -222,6 +247,11 @@ class Batched(DecisionProvider):
                     f"for {len(live)} calls"
                 )
         except Exception as exc:
+            if last:
+                logger.warning("%s is down; failing the %d calls left", self.name, len(live))
+                for _, _, future in live:
+                    future.set_exception(exc)
+                return
             logger.warning(
                 "%s: a batch of %d calls failed (%s); answering them one at a time",
                 self.name,
@@ -298,12 +328,19 @@ class Batched(DecisionProvider):
 def batch_local_providers(
     providers: Sequence[DecisionProvider], **options: Any
 ) -> list[DecisionProvider]:
-    """``providers`` with every local provider that batches wrapped in :class:`Batched`."""
+    """``providers`` with every local provider that batches wrapped in :class:`Batched`.
+
+    One that waits on a network (``remote``) is left as it is: its calls already
+    run side by side, and one worker thread would put them in a queue.
+    """
     from ..pricing import LOCAL_PROVIDERS
 
     return [
         Batched(p, **options)
-        if p.batches and p.price_key in LOCAL_PROVIDERS and not isinstance(p, Batched)
+        if p.batches
+        and not p.remote
+        and p.price_key in LOCAL_PROVIDERS
+        and not isinstance(p, Batched)
         else p
         for p in providers
     ]

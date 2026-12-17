@@ -218,6 +218,10 @@ calls and leaves the live plan alone.
     Pass it wherever a library accepts an `http_client`. Options such as
     `timeout`, `limits`, `verify` and `proxy` go to the httpx client.
 
+    `thinkless habits proxy` goes through `HTTP_PROXY` and the system's proxy
+    settings to reach hosts outside, and connects directly to this machine,
+    private addresses and names without a dot. List others in `NO_PROXY`.
+
 ### 3. Let it learn
 
 ThinkLess learns in a background thread after every 200 new LLM answers, and

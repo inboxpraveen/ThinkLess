@@ -18,6 +18,7 @@ SKIPPED = (
     "unknown_cost",
     "cancelled",
     "circuit_open",
+    "too_many_abandoned",
 )
 
 

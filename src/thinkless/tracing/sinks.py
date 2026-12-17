@@ -9,6 +9,7 @@ adds OpenTelemetry export.
 from __future__ import annotations
 
 import contextlib
+import itertools
 import json
 import os
 import re
@@ -115,6 +116,11 @@ class JSONLSink:
         return path
 
 
+# Shared by every sink of the process: two on one directory must not pick the
+# same file name.
+_file_numbers = itertools.count(1)
+
+
 class RollingJSONLSink:
     """Writes every trace to one file, and starts a new file when it is full.
 
@@ -157,7 +163,6 @@ class RollingJSONLSink:
         self._path: Path | None = None
         self._pid = 0
         self._size = 0
-        self._number = 0
 
     def on_start(self, span: Span) -> None:
         if span.is_root:
@@ -187,8 +192,7 @@ class RollingJSONLSink:
         if self._file is None:
             self.directory.mkdir(parents=True, exist_ok=True)
             stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
-            self._number += 1
-            name = f"{stamp}.spans-{os.getpid()}-{self._number:04d}.jsonl"
+            name = f"{stamp}.spans-{os.getpid()}-{next(_file_numbers):04d}.jsonl"
             self._path = self.directory / name
             self._file = self._path.open("ab")
             self._pid = os.getpid()

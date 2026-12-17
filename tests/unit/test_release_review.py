@@ -1,0 +1,410 @@
+"""Failures found by reviewing 0.9.0 after its release, each kept from coming back."""
+
+from __future__ import annotations
+
+import logging
+import os
+import threading
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import httpx
+import pytest
+
+from tests.conftest import FakeProvider, yes_answer
+from thinkless import (
+    CircuitBreaker,
+    Engine,
+    MemorySink,
+    RollingJSONLSink,
+    Status,
+    Tracer,
+    YesNo,
+    remaining_s,
+)
+from thinkless.deadline import call_sdk, deadline_scope
+from thinkless.llm import LLM, Completion
+from thinkless.providers import Batched, LLMDecider, SystemOne
+from thinkless.providers.batching import batch_local_providers
+from thinkless.tracing.viewer import collect_traces
+
+URGENT = YesNo("Urgent?", name="urgent")
+
+
+# ------------------------------------------------- connecting under a deadline
+
+
+def test_a_deadline_keeps_the_separate_connect_limit() -> None:
+    given = []
+
+    class SDK:
+        timeout = httpx.Timeout(60.0, connect=10.0)
+        max_retries = 2
+
+        def with_options(self, **options):
+            given.append(options["timeout"])
+            return self
+
+    with deadline_scope(time.perf_counter() + 30):
+        call_sdk(SDK(), lambda client: None)
+    with deadline_scope(time.perf_counter() + 3):
+        call_sdk(SDK(), lambda client: None)
+    assert given[0].connect == 10.0
+    assert 29 < given[0].read <= 30
+    assert given[1].connect <= 3
+
+
+def test_an_unreachable_host_is_tried_once_under_a_deadline() -> None:
+    sent = []
+
+    def unreachable(request: httpx.Request) -> httpx.Response:
+        sent.append(request.extensions["timeout"])
+        raise httpx.ConnectTimeout("no answer", request=request)
+
+    client = httpx.Client(
+        transport=httpx.MockTransport(unreachable), timeout=httpx.Timeout(45.0, connect=4.0)
+    )
+    remote = SystemOne.self_hosted("http://one", client=client, max_retries=3)
+    breaker = CircuitBreaker(failures=1)
+    backup = FakeProvider("backup", {"urgent": yes_answer(0.99)})
+    decision = Engine([remote, backup], breaker=breaker).decide("x", URGENT, deadline_ms=30_000)
+    assert decision.provider == "backup"
+    assert len(sent) == 1
+    # The limits of the client that was passed in still hold.
+    assert sent[0]["connect"] == 4.0
+    assert 29 < sent[0]["read"] <= 30
+    assert breaker.open_providers == ["systemone"]
+
+
+# ------------------------------------------------------------- a model is down
+
+
+class Model(FakeProvider):
+    """Batches. ``bad`` says which states it cannot take; ``down`` fails every call."""
+
+    def __init__(self, bad=lambda state: False, down: bool = False) -> None:
+        super().__init__("model", {"urgent": yes_answer(0.99)})
+        self.bad, self.down, self.asked = bad, down, []
+
+    def _check(self, states) -> None:
+        self.asked.append(len(states))
+        if self.down or any(self.bad(s) for s in states):
+            raise ValueError("cannot answer")
+
+    def answer(self, state, questions):
+        self._check([state])
+        return super().answer(state, questions)
+
+    def answer_batch(self, items):
+        self._check([state for state, _ in items])
+        return [FakeProvider.answer(self, state, questions) for state, questions in items]
+
+
+def test_a_model_that_is_down_is_not_asked_about_every_input() -> None:
+    model, backup = Model(down=True), FakeProvider("backup", {"urgent": yes_answer(0.99)})
+    out = Engine([model, backup]).decide_batch([f"s{i}" for i in range(1000)], [URGENT])
+    assert {d["urgent"].provider for d in out} == {"backup"}
+    assert {d["urgent"].attempts[0].reason for d in out} == {"error: ValueError"}
+    assert model.asked == [256, 1, 1, 1, 1, 1, 251]
+
+
+@pytest.mark.parametrize("bad", [range(7), range(5), range(3, 18), [0, 4, 8, 12, 16]])
+def test_bad_inputs_next_to_each_other_do_not_fail_the_rest(bad) -> None:
+    out = Engine([Model(bad=lambda state: state in bad)]).decide_batch(list(range(20)), [URGENT])
+    assert [i for i, d in enumerate(out) if not d["urgent"].accepted] == list(bad)
+
+
+def test_bad_inputs_after_a_good_one_fail_alone() -> None:
+    model = Model(bad=lambda state: 1 <= state <= 12 or state == 400)
+    out = Engine([model]).decide_batch(list(range(600)), [URGENT])
+    assert [i for i, d in enumerate(out) if not d["urgent"].accepted] == [*range(1, 13), 400]
+
+
+@pytest.mark.parametrize("down", [True, False])
+def test_batched_callers_do_not_queue_behind_a_model_that_is_down(down: bool) -> None:
+    started, release = threading.Event(), threading.Event()
+
+    class Held(Model):
+        def answer(self, state, questions):
+            if state == "first":
+                started.set()
+                release.wait(20)
+                return FakeProvider.answer(self, state, questions)
+            return super().answer(state, questions)
+
+    bad = [0, 4, 8, 12, 16]  # the five that are asked first
+    model = Held(down=down, bad=lambda state: state in bad)
+    wrapped = Batched(model)
+    threads, errors = [], {}
+
+    def ask(state) -> None:
+        try:
+            wrapped.answer(state, {"urgent": URGENT})
+        except ValueError as exc:
+            errors[state] = exc
+
+    for number, state in enumerate(["first", *range(20)]):
+        threads.append(threading.Thread(target=ask, args=(state,)))
+        threads[-1].start()
+        if state == "first":
+            assert started.wait(10)
+        else:
+            end = time.monotonic() + 10
+            while wrapped._queue.qsize() < number and time.monotonic() < end:
+                time.sleep(0.001)
+    release.set()
+    for thread in threads:
+        thread.join(20)
+    assert model.asked == [20, 1, 1, 1, 1, 1, 15]
+    assert sorted(errors) == (list(range(20)) if down else bad)
+    wrapped.close()
+
+
+# -------------------------------------------------------------------- breaker
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    fake = SimpleNamespace(now=1000.0)
+    monkeypatch.setattr("thinkless.breaker.time", SimpleNamespace(monotonic=lambda: fake.now))
+    return fake
+
+
+class Reasoner(LLM):
+    """Runs out of tokens at the first budget and answers at a larger one."""
+
+    provider = "reasoner"
+    model = "m"
+    down = True
+
+    def __init__(self) -> None:
+        self.budgets: list[int] = []
+
+    def complete(self, messages, *, max_tokens=512, **options) -> Completion:
+        if self.down:
+            raise TimeoutError("down")
+        self.budgets.append(max_tokens)
+        if len(self.budgets) == 1:
+            return Completion(text="", model="m", stop_reason="max_tokens")
+        return Completion(text='{"urgent": true}', model="m")
+
+
+def test_the_trial_call_may_retry_a_cut_off_answer(clock) -> None:
+    llm = Reasoner()
+    engine = Engine([LLMDecider(llm)], breaker=CircuitBreaker(failures=1, cooldown_s=30))
+    assert engine.decide("x", URGENT).status is Status.ABSTAINED
+    llm.down = False
+    clock.now += 31
+    assert engine.decide("x", URGENT).accepted
+    assert llm.budgets[1] == 3 * llm.budgets[0]
+
+
+class _RejectedError(Exception):
+    status_code = 400
+
+
+def test_a_rejected_trial_request_shows_the_provider_is_up(clock) -> None:
+    breaker = CircuitBreaker(failures=1, cooldown_s=30)
+    breaker.record("p", TimeoutError())
+    clock.now += 31
+    assert breaker.admit("p")
+    assert not breaker.admit("p")
+    breaker.record("p", _RejectedError())
+    assert breaker.admit("p")
+    assert breaker.open_providers == []
+
+
+def test_a_trial_that_runs_out_of_time_passes_the_turn_on(clock) -> None:
+    release = threading.Event()
+    provider = FakeProvider("llm", {"urgent": yes_answer(0.99)})
+    provider.remote = True
+    provider._error = TimeoutError("down")
+    engine = Engine([provider], breaker=CircuitBreaker(failures=1, cooldown_s=30))
+    engine.decide("x", URGENT)
+    provider._error = None
+    clock.now += 31
+
+    def slow(state, question):
+        release.wait(20)
+        return yes_answer(0.99)
+
+    provider._answers = {"urgent": slow}
+    hurried = engine.decide("x", URGENT, deadline_ms=20)
+    assert hurried.attempts[0].reason == "error: DeadlineExceededError"
+    release.set()
+    assert engine.decide("x", URGENT).accepted
+
+
+def test_only_the_trial_can_pass_the_turn_on(clock) -> None:
+    breaker = CircuitBreaker(failures=1, cooldown_s=30)
+    breaker.record("p", TimeoutError())
+    # A call that began before the outage misses its deadline now.
+    breaker.release("p")
+    assert not breaker.admit("p")
+
+
+# ------------------------------------------------------------ remote providers
+
+
+class RemoteBatch(Model):
+    remote = True
+
+    def __init__(self, release: threading.Event) -> None:
+        super().__init__()
+        self.release, self.left = release, []
+
+    def answer_batch(self, items):
+        self.left.append(remaining_s())
+        self.release.wait(20)
+        return super().answer_batch(items)
+
+
+def test_a_remote_batch_ends_at_the_deadline() -> None:
+    release, memory = threading.Event(), MemorySink()
+    remote = RemoteBatch(release)
+    engine = Engine([remote], tracer=Tracer([memory]))
+    started = time.perf_counter()
+    out = engine.decide_batch(["a", "b"], [URGENT], deadline_ms=100)
+    assert time.perf_counter() - started < 5
+    assert 0 < remote.left[0] <= 0.1
+    assert {d["urgent"].attempts[0].reason for d in out} == {"error: DeadlineExceededError"}
+    assert remote.asked == []  # not asked again one at a time
+    attempt = next(s for s in memory.spans if s.name == "model")
+    assert attempt.attributes["abandoned"] == 2
+    release.set()
+
+
+def test_the_server_does_not_queue_remote_providers() -> None:
+    remote, local = RemoteBatch(threading.Event()), Model()
+    remote.price_key = local.price_key = "local"
+    wrapped = batch_local_providers([remote, local])
+    assert wrapped[0] is remote
+    assert isinstance(wrapped[1], Batched)
+
+
+def test_abandoned_calls_are_bounded(monkeypatch, caplog) -> None:
+    monkeypatch.setattr("thinkless.engine.MAX_ABANDONED", 3)
+    release = threading.Event()
+
+    def hang(state, question):
+        release.wait(20)
+        return yes_answer(0.99)
+
+    remote = FakeProvider("llm", {"urgent": hang})
+    remote.remote = True
+    backup = FakeProvider("backup", {"urgent": yes_answer(0.99)})
+    engine = Engine([remote, backup])
+    with caplog.at_level(logging.WARNING, logger="thinkless"):
+        reasons = [engine.decide("x", URGENT, deadline_ms=20).attempts[0].reason for _ in range(3)]
+        assert reasons == ["error: DeadlineExceededError"] * 3
+        full = engine.decide("x", URGENT, deadline_ms=60_000)
+    assert full.attempts[0].reason == "too_many_abandoned"
+    assert full.provider == "backup"
+    assert full.summary()["reached_llm"] is False
+    assert "3 calls still running" in caplog.text
+    release.set()
+    end = time.monotonic() + 10
+    while engine._abandoned.full("llm") and time.monotonic() < end:
+        time.sleep(0.005)
+    assert engine.decide("x", URGENT, deadline_ms=60_000).provider == "llm"
+
+
+# --------------------------------------------------------------------- traces
+
+
+def test_the_newest_traces_come_from_every_process(tmp_path: Path) -> None:
+    def trace(sink: RollingJSONLSink, name: str) -> None:
+        with Tracer([sink]).span("run", name):
+            pass
+
+    busy, idle = RollingJSONLSink(tmp_path), RollingJSONLSink(tmp_path)
+    trace(busy, "busy-0")
+    for number in range(5):
+        trace(idle, f"idle-{number}")
+        time.sleep(0.002)
+    for number in range(1, 4):
+        trace(busy, f"busy-{number}")
+        time.sleep(0.002)
+    busy.close()
+    idle.close()
+    # The idle worker started its file last, so by name it is the newest.
+    assert len(list(tmp_path.glob("*.jsonl"))) == 2
+    for sink, name in ((busy, "20260101T000000Z.spans-1"), (idle, "20270101T000000Z.spans-2")):
+        sink._path.rename(tmp_path / f"{name}-0001.jsonl")
+
+    def names(limit: int | None) -> list[str]:
+        return [t["spans"][-1]["name"] for t in collect_traces([tmp_path], limit=limit)]
+
+    assert names(4) == ["busy-3", "busy-2", "busy-1", "idle-4"]
+    assert len(names(None)) == 9
+    assert names(None)[-1] == "busy-0"
+
+
+def test_reading_stops_at_files_too_old_to_matter(tmp_path: Path, monkeypatch) -> None:
+    for number in range(4):
+        sink = RollingJSONLSink(tmp_path)
+        with Tracer([sink]).span("run", f"t{number}"):
+            pass
+        sink.close()
+    files = sorted(tmp_path.glob("*.jsonl"), key=lambda p: p.stat().st_mtime_ns)
+    for number, file in enumerate(files[:-1]):
+        os.utime(file, (1000 + number, 1000 + number))
+    read = []
+    from thinkless.tracing import viewer
+
+    original = viewer.read_traces
+    monkeypatch.setattr(viewer, "read_traces", lambda f: read.append(f) or original(f))
+    assert len(collect_traces([tmp_path], limit=1)) == 1
+    assert read == [files[-1]]
+
+
+def test_trace_ls_prints_the_id_that_show_takes(tmp_path: Path) -> None:
+    from typer.testing import CliRunner
+
+    from thinkless.cli.main import app
+
+    sink = RollingJSONLSink(tmp_path)
+    with Tracer([sink]).span("run", "one") as span:
+        pass
+    sink.close()
+    listed = CliRunner().invoke(app, ["trace", "ls", str(tmp_path)])
+    assert span.trace_id[:8] in listed.output
+
+
+# --------------------------------------------------------------- Habits proxy
+
+
+@pytest.mark.parametrize(
+    ("upstream", "through_proxy"),
+    [
+        ("http://localhost:11434/v1", False),
+        ("http://127.0.0.1:8000/v1", False),
+        ("http://[::1]:8000/v1", False),
+        ("http://10.1.2.3:8000/v1", False),
+        ("http://ollama:11434/v1", False),
+        ("http://host.docker.internal:11434/v1", False),
+        ("https://api.openai.com/v1", True),
+    ],
+)
+def test_the_proxy_reaches_local_upstreams_directly(
+    tmp_path: Path, monkeypatch, upstream: str, through_proxy: bool
+) -> None:
+    pytest.importorskip("fastapi")
+    from thinkless.habits import Habits
+    from thinkless.habits import proxy as module
+
+    monkeypatch.setenv("HTTP_PROXY", "http://corp:3128")
+    monkeypatch.setenv("HTTPS_PROXY", "http://corp:3128")
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    monkeypatch.delenv("no_proxy", raising=False)
+    made = []
+    original = module.async_http_client
+    monkeypatch.setattr(
+        module, "async_http_client", lambda *a, **k: made.append(original(*a, **k)) or made[-1]
+    )
+    module.create_proxy(upstream, Habits(tmp_path, learn_every=None))
+    client = made[0]
+    assert (client._transport_for_url(httpx.URL(upstream)) is not client._transport) is (
+        through_proxy
+    )

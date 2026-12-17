@@ -106,7 +106,10 @@ sees it. If the call does finish late, its cost counts toward your spend limits.
 Keep the deadline well above the provider's usual latency, and compare the
 vendor's invoice with the traces now and then. For a custom
 provider that waits on a network, set `remote = True` and pass
-`thinkless.remaining_s()` to its client as the timeout.
+`thinkless.remaining_s()` to its client as the timeout. An abandoned call keeps
+its thread until its client gives up. When 256 calls to one provider are still
+running that way, it is skipped with reason `too_many_abandoned` until some of
+them end.
 
 **Stop asking a provider that is down.** Without a deadline, every decision
 during an outage waits for the failing provider's timeout before it falls
@@ -120,7 +123,7 @@ engine = Engine(providers, llm=llm, breaker=CircuitBreaker(failures=5, cooldown_
 ```
 
 Skipped attempts are recorded with reason `circuit_open`. A call cut off by the
-decision's own deadline does not count as a failure, since a short deadline or
+decision's own deadline counts neither as a failure nor as a success, since a short deadline or
 a busy queue says nothing about the provider. Make sure the rest
 of the cascade, or your code, has a safe answer for the questions that
 provider settles.

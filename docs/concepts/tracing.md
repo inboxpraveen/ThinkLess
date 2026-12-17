@@ -114,7 +114,7 @@ thinkless trace show .thinkless/traces/demo/20260925T044421Z_support_ticket_1a2b
 ```
 
 A `RollingJSONLSink` file holds many traces: `trace show` prints the newest, or
-the one whose id starts with `--trace`.
+the one whose id starts with `--trace`. `trace ls` lists the ids.
 
 ## Cost
 

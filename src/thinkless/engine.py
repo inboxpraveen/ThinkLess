@@ -27,6 +27,7 @@ from .llm.base import LLM, Completion, Message, as_messages
 from .logs import get_logger
 from .pricing import LOCAL_PROVIDERS, PriceTable, default_prices
 from .providers.base import BatchItem, DecisionProvider, ProviderResult, State
+from .providers.batching import GIVE_UP_AFTER, probes_first
 from .providers.llm import LLMDecider, _meter_completions
 from .questions import Choice, Extract, Kind, Question, Score
 from .tracing.span import Span
@@ -42,6 +43,9 @@ logger = get_logger("engine")
 # States per ``answer_batch`` call in ``decide_batch``. Between calls the
 # deadline is checked and the model's lock is free for live requests.
 SHARED_CALL_ITEMS = 256
+# Remote calls to one provider that may still run after their decision left at
+# its deadline. Past this, the provider is skipped until some of them end.
+MAX_ABANDONED = 256
 # How early a client's own timer may fire at the deadline it was given.
 TIMER_SLACK_S = 0.05
 
@@ -67,13 +71,43 @@ def _valid_scores(answer: Answer, question: Question) -> bool:
     return not answer.fields or all(p is None or 0 <= p <= 1 for p in answer.fields.values())
 
 
-def _wait_until(at: float, call: Callable[[], T], late: Callable[[T], None]) -> T:
+class _Abandoned:
+    """How many abandoned calls are still running, for each provider."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._running: dict[str, int] = {}
+
+    def add(self, provider: str, change: int) -> None:
+        with self._lock:
+            count = self._running.get(provider, 0) + change
+            self._running[provider] = count
+        if change > 0 and count == MAX_ABANDONED:
+            logger.warning(
+                "provider %s has %d calls still running past their deadline; "
+                "skipping it until some of them end",
+                provider,
+                count,
+            )
+
+    def full(self, provider: str) -> bool:
+        with self._lock:
+            return self._running.get(provider, 0) >= MAX_ABANDONED
+
+
+def _wait_until(
+    at: float,
+    call: Callable[[], T],
+    late: Callable[[T], None],
+    abandoned: Callable[[int], None],
+) -> T:
     """Run ``call`` on its own thread and stop waiting for it at ``at``.
 
     A client's timeout bounds each read, so a server that sends a byte now and
     then can hold a call open far longer. This is what makes the deadline
     hold. The abandoned call ends on its client's timeout; if it still
-    succeeds, ``late`` gets its result.
+    succeeds, ``late`` gets its result. ``abandoned`` gets 1 when that happens
+    and -1 when the call ends.
     """
     future: Future[T] = Future()
     context = contextvars.copy_context()
@@ -91,7 +125,10 @@ def _wait_until(at: float, call: Callable[[], T], late: Callable[[T], None]) -> 
         if future.done():
             return future.result()  # it just finished, or raised a timeout of its own
 
+        abandoned(1)
+
         def settle(done: Future[T]) -> None:
+            abandoned(-1)
             if done.exception() is None:
                 context.run(late, done.result())
 
@@ -282,6 +319,7 @@ class Engine:
         self._pool: ThreadPoolExecutor | None = None
         self._pool_lock = threading.Lock()
         self.breaker = breaker
+        self._abandoned = _Abandoned()
         self.providers: list[DecisionProvider] = list(providers)
         self.llm = llm
         self.threshold = threshold
@@ -824,10 +862,22 @@ class Engine:
     def _skip_reason(
         self, provider: DecisionProvider, started: float, deadline_ms: float | None
     ) -> str | None:
-        if deadline_ms is not None and (time.perf_counter() - started) * 1000.0 >= deadline_ms:
-            return "deadline"
+        """Why not to start a call to ``provider``, or ``None`` to go ahead."""
+        limit = self._limit_reason(provider, started, deadline_ms)
+        if limit == "deadline":
+            return limit
         if self.breaker is not None and self.breaker.is_open(provider.name):
             return "circuit_open"
+        if deadline_ms is not None and provider.remote and self._abandoned.full(provider.name):
+            return "too_many_abandoned"
+        return limit
+
+    def _limit_reason(
+        self, provider: DecisionProvider, started: float, deadline_ms: float | None
+    ) -> str | None:
+        """The caller's own limits, which also hold between the requests of one call."""
+        if deadline_ms is not None and (time.perf_counter() - started) * 1000.0 >= deadline_ms:
+            return "deadline"
         return self._spend_reason(provider.price_key, provider.required_price_model)
 
     def _cascade(
@@ -1101,6 +1151,8 @@ class Engine:
             if isinstance(error, DeadlineExceededError):
                 # It says how long this caller would wait, or how long the
                 # queue is, and not that the provider is down.
+                if self.breaker is not None:
+                    self.breaker.release(provider.name)
                 return
             if self.breaker is not None and self.breaker.record(provider.name, error):
                 logger.warning(
@@ -1114,6 +1166,26 @@ class Engine:
             # An LLM decider charges each completion itself, as it arrives.
             if not isinstance(provider, LLMDecider):
                 completed(result, 0.0, 0)
+
+        def in_time(ask: Callable[[], T], late: Callable[[T], None]) -> T:
+            """Run one call under the deadline; a remote one is left behind when it passes."""
+            with deadline_scope(deadline_at):
+                if deadline_at is None or not provider.remote:
+                    return ask()
+                try:
+                    return _wait_until(
+                        deadline_at,
+                        ask,
+                        late,
+                        lambda change: self._abandoned.add(provider.name, change),
+                    )
+                except DeadlineExceededError:
+                    raise
+                except Exception as exc:
+                    if _ran_out(exc, deadline_at):
+                        # The client's own timeout fired first; it is the same event.
+                        raise DeadlineExceededError(f"{type(exc).__name__}: {exc}") from exc
+                    raise
 
         def one(position: int) -> _Call:
             item, asked = active[position]
@@ -1136,30 +1208,20 @@ class Engine:
 
             started = time.perf_counter()
             call = _Call()
-            with (
-                _meter_completions(
-                    provider,
-                    charge_completion,
-                    lambda: self._skip_reason(provider, cascade_started, deadline_ms),
-                ) as meter,
-                deadline_scope(deadline_at),
-            ):
+            with _meter_completions(
+                provider,
+                charge_completion,
+                # Not the breaker: this call was admitted, so it may finish.
+                lambda: self._limit_reason(provider, cascade_started, deadline_ms),
+            ) as meter:
                 try:
-                    if deadline_at is not None and provider.remote:
-                        call.result = _wait_until(deadline_at, ask, charge_late)
-                    else:
-                        call.result = ask()
+                    call.result = in_time(ask, charge_late)
                 except DeadlineExceededError as exc:
                     call.error = exc
                 except Exception as exc:
-                    if provider.remote and deadline_at is not None and _ran_out(exc, deadline_at):
-                        # The client's own timeout fired first; it is the same event.
-                        call.error = DeadlineExceededError(f"{type(exc).__name__}: {exc}")
-                        call.error.__cause__ = exc
-                    else:
-                        call.error = exc
-                        if self.on_error == "raise":
-                            stop_on_error.set()
+                    call.error = exc
+                    if self.on_error == "raise":
+                        stop_on_error.set()
             report(call.error)
             call.elapsed = (time.perf_counter() - started) * 1000.0
             if meter is not None and meter.count:
@@ -1189,43 +1251,84 @@ class Engine:
                 calls[position] = one(position)
                 if stop_on_error.is_set():
                     break
-        for start in range(0, len(shared), SHARED_CALL_ITEMS):
-            if stop_on_error.is_set():
-                break
-            chunk = shared[start : start + SHARED_CALL_ITEMS]
-            skip = self._skip_reason(provider, cascade_started, deadline_ms)
-            if skip:
-                for position in shared[start:]:
-                    calls[position] = _Call(skipped=skip)
-                break
+
+        def together(chunk: Sequence[int]) -> Exception | None:
+            """Ask about a chunk in one call. Returns what went wrong, if anything."""
             requests: list[BatchItem] = [(active[p][0].state, active[p][1]) for p in chunk]
             started = time.perf_counter()
-            out_of_memory = False
+
+            def late(results: list[ProviderResult]) -> None:
+                for result in results:
+                    charge_late(result)
+
             try:
-                results = provider.answer_batch(requests)
+                results = in_time(lambda: provider.answer_batch(requests), late)
                 if len(results) != len(requests):
                     raise RuntimeError(
                         f"{provider.name}.answer_batch returned {len(results)} results "
                         f"for {len(requests)} items"
                     )
             except Exception as exc:
-                logger.warning(
-                    "provider %s failed on a batch of %d (%s); asking it one at a time",
-                    provider.name,
-                    len(requests),
-                    type(exc).__name__,
-                )
-                out_of_memory = is_out_of_memory(exc)
-            else:
-                report(None)
-                elapsed = (time.perf_counter() - started) * 1000.0
-                for position, result in zip(chunk, results, strict=True):
-                    calls[position] = completed(result, elapsed, int(position == chunk[0]))
+                return exc
+            report(None)
+            elapsed = (time.perf_counter() - started) * 1000.0
+            for position, result in zip(chunk, results, strict=True):
+                calls[position] = completed(result, elapsed, int(position == chunk[0]))
+            return None
+
+        answered = False  # whether the provider has answered anything here
+        waiting = list(shared)
+        while waiting and not stop_on_error.is_set():
+            chunk, rest = waiting[:SHARED_CALL_ITEMS], waiting[SHARED_CALL_ITEMS:]
+            skip = self._skip_reason(provider, cascade_started, deadline_ms)
+            if skip:
+                for position in waiting:
+                    calls[position] = _Call(skipped=skip)
+                break
+            error = together(chunk)
+            if error is None:
+                answered, waiting = True, rest
                 continue
+            if isinstance(error, DeadlineExceededError):
+                report(error)
+                for position in chunk:
+                    calls[position] = _Call(error=error, count=int(position == chunk[0]))
+                waiting = rest
+                continue
+            logger.warning(
+                "provider %s failed on a batch of %d (%s); asking it one at a time",
+                provider.name,
+                len(chunk),
+                type(error).__name__,
+            )
+            out_of_memory = is_out_of_memory(error)
+            error = None  # its traceback holds the batch's tensors
             if out_of_memory:
                 release_memory()
-            for position in chunk:
+            failed = 0
+            chunk = probes_first(chunk)
+            while chunk and not stop_on_error.is_set():
+                position = chunk.pop(0)
                 calls[position] = one(position)
-                if stop_on_error.is_set():
-                    break
+                if calls[position].error is None:
+                    answered = answered or calls[position].skipped is None
+                    continue
+                failed += 1
+                if answered or failed != GIVE_UP_AFTER or not chunk:
+                    continue
+                # Nothing has worked yet: bad inputs, or a provider that is
+                # down. One more call tells them apart.
+                error = together(chunk)
+                if error is None:
+                    answered, chunk = True, []
+                else:
+                    for position in (*chunk, *rest):
+                        calls[position] = _Call(error=error)
+                    logger.warning(
+                        "provider %s is down; %d inputs move on without it",
+                        provider.name,
+                        len(chunk) + len(rest),
+                    )
+                    chunk, rest = [], []
+            waiting = rest
         return calls
