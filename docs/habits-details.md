@@ -4,7 +4,7 @@ description: "The tests a learned model has to pass, what the 97% agreement cove
 
 # Habits in detail
 
-This page is for readers who want to check the method before trusting it. To use Habits, you only need the [Habits](habits.md) page.
+This page is for readers who want to check the method before trusting it, and for the less common cases. To use Habits, you only need the [Habits](habits.md) page and [Habits in production](guides/habits-production.md).
 
 ## The tests
 
@@ -29,6 +29,35 @@ What that covers, and what it does not:
 
 The target and confidence are settings: `Habits(target=0.99, confidence=0.99)`, or `thinkless habits learn --target 0.99 --confidence 0.99`. A stricter target needs more calls before a site is switched on.
 
+## When a call goes to your LLM anyway
+
+A site can be active and a call can still be forwarded. The tests above say something about calls like the ones the student learned from, and nothing about others. So the call goes to your LLM when:
+
+- the student is less sure than the site's threshold;
+- the call is one of the 5% picked for an audit, or falls outside the share set with `habits traffic`;
+- it sets a request option the site has not seen, such as a stop sequence, a very small token limit, or an option ThinkLess doesn't know. Options that can't change what a decision looks like, such as `temperature` or `seed`, don't count;
+- its prompt has an instruction the site has not seen, or more messages than any call it learned from;
+- it is more than about twice as long as the longest call it learned from;
+- the student knows hardly any of the words in it.
+
+What a site has seen is updated at every learning round. If you add a line to a prompt, your LLM answers those calls until the next rounds have learned from them.
+
+## Names and what they separate
+
+ThinkLess groups calls by API, model, output contract, conversation shape and the lines that repeat in the prompt. When no line repeats and there is no schema or forced tool either, all that is left is the model, and two unrelated prompts could look like one site. ThinkLess answers nothing there until you name the site with the `x-thinkless-site` header.
+
+A name separates callers within the same API, model, output contract and conversation shape. Changing the schema or the forced tool makes a new site, which has to qualify again. The existing call log can train it.
+
+## Continuing a Responses API answer
+
+A Responses API answer that ThinkLess gives is not stored by the provider. When a later call continues it with `previous_response_id`, ThinkLess sends that call on with the earlier input and answer written out in `input` instead, so the chain keeps working.
+
+It keeps the most recent local answers in memory, and all of them for 30 days in the `chains/` folder of the Habits directory, so another worker that shares the directory can continue them too, also after a restart. With `store=False` nothing is kept. Fetching a local answer from the provider by id (`client.responses.retrieve`) does not work.
+
+## Streams
+
+A streamed answer is recorded only when the stream finished. A stream the caller stopped reading, or that broke off, teaches the students nothing and counts as neither agreement nor disagreement in an audit. An answer cut off at its token limit is not learned either, unless the caller asked for that few tokens every time.
+
 ## How an offline replay works
 
 Use a log where the LLM answered every request, preferably from before deployment or from `mode="record"`. Local answers cannot tell you what the LLM would have said. Replay excludes them, so a log from an active site can overrepresent hard cases.
@@ -48,18 +77,18 @@ Agreement compares local answers to the recorded LLM. Check accuracy on human la
 
 The replays in `benchmarks/habits/` send real inputs through the OpenAI SDK with Habits under it. A stand-in replies with the answer a real model gave for each input, so every local answer can be checked against what the LLM would have said. The stand-in reports the tokens and cost the real model was billed.
 
-Each stream has two teachers. Qwen 3.7 Flash's recorded answers (through OpenRouter, temperature 0, reasoning off, the options listed in the prompt) are the production case. The dataset's own labels are a teacher that never contradicts itself, which shows how far a stream can go. Every setting is the default: 97% target at 95% confidence, probation on 394 new calls, 5% audits, and a learning round every 500 calls.
+Each stream has two teachers. Qwen 3.7 Flash's recorded answers (through OpenRouter, temperature 0, reasoning off, the options listed in the prompt) are the production case. The dataset's own labels stand in for a more consistent teacher, which shows how far a stream can go. Every setting is the default: 97% target at 95% confidence, probation on 394 new calls, 5% audits, and a learning round every 500 calls.
 
 | Stream | Teacher | Calls | Predictability | First local answer at call | Answered locally, whole stream | Answered locally, last 500 calls | Local answers matching the teacher | Accuracy vs labels, teacher alone to with Habits | Suspensions |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|
 | Banking77, 77 intents | Qwen 3.7 Flash | 13,083 | 79.9% | 5,014 | **26.3%** | 43.6% | 98.3% | 73.2% to 73.2% | 0 |
 | Banking77, 77 intents | dataset labels | 13,083 | 83.5% | 4,502 | **43.2%** | 66.8% | 98.2% | 100.0% to 99.2% | 0 |
 | Civil Comments, is it toxic | Qwen 3.7 Flash | 10,000 | 80.2% | never | **0.0%** | 0.0% | n/a | 82.2% to 82.2% | 0 |
-| Civil Comments, is it toxic | dataset labels | 10,000 | 91.7% | 6,001 | **18.7%** | 56.2% | 98.2% | 100.0% to 99.7% | 0 |
+| Civil Comments, is it toxic | dataset labels | 10,000 | 92.1% | 6,001 | **19.9%** | 60.2% | 97.8% | 100.0% to 99.6% | 0 |
 
 - **Routing 77 banking intents with Qwen.** After probation, the site started answering at call 5,014. It answered 26.3% of the 13,083 calls locally, and 43.6% of the last 500; 98.3% of its answers matched what Qwen said. Accuracy against the dataset's labels stayed at 73.2%, and the billed LLM cost of the stream fell from $0.0975 to $0.0721, 26% less. 211 audits, no suspension.
 - **Judging toxicity with Qwen, ThinkLess declined.** A student trained on Qwen's answers matched its next ones 80.2% of the time, no better than always answering no (79.9%). One student passed the gate at call 7,500, at the edge of the bound, but never answered a call. When the stream ended it was still on probation with 111 of 116 new calls matching (95.7%), on track to fail. `thinkless habits learn` flags such a site as hard to predict.
-- **The same streams with a teacher that never contradicts itself** reach 43.2% and 18.7% of all calls (66.8% and 56.2% of the last 500), with 98.2% of local answers matching. The gap to the Qwen rows is how much harder Qwen's answers were to predict. How much ThinkLess can take over is bounded by how predictably your LLM answers a site, and ThinkLess measures that before it answers anything.
+- **The same streams with the dataset's labels as the teacher** reach 43.2% and 19.9% of all calls (66.8% and 60.2% of the last 500), with 98.2% and 97.8% of local answers matching. The gap to the Qwen rows is how much harder Qwen's answers were to predict. How much ThinkLess can take over is bounded by how predictably your LLM answers a site, and ThinkLess measures that before it answers anything.
 - **At a few hundred calls, nothing is answered yet.** On the 500-row tasks of the [decision benchmark](decision-benchmark/index.md), with the answers Qwen gave in its benchmark run, jailbreak detection passed the gate after 200 calls and was on probation when the stream ended (88 of the first 89 shadow answers matched); the other sites need more traffic.
 
 | Task | Kind | Calls | Predictability | Status after the stream | Why |
@@ -74,3 +103,32 @@ Each stream has two teachers. Qwen 3.7 Flash's recorded answers (through OpenRou
 | wnut17 | extract | 500 | n/a | llm | the answers are free text |
 
 The replays, the recorded answers and the result files are in [`benchmarks/habits/`](https://github.com/inboxpraveen/ThinkLess/tree/main/benchmarks/habits); rerunning them costs nothing. Recording the Qwen answers cost $0.14 on OpenRouter.
+
+## Eject a site into your code
+
+Once a site is active, its decision can live in your code instead of inside an LLM call. `thinkless habits eject` writes a module with the site's typed questions (a `Choice` with the options seen, a `YesNo`, a `Score`, an `Extract`) and an [engine](concepts/cascade.md) whose first provider is the site's student, copied next to the module:
+
+```bash
+thinkless habits eject route_ticket --out app/route.py
+```
+
+```python
+from app.route import QUESTIONS, build_engine
+from thinkless.providers import LLMDecider
+
+engine = build_engine(LLMDecider(llm))  # the LLM answers what the student is unsure of
+decisions = engine.decide_many(message, QUESTIONS)
+```
+
+Pass the text the LLM was given as the user message. You can add rules, GLiNER, Laya or a hosted model to it like any other engine. The ejected student no longer has audits behind it, so check it with [shadow mode](guides/shadow-mode.md) from time to time.
+
+Eject works for sites whose input is one message in a fixed prompt. It refuses a site whose student also read other turns, such as few-shot examples, and sites that decide which tools to call. `--unproven` ejects a site still on probation.
+
+## Prior work
+
+The idea is not new, and this page should not read as if it were:
+
+- **Online distillation with a fallback.** Distilling an LLM into a small local model online, and calling the LLM only when the student is unsure, was studied in ["Cache & Distil: Optimising API Calls to Large Language Models"](https://arxiv.org/abs/2310.13561) (Ramírez et al., 2023). NVIDIA's ["Small Language Models are the Future of Agentic AI"](https://arxiv.org/abs/2506.02153) (2025) describes an algorithm for converting an agent's LLM calls into small models from its own logs.
+- **The same gate, for one vendor.** [Jevstiller](https://github.com/tomerglick57/Jevstiller) does this for TypeSafe's Jev: a proxy that learns a local student from Jev's answers, sets its threshold with a Clopper-Pearson bound tested in a fixed sequence, and sends a share of traffic back to Jev as an audit. If you only call Jev, look at it.
+
+What ThinkLess adds is mostly practical: one line under the SDK you already use, or a proxy for any language; a student that needs only NumPy; a scan of the logs you already have; a probation on new calls before the first local answer; and a clear "no" when your LLM's answers are too hard to predict.

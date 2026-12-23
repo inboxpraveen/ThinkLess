@@ -8,7 +8,7 @@ Start with `thinkless doctor`. It prints the Python and torch versions, the acce
 
 ## Installation
 
-**`ModuleNotFoundError` for `laya`, `gliner2`, `transformers`, `openai` or `anthropic`.** Local models and hosted backends are optional extras. Install what you use, for example `pip install "thinkless[gliner,laya,local-llm]"` or `pip install "thinkless[all]"`.
+**`ModuleNotFoundError` for `laya`, `gliner2`, `transformers`, `openai` or `anthropic`.** Local models and hosted backends are optional extras. Install what you use, for example `pip install "thinkless[gliner,laya,local-llm]"` or `pip install "thinkless[all]"`. An engine raises this error only when nothing else in its cascade could answer; otherwise it logs a warning once and goes on without that provider.
 
 **`pip` installs `transformers` 5, and another package needs 4.** The local extras work with both. Add `"transformers<5"` to the install command and pip picks Laya 0.4.22, the last release that works with version 4. `transformers` 5 with GLiNER needs `gliner2` 2.1 or later.
 
@@ -37,6 +37,16 @@ Start with `thinkless doctor`. It prints the Python and torch versions, the acce
 **A question always escalates to the LLM.** The small models reach it but rarely clear its threshold. Calibrate, then either lower the threshold for that provider (`thresholds={"question@provider": ...}`) or remove the provider from the question (`providers=(...)`) so it stops adding latency.
 
 **Warnings from Laya about "invalid temperatures".** Laya's checkpoint ships calibration temperatures only for smaller option counts; for choices with more than about ten options it warns and falls back. Treat its confidence on those questions with care, and calibrate.
+
+## Habits
+
+**Nothing is answered locally.** Run `thinkless habits status`; the site's status says why. `learning` means that it needs more calls or that agreement is still below 97%, `probation` that it is being checked on 394 new calls, and `llm` that ThinkLess can't answer this kind of call, with the reason beside it.
+
+**"No line of the prompt repeats".** ThinkLess can't tell these calls from others. [Name the site](../habits.md#naming-sites) with the `x-thinkless-site` header.
+
+**Fewer local answers after upgrading to 0.10.** Until the next learning run, plans from older versions answer only plain calls: no special request options and no changing instructions. Run `thinkless habits learn` to update the plan right away.
+
+**A plan is damaged.** `thinkless habits learn` moves the damaged file aside and builds a new plan from the recorded calls.
 
 ## Hosted models
 

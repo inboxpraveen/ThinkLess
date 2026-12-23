@@ -10,7 +10,7 @@ Asking an LLM is the easy way to start. But the check runs on every message, inc
 
 ## Most messages are easy
 
-Some are clearly fine and some are clearly not. What deserves real attention is the small group in between. So let quick checks handle the clear ones and pass the rest on:
+Some are clearly fine and some are clearly not. What deserves real attention is the small group in between. So let quick checks handle the clear ones and pass the rest on. This example uses a general local model (`pip install "thinkless[local-llm]"`):
 
 ```python
 from thinkless import Engine, YesNo

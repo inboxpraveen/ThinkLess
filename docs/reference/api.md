@@ -12,6 +12,8 @@ The public API is everything importable from `thinkless`, `thinkless.providers`,
 
 ::: thinkless.Choice
 
+::: thinkless.MultiChoice
+
 ::: thinkless.Score
 
 ::: thinkless.YesNo
@@ -29,6 +31,10 @@ The public API is everything importable from `thinkless`, `thinkless.providers`,
 ::: thinkless.Status
 
 ::: thinkless.Plane
+
+## Cache
+
+::: thinkless.DecisionCache
 
 ## Limits
 

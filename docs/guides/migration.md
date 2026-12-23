@@ -6,7 +6,7 @@ description: "Move an existing agent's classification, routing and extraction ca
 
 You have an agent that works, and you would rather not break it. This guide moves its small decisions onto ThinkLess one at a time. Each one is measured before it switches, and your current code stays in place as the fallback. The agent's replies, tools and framework don't change.
 
-If you would like this to happen without touching the agent at all, start with [Habits](../habits.md) instead.
+This guide uses an Engine. If you would like this to happen without touching the agent at all, start with [Habits](../habits.md) instead.
 
 ## What moves and what stays
 
@@ -171,6 +171,27 @@ To roll back, send everything to the default: remove the routes, or put the swit
 - **Audit.** Keep a small shadow running the other way, the live engine as the primary and an LLM-only engine as the shadow, at one or two percent of traffic (see [audit a live engine](shadow-mode.md#audit-a-live-engine)).
 - **Watch the escalation rate.** Traces record which plane settled each decision. A rising share reaching the LLM means traffic has changed.
 - **Recalibrate** when either moves, on freshly labeled examples from the audit log.
+
+## If several people have to agree
+
+A short pilot beats a long debate. Take one agent with real traffic, one to three decisions that run on every request, and someone who can label fifty to a few hundred examples. Then write down what success means before any data comes in, so that nobody can argue a weak result into a good one:
+
+| Criterion | Typical bar |
+|---|---|
+| Agreement with the current system, 95% lower bound | 95% on routing, 98% on safety checks |
+| Accuracy on the labeled disagreements | ThinkLess right at least as often as the current system |
+| Cost per 1,000 decisions | At least 30% lower |
+| p95 decision latency | Not worse than today |
+| Decisions reaching a person | Not more than today |
+
+It takes about four weeks, and your users see no change until the third:
+
+1. **Shadow.** Steps 1 to 4 above. Check after a day that the log grows and `shadow.stats` shows no errors.
+2. **Read, label, fix.** Label the disagreements, fix what they show, and collect again. Most of the improvement happens here, so expect two rounds.
+3. **Switch one decision,** behind your feature flag, with the current code as the fallback.
+4. **Report.** Agreement with its interval, accuracy on the labeled disagreements, cost and latency before and after, and what did not work. If a criterion was missed, switch the flag off and the agent is where it started.
+
+If you would like help, open a [discussion](https://github.com/inboxpraveen/ThinkLess/discussions) with the use case and the rough volume. Your data stays with you, and results are published only if you agree.
 
 ## Checklist
 

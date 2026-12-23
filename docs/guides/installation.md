@@ -112,8 +112,8 @@ thinkless doctor
 python -c "import thinkless; print(thinkless.__version__)"
 ```
 
-A run that needs no downloads, for a quick end-to-end check:
+For a quick end-to-end check that downloads nothing and needs no key:
 
 ```bash
-python -m thinkless demo --help
+thinkless habits demo
 ```

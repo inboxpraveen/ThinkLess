@@ -1,5 +1,5 @@
 site_name: ThinkLess
-site_description: Your app asks an LLM the same small questions all day. ThinkLess learns the answers from your own LLM and gives them locally in milliseconds, once it has proven that it agrees.
+site_description: Your app asks an LLM the same small questions all day. ThinkLess learns the answers from your own LLM and gives the ones it is sure about locally, in milliseconds.
 site_url: https://inboxpraveen.github.io/ThinkLess/
 repo_url: https://github.com/inboxpraveen/ThinkLess
 repo_name: inboxpraveen/ThinkLess
@@ -32,53 +32,60 @@ theme:
 
 nav:
   - Home: index.md
-  - Is this for you?:
-      - Find your situation: use-cases/index.md
-      - Customer support: use-cases/customer-support.md
-      - AI agents and routing: use-cases/agent-routing.md
-      - Inboxes, forms and leads: use-cases/inbox-and-leads.md
-      - Moderation and safety checks: use-cases/moderation.md
-      - Labeling data in bulk: use-cases/bulk-labeling.md
-      - Lowering your LLM bill: use-cases/lower-llm-costs.md
   - Start here:
+      - Is this for you?: use-cases/index.md
       - Getting started: getting-started.md
-      - "Habits: learn from your LLM": habits.md
       - Try it in your browser: student-test.md
-      - Installation: guides/installation.md
+      - Can you trust it?: trust.md
       - FAQ: faq.md
-  - Add it to your app:
-      - Overview: integrations/index.md
-      - LangGraph: integrations/langgraph.md
-      - OpenAI Agents SDK: integrations/openai-agents.md
-      - Any framework: integrations/any-framework.md
-      - Compare first with shadow mode: guides/shadow-mode.md
-      - Move an existing agent: guides/migration.md
-      - Run a team pilot: guides/pilot.md
-  - How it works:
+      - Installation: guides/installation.md
+  - "Habits: learn from your LLM":
+      - Habits: habits.md
+      - Habits in production: guides/habits-production.md
+      - Habits in detail: habits-details.md
+  - "Engine: write the questions":
       - How an agent splits its work: concepts/planes.md
       - Questions: concepts/questions.md
       - Confidence and thresholds: concepts/confidence.md
       - The engine and the cascade: concepts/cascade.md
-      - Tracing: concepts/tracing.md
-      - Habits in detail: habits-details.md
-  - Guides:
-      - The support agent: guides/support-agent.md
-      - Choosing thresholds from data: guides/calibration.md
       - Providers: guides/providers.md
       - LLM backends: guides/llm-backends.md
+      - Choosing thresholds from data: guides/calibration.md
+      - Move an existing agent: guides/migration.md
+      - Compare first with shadow mode: guides/shadow-mode.md
       - Production: guides/production.md
       - Serving over HTTP and MCP: guides/serving.md
-      - Troubleshooting: guides/troubleshooting.md
+      - Tracing: concepts/tracing.md
+      - "Example: the support agent": guides/support-agent.md
+  - Situations:
+      - Customer support: use-cases/customer-support.md
+      - AI agents and routing: use-cases/agent-routing.md
+      - Inboxes, forms and leads: use-cases/inbox-and-leads.md
+      - Labeling data in bulk: use-cases/bulk-labeling.md
+      - Moderation and safety checks: use-cases/moderation.md
+      - Lowering your LLM bill: use-cases/lower-llm-costs.md
+  - Frameworks:
+      - Overview: integrations/index.md
+      - LangGraph: integrations/langgraph.md
+      - OpenAI Agents SDK: integrations/openai-agents.md
+      - Any framework: integrations/any-framework.md
   - Results:
-      - Benchmarks: benchmarks.md
+      - Support agent and intents: benchmarks.md
       - Decision benchmark: decision-benchmark/index.md
       - Leaderboard: decision-benchmark/leaderboard.md
       - Submit a model: decision-benchmark/submitting.md
   - Reference:
       - Command line: reference/cli.md
       - Python API: reference/api.md
+      - Troubleshooting: guides/troubleshooting.md
       - Roadmap: roadmap.md
-      - Releasing: guides/releasing.md
+
+not_in_nav: |
+  /guides/releasing.md
+
+validation:
+  links:
+    anchors: warn
 
 extra_css:
   - assets/stylesheets/extra.css

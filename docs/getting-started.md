@@ -6,8 +6,8 @@ description: Install ThinkLess and make your first local decision in a few minut
 
 There are two ways to begin, and the right one depends on whether your app is already talking to an LLM.
 
-- **It is.** Wrap the client, and ThinkLess learns from the answers you already get. That is the first section, and it may be all you need.
-- **It isn't yet,** or you want to decide yourself what answers each question. Skip to [Write the questions yourself](#write-the-questions-yourself).
+- **It is.** Use Habits: wrap the client, and ThinkLess learns from the answers you already get. That is the first section, and it may be all you need.
+- **It isn't yet,** or you want to decide yourself what answers each question. Use an Engine: skip to [Write the questions yourself](#write-the-questions-yourself).
 
 You need Python 3.10 or newer.
 
@@ -17,7 +17,7 @@ pip install thinkless
 
 ## Learn from the LLM you already use
 
-To see the whole process before touching your own code, run the demo. It works offline and takes about a second:
+To see the whole process before touching your own code, run the demo. It works offline and takes a few seconds:
 
 ```bash
 thinkless habits demo
@@ -32,13 +32,15 @@ from thinkless import habits
 client = habits.wrap(OpenAI())
 ```
 
-Use `client` as you always have. At first every call still goes to your LLM. Check on progress whenever you like:
+Use `client` as you always have. At first every call still goes to your LLM, and ThinkLess records it in `.thinkless/habits/` on your disk, messages included. Check on progress whenever you like:
 
 ```bash
 thinkless habits status
 ```
 
-A question that comes up often, and that your LLM answers consistently, is usually ready after somewhere between a few hundred and a few thousand calls. Until then nothing about your app changes. [Habits](habits.md) covers the other SDKs, the proxy for other languages, and how to roll it out gradually.
+A question that comes up often, and that your LLM answers consistently, can be ready after about 750 calls, as in the demo. Harder ones take more: 77 topics of bank messages took 5,000. Until then nothing about your app changes.
+
+When a question passes its tests, ThinkLess starts answering it without asking you first. To decide that yourself, begin in [shadow mode](guides/habits-production.md#1-start-in-shadow), which only watches and reports. [Habits](habits.md) covers the other SDKs and the proxy for other languages.
 
 ## Write the questions yourself
 
@@ -120,14 +122,14 @@ Most messages need more than one answer. Ask together, and each model is called 
 ```python
 from thinkless import Extract, YesNo
 
-rules.match("wants_person", r"\b(real person|a human|speak to someone)\b", True)
+rules.match("wants_human", r"\b(real person|a human|speak to someone)\b", True)
 rules.extract("order", order_id=r"#\s?(\d{4,6})\b")
 
 answers = engine.decide_many(
     "Charged twice for #4471. Refund it or let me speak to someone.",
     [
         TOPIC,
-        YesNo("Is the customer asking for a person?", name="wants_person"),
+        YesNo("Is the customer asking for a person?", name="wants_human"),
         Extract(name="order", fields={"order_id": "the order number"}),
     ],
 )
@@ -146,6 +148,8 @@ elif not answers["topic"].accepted:
 
 `is_()` is true only for an answer that cleared the threshold. A doubtful "refund" never starts a refund.
 
+If one message can ask for two things, such as a refund *and* a new address, use [`MultiChoice`](concepts/questions.md#multichoice). It returns every label that applies.
+
 ## See what happened
 
 Save a record of every decision, then open it in your browser:
@@ -157,7 +161,9 @@ engine = Engine([rules, GLiNER()], tracer=Tracer([JSONLSink(".thinkless/traces")
 
 with engine.run("ticket", ticket_id="T-1") as run:
     engine.decide("I was charged twice for order #4471.", TOPIC)
-print(run.summary())
+
+summary = run.summary()
+print(summary.decisions, "decision,", summary.llm_calls, "LLM calls,", summary.cost_usd, "dollars")
 ```
 
 ```bash
@@ -180,4 +186,5 @@ thinkless demo --message "Where is order 2290?" --customer C-1007
 - Write questions that small models answer well: [Questions](concepts/questions.md)
 - Use it in [LangGraph, the OpenAI Agents SDK or another framework](integrations/index.md)
 - Compare it with your current code first: [Shadow mode](guides/shadow-mode.md)
+- Get ready for real traffic: [Production](guides/production.md)
 - Something isn't working: [Troubleshooting](guides/troubleshooting.md)

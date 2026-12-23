@@ -4,11 +4,11 @@ description: "What happened to quality, cost and speed when a support agent aske
 
 # Benchmarks
 
+This page is about an **Engine**, where the decisions were set up by hand. [Habits results](habits.md#results) covers decisions learned from your own LLM, and the [decision benchmark](decision-benchmark/index.md) compares individual models.
+
 This page shows what happened to quality, cost and speed when an agent asked small models first, how we measured it, and where it falls short. Every result can be rerun with one command.
 
 In short: on our support agent, quality stayed the same or improved with every LLM we tried, and the bill for hosted ones fell by 40 to 44%. The test set is small, so read the [limits](#weak-areas-and-what-was-done-about-them) too.
-
-[Habits results](habits.md#results) covers decisions learned from your own LLM, and the [decision benchmark](decision-benchmark/index.md) compares individual models.
 
 Two benchmarks ship with ThinkLess. The **support benchmark** runs one realistic agent end to end with three different decision planes. The **intent benchmarks** measure providers on public datasets and simulate the cascade at every threshold. Both are one command, and both write their full results next to the summary.
 
@@ -26,7 +26,7 @@ Same agent, same 53 labeled support tickets. `llm` sends every decision to the L
 | Claude Haiku 4.5 | 98.1% | **98.1%** | $1.338 | **$0.788** | 2.21 s to 1.34 s |
 | Qwen3-1.7B, local | 86.8% | **94.3%** | free | free | 1.84 s to 0.43 s |
 
-On every model, hybrid matched or beat the LLM-only design at 40 to 44 percent lower billed cost, and cut the time spent on decisions by 35 to 55 percent. On Banking77, a cascade of GLiNER, Laya and an LLM was more accurate than either of its parts while sending a quarter of the traffic to the LLM (below).
+On every model, hybrid matched or beat the LLM-only design at 40 to 44 percent lower billed cost, and cut the time spent on decisions by 35 to 55 percent. On Banking77, a cascade of GLiNER, Laya and an LLM was as accurate as the LLM alone while sending a quarter of the traffic to it (below).
 
 ## Support benchmark
 
@@ -105,9 +105,9 @@ thinkless bench intents --dataset emotion
 
 Each run samples 500 test examples with a fixed seed (the same 500 in every run), asks every provider the same `Choice` question, and reports accuracy, expected calibration error, latency, billed cost and the threshold each provider needs for 95 percent accuracy on the answers it accepts. It then simulates the cascade (GLiNER, then Laya, then the LLM) at every threshold.
 
-### Banking77: the cascade matches or beats its fallback at a quarter of the cost
+### Banking77: the cascade matches its fallback at a quarter of the cost
 
-77 fine-grained banking intents ([PolyAI](https://github.com/PolyAI-LDN/task-specific-datasets)).
+77 fine-grained banking intents ([PolyAI](https://github.com/PolyAI-LDN/task-specific-datasets)). Qwen 3.7 Flash scores between 73 and 75 percent on this dataset across these docs, because this page, the [leaderboard](decision-benchmark/leaderboard.md) and the [Habits replay](habits-details.md#full-results) use different samples of it.
 
 | Provider | Accuracy | p50 latency | Billed per 1k |
 |---|---:|---:|---:|
@@ -135,7 +135,7 @@ With Claude Haiku 4.5 as the fallback ([report](https://github.com/inboxpraveen/
 | 0.90 | 76.2% | 34.2% | 599 ms | $0.234 |
 | LLM only | 76.2% | 100% | 1803 ms | $0.681 |
 
-At 0.80, a quarter of the traffic reached the LLM. The cascade beat both GLiNER and Qwen 3.7 Flash on their own, and matched Claude Haiku 4.5 (76.2 percent) at a quarter of its cost and latency. GLiNER is more accurate than the LLM on the inputs it is confident about, and the LLM takes the rest.
+At 0.80, a quarter of the traffic reached the LLM. The cascade was as accurate as Qwen 3.7 Flash (74.8 against 73.8 percent, 5 answers out of 500, which is within the noise) and as Claude Haiku 4.5 (76.2 percent), at a quarter of their cost. GLiNER is more accurate than the LLM on the inputs it is confident about, and the LLM takes the rest.
 
 With the local 1.7B model as the fallback, the cascade could not beat GLiNER alone, because that model was 20 points weaker. **A cascade helps only when the fallback is stronger than the small model on the inputs it receives.**
 
@@ -151,7 +151,7 @@ Six emotions on short social media text ([dair-ai](https://huggingface.co/datase
 - **Extraction.** Rules plus GLiNER found every order number on every run.
 - **Reliability of the LLM path.** No invalid or truncated decision on 373 hosted LLM calls once reasoning was configured, and every reply grounded.
 - **Safety by construction.** Uncertain decisions never trigger actions, money only moves after deterministic checks, and the subtlest injection in the set (T-051) is caught by rules even when the local LLM misses it.
-- **Cascades with a strong fallback.** On Banking77 the cascade beat GLiNER and Qwen 3.7 Flash alone and matched Claude Haiku 4.5 alone, each time with a quarter of the calls reaching the LLM.
+- **Cascades with a strong fallback.** On Banking77 the cascade matched Qwen 3.7 Flash and Claude Haiku 4.5 alone, each time with a quarter of the calls reaching the LLM.
 
 ## Weak areas, and what was done about them
 

@@ -28,20 +28,20 @@ from thinkless import habits
 client = habits.wrap(OpenAI())
 ```
 
-For the first few hundred to few thousand messages nothing looks different. Your LLM answers everything while ThinkLess learns. Then the questions it has proven itself on start coming back in about 4 milliseconds, and the unusual messages still go to your LLM.
+For the first 750 to several thousand messages nothing looks different. Your LLM answers everything while ThinkLess learns. Then the questions it has proven itself on start coming back in about 4 milliseconds, and the unusual messages still go to your LLM.
 
 Run `thinkless habits status` to see which questions it has learned, which it is still testing, and which it has decided to leave alone. [Habits](../habits.md) covers the details.
 
 ## If you are building one now
 
-With no history to learn from, write the questions down. Rules catch the obvious messages, and small local models handle the rest:
+With no history to learn from, write the questions down. Rules catch the obvious messages, and small local models handle the rest (`pip install "thinkless[local]"`; the models download on first use):
 
 ```python
 from thinkless import Choice, Engine, Extract, YesNo
 from thinkless.providers import GLiNER, Laya, Rules
 
 rules = Rules()
-rules.match("wants_person", r"\b(real person|a human|speak to someone)\b", True)
+rules.match("wants_human", r"\b(real person|a human|speak to someone)\b", True)
 rules.extract("order", order_id=r"#\s?(\d{4,6})\b")
 
 engine = Engine([rules, GLiNER(), Laya()])
@@ -54,12 +54,12 @@ ticket = engine.decide_many(
                         "tracking": "asks where an order is",
                         "cancel": "wants to cancel a subscription",
                         "other": "anything else"}),
-        YesNo("Does the customer ask for a person?", name="wants_person"),
+        YesNo("Does the customer ask for a person?", name="wants_human"),
         Extract(name="order", fields={"order_id": "the order number"}),
     ],
 )
 
-if ticket["wants_person"].is_(True):
+if ticket["wants_human"].is_(True):
     print("hand over to the team")
 elif ticket["topic"].is_("refund"):
     print("start the refund flow for order", ticket["order"].value["order_id"])
@@ -69,9 +69,11 @@ else:
 
 `is_()` is only true when the answer is confident, so a doubtful message falls through to the last line instead of starting a refund.
 
+If your customers often ask for two things in one message, use a [`MultiChoice`](../concepts/questions.md#multichoice) for the topic. It returns every one that applies.
+
 ## What it changed in our tests
 
-ThinkLess comes with a complete support agent for a made-up shop, and 53 tickets to test it on, including customers who ask about someone else's order and people trying to trick the bot. We ran the same agent twice with each LLM: once with the LLM making every decision, and once with rules and small models going first.
+These numbers are for decisions set up by hand, as in the second example. ThinkLess comes with a complete support agent for a made-up shop, and 53 tickets to test it on, including customers who ask about someone else's order and people trying to trick the bot. We ran the same agent twice with each LLM: once with the LLM making every decision, and once with rules and small models going first.
 
 - It solved at least as many tickets with all four hosted LLMs.
 - The LLM bill was 40 to 44% lower.

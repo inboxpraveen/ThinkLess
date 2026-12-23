@@ -24,7 +24,7 @@ The CLI and `thinkless.llm.from_spec()` accept `backend[:model]`:
 | `local` | `TransformersLLM("Qwen/Qwen3-1.7B")` |
 | `local:Qwen/Qwen3-4B` | Any Hugging Face model id |
 | `anthropic` | `AnthropicLLM("claude-opus-5")` |
-| `anthropic:claude-haiku-4-5` | A specific Claude model |
+| `anthropic:claude-haiku-5-5` | A specific Claude model |
 | `openrouter:qwen/qwen3.7-flash` | Any OpenRouter model slug |
 | `openrouter:anthropic/claude-haiku-4.5` | Claude through OpenRouter |
 | `openai:<model>` | OpenAI's API |
@@ -89,11 +89,12 @@ When `LLMDecider` asks for JSON, the client sends `response_format={"type": "jso
 ```python
 from thinkless.llm import AnthropicLLM
 
-claude = AnthropicLLM("claude-sonnet-5", effort="low")
+claude = AnthropicLLM("claude-haiku-5-5", effort="low")
 ```
 
 - Credentials resolve through the SDK: `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, or a profile from `ant auth login`.
-- Sampling parameters are never sent. Current Claude models reject `temperature`, and control depth with `effort` instead. `low` suits short replies and decision questions. `effort` is supported on Opus 4.6 and later, Sonnet 5 and Fable; Haiku 4.5 and Sonnet 4.5 reject it, so leave it unset for those models.
+- Sampling parameters are never sent. Current Claude models reject `temperature`, and control depth with `effort` instead. `low` suits short replies and decision questions. `effort` works on Opus 4.6 and later, Sonnet 4.6 and later, Haiku 5.5 and Fable; Haiku 4.5 and Sonnet 4.5 reject it, so leave it unset for those models.
+- Without a model name you get `claude-opus-5`. Name the model you want, since a small one such as `claude-haiku-5-5` is plenty for most decisions.
 - Server-side refusal fallbacks (`fallbacks="default"` with the `server-side-fallback-2026-07-01` beta) re-run a request that a safety classifier declines on the recommended fallback model, within the same call. They are on by default for the model families that document them (Opus 5 and later, Fable 5, Mythos 5) and off for others. Pass `fallbacks=False` when routing through Amazon Bedrock, Google Vertex AI or Microsoft Foundry.
 - A response with `stop_reason == "refusal"` returns empty text, so it is never mistaken for an answer.
 

@@ -98,3 +98,5 @@ A `RollingJSONLSink` file holds many traces: `trace show` prints the newest, or 
 ## Cost
 
 Attempt and generation spans carry `cost_usd`, computed from token usage and a price table (`thinkless/data/pricing.toml`, overridable with `THINKLESS_PRICING`). Local models cost 0. Hosted models without a price entry are recorded with `cost_known=false` rather than a guessed number. Prices change; the bundled table lists its source and date for every entry.
+
+Prompt tokens the provider read from its cache are counted apart (`usage.cached_input_tokens`) and charged at the entry's `cached_input` price. An entry without one charges them in full, so the figure is then too high rather than too low.

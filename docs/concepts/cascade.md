@@ -65,19 +65,24 @@ On the calibration set this removed those false positives (3 to 0 in the real ca
 
 ## Which providers answer what
 
-| Provider | Choice | Score | YesNo | Extract | Plane | Calibrated |
-|---|:---:|:---:|:---:|:---:|---|:---:|
-| `Rules` | yes | yes | yes | yes | rule | yes (confidence 1) |
-| `GLiNER` | yes | | | yes | model | yes |
-| `Laya` | yes | yes | yes | | model | yes |
-| `SystemOne` (Jev, Kev, OpenJev) | yes | yes | yes | | model | yes |
-| `LLMDecider` | yes | yes | yes | yes | llm | no |
+| Provider | Choice | MultiChoice | Score | YesNo | Extract | Plane | Calibrated |
+|---|:---:|:---:|:---:|:---:|:---:|---|:---:|
+| `Rules` | yes | yes | yes | yes | yes | rule | yes (confidence 1) |
+| `GLiNER` | yes | yes | | | yes | model | yes |
+| `Laya` | yes | yes | yes | yes | | model | yes |
+| `HFZeroShot` | yes | yes | | yes | | model | yes |
+| `SystemOne` (Jev, Kev, OpenJev) | yes | yes | yes | yes | | model | yes |
+| `LLMDecider` | yes | yes | yes | yes | yes | llm | no, unless it reads [log probabilities](../guides/providers.md#confidence-from-token-log-probabilities) |
 
 A rules provider only claims the questions it has rules for.
 
 ## Errors
 
-A provider that raises is recorded as a failed attempt (the span carries the error) and the cascade continues with the next provider. Set `Engine(on_error="raise")` to propagate instead, which is useful in tests. `Engine(breaker=CircuitBreaker())` skips a provider for a while after several failures in a row; see [running in production](../guides/production.md#limits).
+A provider that raises is recorded as a failed attempt (the span carries the error) and the cascade continues with the next provider. Set `Engine(on_error="raise")` to propagate instead, which is useful in tests. A rule that fails costs only the question it belongs to, and the other rules still answer.
+
+One error is not passed over: a provider whose package is not installed. If nothing else in the cascade could answer, the engine raises that `ImportError`, so a missing `pip install` doesn't look like a string of uncertain answers.
+
+`Engine(breaker=CircuitBreaker())` skips a provider for a while after several failures in a row; see [running in production](../guides/production.md#limits).
 
 ## Restricting a question to specific providers
 

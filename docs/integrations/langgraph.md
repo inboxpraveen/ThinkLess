@@ -7,8 +7,10 @@ description: "Route LangGraph graphs with rules and small models instead of an L
 Many graphs begin with an LLM node whose only job is to choose the next node. With ThinkLess, that choice can come from a rule or a small model, and the LLM node becomes the place where unclear messages go.
 
 ```bash
-pip install "thinkless[langgraph]"
+pip install "thinkless[langgraph,gliner,openai]"   # the adapter, GLiNER, and an OpenAI-style LLM
 ```
+
+If you want to change nothing but the client, wrap it with [Habits](../habits.md) instead.
 
 The adapter lives in `thinkless.integrations.langgraph`. It adds no node types of its own: a router is a plain function for `add_conditional_edges`, and a decision node is a plain node function. Graphs, checkpointers, streaming and LangSmith tracing keep working as before.
 
@@ -23,6 +25,7 @@ from langgraph.graph import START, MessagesState, StateGraph
 
 from thinkless import Choice, Engine
 from thinkless.integrations.langgraph import router
+from thinkless.llm import from_spec
 from thinkless.providers import GLiNER, LLMDecider, Rules
 
 INTENT = Choice(
@@ -35,6 +38,7 @@ INTENT = Choice(
     },
 )
 
+llm = from_spec("openrouter:qwen/qwen3.7-flash", reasoning="off")   # any LLM you use
 engine = Engine([Rules(), GLiNER(), LLMDecider(llm)], llm=llm)
 
 intent = router(
@@ -51,7 +55,7 @@ builder.add_node("agent", agent)
 builder.add_conditional_edges(START, intent, intent.destinations)
 ```
 
-The router reads the latest user message from `state["messages"]`, decides the intent, and returns the node for an accepted answer. Uncertain answers, abstentions and answers without a route go to `default`. Passing `intent.destinations` as the path map lets `graph.get_graph().draw_mermaid()` show every edge.
+`tracking`, `refunds` and `agent` are your own node functions. The router reads the latest user message from `state["messages"]`, decides the intent, and returns the node for an accepted answer. Uncertain answers, abstentions and answers without a route go to `default`. Passing `intent.destinations` as the path map lets `graph.get_graph().draw_mermaid()` show every edge.
 
 For inputs other than the last message, pass `state=`:
 

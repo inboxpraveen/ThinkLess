@@ -1,13 +1,13 @@
 ---
 title: ThinkLess
-description: Your app asks an LLM the same small questions all day. ThinkLess learns the answers from your own LLM and gives them locally in milliseconds, once it has proven that it agrees.
+description: Your app asks an LLM the same small questions all day. ThinkLess learns the answers from your own LLM and gives the ones it is sure about locally, in milliseconds.
 ---
 
 # Stop using an LLM for every decision
 
-*Which team should get this? Is it urgent? Does this person want to talk to a human?* If your app uses an LLM, it probably asks questions like these all day, and pays for each one-word answer while a user waits.
+*Which team should get this? Is it urgent? Which order do they mean?* If your app uses an LLM, it probably asks questions like these all day, and pays for each one-word answer while a user waits.
 
-ThinkLess watches how your LLM answers them and learns to do it itself. When it has proven that the two agree, the easy ones are answered on your own machine in about 4 milliseconds. Your LLM keeps the unusual cases, along with all the thinking and writing.
+ThinkLess learns those answers from the LLM you already use. The ones it is sure about it then gives on your own machine, in about 4 milliseconds, after they have matched your LLM's at least 97% of the time. Everything else still goes to your LLM.
 
 ```python
 from openai import OpenAI
@@ -18,9 +18,48 @@ client = habits.wrap(OpenAI())      # the only change to your code
 
 [Is this for you?](use-cases/index.md){ .md-button .md-button--primary } [Try it in your browser](student-test.md){ .md-button }
 
+## Which way in is yours?
+
+| Your situation | Use | It starts answering |
+|---|---|---|
+| **Your app already asks an LLM** the same kind of question hundreds of times or more | [**Habits**](habits.md): wrap your LLM client, as above | Once it has learned. Our demo needs 750 calls, and 77 topics of real bank messages took 5,000 |
+| **You have no traffic yet**, or you want to choose what answers | [**Engine**](getting-started.md#write-the-questions-yourself): write the question, then pick rules, small local models or an LLM | From the first call |
+
+These docs use the two names throughout. You can start with one and add the other later.
+
 ![One customer message, before and after. Today five questions go to the LLM. With ThinkLess, four of them are answered locally once they are proven, and the LLM only writes the reply.](assets/before-after.svg)
 
-## What you can use it for
+## How Habits earns the job
+
+1. **It watches.** Your LLM answers everything, as it does today, and ThinkLess keeps a copy on your disk.
+2. **It learns.** Each repeated question gets a small model of its own, trained on your LLM's answers.
+3. **It is tested twice.** The answers it is sure about must match your LLM's at least 97% of the time, on past calls and then again on new ones.
+4. **It stays under review.** A random 5% of its answers are still compared with your LLM's. If they stop matching, your LLM gets the question back.
+
+## What it did in our tests
+
+| We tried | What happened |
+|---|---|
+| **Habits**, sorting 13,083 real bank messages into 77 topics | It answered 26% of the whole run and 44% of the last 500, with 98.3% agreement and no loss of accuracy. [Details](habits.md#results) |
+| **Habits**, spotting toxic comments | It could not predict the LLM's answers well enough, so it answered none. [Details](habits.md#results) |
+| **Engine**, a support agent with its decisions set up by hand | It cost 40 to 44% less with four hosted LLMs and solved at least as many of 53 made-up tickets. [Details](benchmarks.md) |
+
+[Can you trust it in production?](trust.md) goes through what can go wrong, what we tested and what we have not.
+
+## See it run
+
+No API key, no GPU and no model download. It takes a few seconds:
+
+```bash
+pip install thinkless
+thinkless habits demo
+```
+
+A pretend support bot sends its messages to a stand-in LLM. ThinkLess records the first 300, quietly checks itself on the next 450, and then answers most of the rest on its own.
+
+If you have logs of real LLM calls, `thinkless habits scan logs/` shows which of them are small decisions. It sends nothing anywhere.
+
+## Find your situation
 
 <div class="grid cards" markdown>
 
@@ -36,13 +75,13 @@ client = habits.wrap(OpenAI())      # the only change to your code
 
     Get each message to the right person, on your own machine.
 
--   **[Moderation](use-cases/moderation.md)**
-
-    Let quick checks clear the easy messages, and look properly at the rest.
-
 -   **[Bulk labeling](use-cases/bulk-labeling.md)**
 
     Tag a large table and pay only for the rows that are hard.
+
+-   **[Moderation](use-cases/moderation.md)**
+
+    Let quick checks clear the easy messages, and look properly at the rest.
 
 -   **[Lower LLM costs](use-cases/lower-llm-costs.md)**
 
@@ -50,43 +89,10 @@ client = habits.wrap(OpenAI())      # the only change to your code
 
 </div>
 
-## Watch it happen
-
-No API key, no GPU and no model download. It takes about a second:
-
-```bash
-pip install thinkless
-thinkless habits demo
-```
-
-A pretend support bot sends its messages to a stand-in LLM. ThinkLess records the first 300, quietly checks itself on the next 450, and then answers most of the rest on its own.
-
-If you have logs of real LLM calls, `thinkless habits scan logs/` shows which of them are small decisions. It sends nothing anywhere.
-
-## How it earns the job
-
-1. **It watches.** Your LLM answers everything, as it does today.
-2. **It learns.** Each repeated question gets a small model of its own, trained on your LLM's answers.
-3. **It is tested twice.** Before its first answer, the cases it is confident about must match your LLM at least 97% of the time, on past calls and then again on new ones.
-4. **It stays under review.** A random 5% of its answers are still compared with your LLM. If they stop matching, your LLM gets the question back.
-
-On 13,083 real banking questions this took over 26% of the calls, and 44% by the end, with 98.3% agreement and no loss of accuracy. On a task where it could not predict the LLM's answers well enough, it took over nothing. [See the results](habits.md#results).
-
-## Where to start
-
-| If | Start with |
-|---|---|
-| **Your app already calls an LLM** | [Habits](habits.md): one line, and it learns as you go |
-| **You are building something new** | [Getting started](getting-started.md): write the questions down and choose what answers them |
-| **You want proof first** | [Shadow mode](guides/shadow-mode.md): compare it with what you have, without changing anything |
-| **You are about to launch** | [Production](guides/production.md): limits, failures, monitoring |
-| **You are choosing a small model** | [Decision benchmark](decision-benchmark/index.md): how models compare on eight public tasks |
-| **You want to know how it works** | [How an agent splits its work](concepts/planes.md) |
-
 ## You can see every decision
 
 Each answer is recorded with who gave it, how sure they were, how long it took and what it cost. When someone asks why the app did something, you can look it up.
 
 ![The ThinkLess trace viewer showing one support ticket: six small decisions, then one LLM call for the reply](assets/trace-viewer.png)
 
-ThinkLess is open source under the Apache 2.0 license, and it runs on your own machines. If you get stuck or want to tell us how it went, come to [Discussions](https://github.com/inboxpraveen/ThinkLess/discussions).
+ThinkLess is open source under the Apache 2.0 license and runs on your own machines. Questions and reports of how it went are welcome in [Discussions](https://github.com/inboxpraveen/ThinkLess/discussions). If it saves you money, you can [sponsor it](https://github.com/sponsors/inboxpraveen).

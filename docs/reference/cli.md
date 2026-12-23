@@ -64,6 +64,19 @@ Accuracy, calibration and the simulated cascade on a public dataset.
 | `--target` | `0.95` | Accuracy target for threshold recommendations |
 | `--out` | `.thinkless/bench/intents-<dataset>-<time>` | Output directory |
 
+## `thinkless bench decisions`
+
+The [decision benchmark](../decision-benchmark/index.md): eight public tasks, with every answer kept so that scores can be recomputed.
+
+| Command | |
+|---|---|
+| `bench decisions tasks` | List the tasks, their question kinds, sizes and licenses |
+| `bench decisions run` | Run one provider on the tasks and write a result file |
+| `bench decisions verify FILES...` | Recompute the metrics of result files and compare them with what they claim |
+| `bench decisions leaderboard DIR --out FILE` | Build the leaderboard page from result files |
+
+[Submitting a model](../decision-benchmark/submitting.md) walks through it.
+
 ## `thinkless calibrate DATA`
 
 Sweeps thresholds for one question and provider on labeled JSON Lines and recommends the lowest threshold that meets the target.
@@ -106,15 +119,15 @@ Finds the decisions in recorded LLM calls, learns them, and reports what [Habits
 
 | Command | |
 |---|---|
-| `habits demo` | Watch a site go from recording to probation to answering locally, offline, with a stand-in LLM, in about a second. Needs nothing beyond `pip install thinkless`. `--dir` keeps the demo's calls and plan to inspect with `habits status` |
+| `habits demo` | Watch a site go from recording to probation to answering locally, offline, with a stand-in LLM, in a few seconds. Needs nothing beyond `pip install thinkless`. `--dir` keeps the demo's calls and plan to inspect with `habits status` |
 | `habits scan [PATHS...]` | Group calls into sites and show each site's share of calls, cost, answer fields and verdict (`decision`, `mixed`, `generation`). Reads Habits logs, chat fine-tuning files and request and response pairs. `--examples` shows sample inputs; `--price MODEL=INPUT,OUTPUT` (USD per million tokens) estimates cost where the provider reported none; `--json` prints the report |
 | `habits learn` | Train a student per decision site, run the gate and write `plan.json`. `--target` (default `0.97`), `--confidence` (default `0.95`), `--min-calls` (default `100`), `--confirm-calls` (probation size, default `394` at the default target; `0` skips probation), `--calls PATHS` to learn from other logs |
-| `habits replay PATHS...` | [Evaluate a training snapshot](../habits.md#replay-the-calls-offline) on later calls offline. Accepts `--train-fraction` (default `0.5`), `--target`, `--confidence`, `--confirm-calls`, `--audit`, `--price` and `--json` |
+| `habits replay PATHS...` | [Evaluate a training snapshot](../habits-details.md#how-an-offline-replay-works) on later calls offline. Accepts `--train-fraction` (default `0.5`), `--target`, `--confidence`, `--confirm-calls`, `--audit`, `--price` and `--json` |
 | `habits traffic SITE PERCENT` | Set the percentage of eligible calls allowed before audits. Use 0 to pause or 100 to restore normal service. Accepts a site id or a unique name |
 | `habits status` | Per site: status, calls answered locally, audits that agreed, the evidence behind each activation, and the LLM cost saved. `--price`, `--json` |
 | `habits proxy` | An OpenAI-compatible endpoint with Habits in front of `--upstream` (default `https://api.openai.com/v1`). `--host`, `--port` (default `8787`), `--mode`, `--audit`, `--learn-every`, `--confirm-calls`, `--retention-days` (keep all). Needs the `server` extra |
 | `habits eject SITE --out FILE` | Write a Python module with the site's typed questions and `build_engine(*fallback)`, an engine whose first provider is the site's student (copied next to the module) at the gate's threshold. `--unproven` ejects a site that has not passed its gate |
-| `habits reset` | Delete the plan and the students; `--calls` deletes the recorded calls too |
+| `habits reset` | Delete the plan and the students; `--calls` deletes the recorded calls too, and the stored Responses API chains |
 
 ## `thinkless serve ENGINE`
 
