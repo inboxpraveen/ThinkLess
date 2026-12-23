@@ -12,12 +12,12 @@ from collections.abc import Callable, Mapping
 from typing import Any
 from urllib.parse import urlsplit
 
-__all__ = ["LEFT_OUT", "walk", "without_secrets"]
+__all__ = ["LEFT_OUT", "redacted", "walk"]
 
 LEFT_OUT = "[left out by ThinkLess]"
 
 # Not every "key" or "token" is one: prompt_cache_key and max_tokens are options.
-_SECRET = re.compile(
+_PRIVATE = re.compile(
     r"secret|passw|credential|cookie|signature|headers|auth(?!ors?$)|connection"
     r"|(?:api|access|private|shared|account)[_-]?key|^key$"
     r"|(?:api|access|bearer|session|refresh|id|ad)[_-]?token|^token$",
@@ -41,7 +41,7 @@ def walk(value: Any, change: Callable[[str, Any], Any]) -> Any:
 
 
 def _drop(key: str, value: Any) -> Any:
-    if value and _SECRET.search(key):
+    if value and _PRIVATE.search(key):
         return LEFT_OUT
     if isinstance(value, str) and "://" in value:
         # A path or a query can hold a token. The host says enough.
@@ -62,10 +62,10 @@ def _tool(tool: Any) -> Any:
     return {k: v if k in _DECLARED else walk({k: v}, _drop)[k] for k, v in tool.items()}
 
 
-def without_secrets(body: Mapping[str, Any]) -> dict[str, Any]:
+def redacted(body: Mapping[str, Any]) -> dict[str, Any]:
     """The request without credentials. Messages and the caller's own tools stay as they are."""
     kept = {
-        key: LEFT_OUT if value and _SECRET.search(str(key)) else value
+        key: LEFT_OUT if value and _PRIVATE.search(str(key)) else value
         for key, value in body.items()
     }
     if isinstance(kept.get("tools"), list):
@@ -75,5 +75,5 @@ def without_secrets(body: Mapping[str, Any]) -> dict[str, Any]:
             kept[key] = walk(kept[key], _drop)
     more = kept.get("additionalModelRequestFields")  # Bedrock: another API's body, in part
     if isinstance(more, Mapping):
-        kept["additionalModelRequestFields"] = without_secrets(more)
+        kept["additionalModelRequestFields"] = redacted(more)
     return kept
