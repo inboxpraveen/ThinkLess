@@ -30,8 +30,9 @@ class AnthropicLLM(LLM):
             ``ant auth login`` profile).
         effort: Optional ``output_config.effort`` (``low`` to ``max``).
             ``low`` suits short replies and decision questions. Supported on
-            Claude Opus 4.6 and later, Sonnet 5 and Fable; Haiku 4.5 and
-            Sonnet 4.5 reject it, so leave it unset for those.
+            Claude Opus 4.6 and later, Sonnet 4.6 and later, Haiku 5.5 and
+            Fable; Haiku 4.5 and Sonnet 4.5 reject it, so leave it unset for
+            those.
         fallbacks: Server-side refusal fallbacks (``fallbacks="default"``):
             if a safety classifier declines the request, the API re-runs it
             on the recommended fallback model in the same call. ``None`` (the

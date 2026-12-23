@@ -941,7 +941,7 @@ class Engine:
                 continue
             names = list(dict.fromkeys(k for _, _, asked in active for k in asked))
             extra = {"items": len(active)} if many else {}
-            keys = [self._cache_key(provider, item, asked) for _, item, asked in active]
+            keys = [self._cache_key(provider, item, asked, batch) for _, item, asked in active]
             known: dict[int, _Call] = {}
             ask: list[int] = []  # what is not known yet, once per distinct input
             first: dict[str, int] = {}
@@ -1185,18 +1185,29 @@ class Engine:
         return out
 
     def _cache_key(
-        self, provider: DecisionProvider, item: _Item, asked: Mapping[str, Question]
+        self,
+        provider: DecisionProvider,
+        item: _Item,
+        asked: Mapping[str, Question],
+        batch: Mapping[str, Question],
     ) -> str | None:
         """What identifies this call in the cache, or ``None`` when it is not cached."""
         if self.cache is None or not provider.cacheable:
             return None
+
+        def spelled(question: Question) -> list[Any]:
+            return [
+                question.kind.value,
+                question.model_dump(exclude={"threshold", "providers"}),
+            ]
+
+        # The provider is told what the settled questions asked, too.
         settled = {}
         if self.escalation_context and provider.accepts_context:
-            settled = {name: [d.value, d.level] for name, d in item.resolved.items()}
-        questions = {
-            name: [q.kind.value, q.model_dump(exclude={"threshold", "providers"})]
-            for name, q in asked.items()
-        }
+            settled = {
+                name: [d.value, d.level, spelled(batch[name])] for name, d in item.resolved.items()
+            }
+        questions = {name: spelled(q) for name, q in asked.items()}
         return cache_key(provider.name, provider.cache_id, questions, item.state, settled)
 
     @staticmethod

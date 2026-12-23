@@ -10,10 +10,11 @@ from typing import Any
 
 import pytest
 
-from thinkless import Choice, Engine, Extract, Score, Status, YesNo
+from thinkless import Choice, Engine, Extract, MultiChoice, Score, Status, YesNo
 from thinkless.llm.base import LLM, Completion, Message
 from thinkless.providers import LLMDecider
 from thinkless.providers.llm import build_prompt, parse_reply
+from thinkless.providers.replies import read_reply
 
 QUESTIONS = {
     "intent": Choice(
@@ -261,3 +262,84 @@ def test_a_huge_input_is_sent_in_part() -> None:
     assert len(llm.asked[1][0]) > 5_000_000
     with pytest.raises(ValueError, match="max_input_chars"):
         LLMDecider(llm, max_input_chars=0)
+
+
+DRAFT = 'Draft: {"intent": "refund"}\nNo, the customer asks where it is.\n{"intent": "ord'
+
+
+def test_a_draft_does_not_answer_for_a_reply_that_was_cut() -> None:
+    intent = Choice("What?", options=["refund", "order_status"], name="intent")
+    assert read_reply(DRAFT, {"intent": intent}, cut=True).answers == {"intent": None}
+
+    class Cut(LLM):
+        provider, model, calls = "scripted", "m", 0
+
+        def complete(self, messages: Any, **options: Any) -> Completion:
+            self.calls += 1
+            if self.calls == 1:
+                return Completion(text=DRAFT, model="m", stop_reason="length")
+            return Completion(text='{"intent": "order_status"}', model="m")
+
+    llm = Cut()
+    decision = Engine([LLMDecider(llm)]).decide("x", intent)
+    assert (decision.value, llm.calls) == ("order_status", 2)
+
+
+@pytest.mark.parametrize(
+    ("reply", "found"),
+    [
+        ('Sure.\n<think>maybe {"urgent": true} hm', None),
+        ('<think>a</think>\n<think>maybe {"urgent": true} hm', None),
+        ('<think>a</think> <think>{"urgent": true}</think> {"urgent": false}', False),
+        ('{"urgent": true}\n<think>was that right', True),
+        ('{"note": "she wrote <think> twice", "urgent": true}', True),
+    ],
+)
+def test_an_answer_tried_out_while_reasoning_does_not_count(reply: str, found: bool | None) -> None:
+    urgent = YesNo("Urgent?", name="urgent")
+    answer = read_reply(reply, {"urgent": urgent}).answers["urgent"]
+    assert (None if answer is None else answer.value) is found
+
+
+@pytest.mark.parametrize(
+    ("written", "labels"),
+    [
+        (
+            '[{"label": "refund", "applies": true}, {"label": "cancel", "applies": false}]',
+            ["refund"],
+        ),
+        ('[{"label": "refund", "reason": "asks for money"}]', ["refund"]),
+        ('[{"label": "refund", "confidence": 0.9}]', ["refund"]),
+        ('[{"label": "refund", "confidence": 0.1}]', None),
+        ('[{"label": "refund", "certain": false}]', None),
+    ],
+)
+def test_a_listed_label_can_say_that_it_does_not_apply(written: str, labels: Any) -> None:
+    asks = MultiChoice("Which?", options=["refund", "cancel"], name="asks")
+    answer = read_reply(f'{{"asks": {written}}}', {"asks": asks}).answers["asks"]
+    assert (None if answer is None else answer.value) == labels
+
+
+@pytest.mark.parametrize(
+    ("levels", "written", "level"),
+    [
+        (["1 star", "2 stars", "3 stars", "4 stars", "5 stars"], "4", "4 stars"),
+        (["1 star", "2 stars", "3 stars", "4 stars", "5 stars"], "6", None),
+        (["P1", "P2", "P3"], "1", "P1"),
+        (["low", "medium", "high"], "1", None),
+        (["1", "2", "3"], "2.0", "2"),
+        (["1", "2", "3"], "2.5", None),
+    ],
+)
+def test_a_number_means_the_level_that_contains_it(
+    levels: list[str], written: str, level: str | None
+) -> None:
+    stars = Score("How good?", levels, name="stars")
+    answer = read_reply(f'{{"stars": {written}}}', {"stars": stars}).answers["stars"]
+    assert (None if answer is None else answer.level) == level
+
+
+def test_comments_that_never_end_are_read_in_linear_time() -> None:
+    started = time.perf_counter()
+    read_reply("[ /*" * 50_000, {"urgent": YesNo("Urgent?", name="urgent")})
+    assert time.perf_counter() - started < 2.0  # it took 5 s
