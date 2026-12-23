@@ -28,7 +28,7 @@ from typing import Any
 
 from ..logs import get_logger
 from .apis import APIS, CHAT, api_for_record, completed_output
-from .redact import walk, without_secrets
+from .redact import redacted, walk
 from .wire import Call, Message, Output, agrees, output_from_message
 
 __all__ = ["CALL_SCHEMA", "CallLog", "Observation", "iter_files", "local_answers", "read_calls"]
@@ -106,7 +106,7 @@ def loggable(body: Mapping[str, Any], *, media: bool) -> dict[str, Any]:
             return f"[{len(value)} characters left out by ThinkLess]"
         return value
 
-    kept = without_secrets(body)
+    kept = redacted(body)
     if media:
         for key in ("messages", "input", "contents", "system"):
             if isinstance(kept.get(key), (list, Mapping)):

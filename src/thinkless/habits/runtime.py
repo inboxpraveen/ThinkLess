@@ -44,7 +44,7 @@ from .learn import (
     plan_lock,
     save_plan,
 )
-from .redact import without_secrets
+from .redact import redacted
 from .sites import base_key, call_lines, covers, may_cover, variable_text
 from .student import SiteModel
 from .wire import Call, agrees
@@ -446,7 +446,7 @@ class Habits:
         full = self.record_local_calls
         self._write(
             loggable(ticket.body, media=False) if full else None,
-            without_secrets(ticket.response) if full and ticket.response else None,
+            redacted(ticket.response) if full and ticket.response else None,
             answered_by="habit",
             site=ticket.site,
             latency_ms=(time.perf_counter() - ticket.started) * 1000,
