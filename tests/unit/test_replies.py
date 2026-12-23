@@ -274,6 +274,8 @@ DRAFT = 'Draft: {"intent": "refund"}\nNo, the customer asks where it is'
         ('{"intent": "refund", "urgent": true} No: {"intent": "exchange"}', (None, True)),
         ('{"intent": "status", "urgent": false} Final: {"intent": "refund"}', ("refund", False)),
         ('{"intent": "refund"} and {"urgent": true}', ("refund", True)),
+        ('{"intent": "refund", "urgent": true} (see [the note', ("refund", True)),
+        ('{"intent": "refund", "urgent": true} No: {"intent": "sta', (None, None)),
     ],
 )
 def test_the_last_word_on_a_question_counts(reply: str, expected: tuple[Any, Any]) -> None:

@@ -489,13 +489,18 @@ def read_reply(text: str, questions: Mapping[str, Question], *, cut: bool = Fals
     """
     result = Reply(dict.fromkeys(questions))
     nodes = _values(text)
-    if nodes and not nodes[-1].closed:
-        nodes = nodes[-1:]
-    elif nodes and cut and not _REST.fullmatch(text, nodes[-1].end):
-        nodes = []
-    for node in nodes:
-        read = _from_object if isinstance(node.value, dict) else _from_list
-        reply = read(node, text, questions)
+    if cut and nodes:
+        if not nodes[-1].closed:
+            nodes = nodes[-1:]
+        elif not _REST.fullmatch(text, nodes[-1].end):
+            nodes = []
+    replies = [
+        (_from_object if isinstance(node.value, dict) else _from_list)(node, text, questions)
+        for node in nodes
+    ]
+    if replies and replies[-1].named and not nodes[-1].closed:
+        replies = replies[-1:]  # cut off, though the server did not say so
+    for reply in replies:
         for key in reply.named:
             result.named.add(key)
             result.answers[key] = reply.answers[key]

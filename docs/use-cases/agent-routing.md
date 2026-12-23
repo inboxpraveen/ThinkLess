@@ -96,4 +96,4 @@ When the LLM is free to choose which tool to call, Habits always lets it. A wron
 
 ## See why your agent did something
 
-Agents are hard to debug because the decisions are buried in prompts. With ThinkLess each one is recorded with the answer, how sure it was, which model gave it, how long it took and what it cost. `thinkless trace view` opens the record in your browser, and [tracing](../concepts/tracing.md) explains how to send it to the monitoring tools you already use.
+Agents are hard to debug because the decisions are buried in prompts. An Engine records each one with the answer, how sure it was, which model gave it, how long it took and what it cost. Habits logs each of its answers with how sure it was. `thinkless trace view` opens the record in your browser, and [tracing](../concepts/tracing.md) explains how to send it to the monitoring tools you already use.
