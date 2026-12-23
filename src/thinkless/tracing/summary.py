@@ -28,7 +28,10 @@ class TraceSummary(BaseModel):
         uncertain: Decisions that ended below threshold on every provider.
         escalations: Decisions where a provider answered below threshold (or
             failed) and the next provider was asked.
+        cached: Decisions answered from the engine's cache, at no cost.
         llm_input_tokens, llm_output_tokens: Tokens spent on generative models.
+        llm_cached_input_tokens: The part of ``llm_input_tokens`` read from the
+            provider's prompt cache.
         model_input_tokens: Tokens processed by small decision models.
         cost_usd: Estimated spend, from the configured price table.
         time_by_plane_ms: Time inside leaf work (provider attempts, generations,
@@ -50,10 +53,12 @@ class TraceSummary(BaseModel):
     decisions_by_plane: dict[str, int] = Field(default_factory=dict)
     uncertain: int = 0
     escalations: int = 0
+    cached: int = 0
     tool_calls: int = 0
     errors: int = 0
     llm_input_tokens: int = 0
     llm_output_tokens: int = 0
+    llm_cached_input_tokens: int = 0
     model_input_tokens: int = 0
     cost_usd: float = 0.0
     time_by_plane_ms: dict[str, float] = Field(default_factory=dict)
@@ -66,6 +71,10 @@ class TraceSummary(BaseModel):
 def _usage(attrs: Mapping[str, Any]) -> tuple[int, int]:
     usage = attrs.get("usage") or {}
     return int(usage.get("input_tokens") or 0), int(usage.get("output_tokens") or 0)
+
+
+def _cached(attrs: Mapping[str, Any]) -> int:
+    return int((attrs.get("usage") or {}).get("cached_input_tokens") or 0)
 
 
 def summarize(spans: Iterable[Mapping[str, Any]]) -> TraceSummary:
@@ -117,12 +126,14 @@ def summarize(spans: Iterable[Mapping[str, Any]]) -> TraceSummary:
             inp, out = _usage(attrs)
             summary.llm_input_tokens += inp
             summary.llm_output_tokens += out
+            summary.llm_cached_input_tokens += _cached(attrs)
         elif kind == "attempt" and not attrs.get("skipped"):
             inp, out = _usage(attrs)
             if plane == "llm":
                 summary.llm_calls += int(attrs.get("call_count", 1))
                 summary.llm_input_tokens += inp
                 summary.llm_output_tokens += out
+                summary.llm_cached_input_tokens += _cached(attrs)
             elif plane == "model":
                 summary.model_input_tokens += inp
         elif kind == "tool":
@@ -134,6 +145,7 @@ def summarize(spans: Iterable[Mapping[str, Any]]) -> TraceSummary:
             for decision in attrs.get("decisions") or []:
                 summary.decisions += 1
                 by_plane[decision.get("plane") or "unresolved"] += 1
+                summary.cached += bool(decision.get("cached"))
                 if decision.get("status") == "uncertain":
                     summary.uncertain += 1
                 escalated = decision.get("escalated")

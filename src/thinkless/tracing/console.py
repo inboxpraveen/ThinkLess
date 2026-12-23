@@ -155,7 +155,14 @@ def render_summary(summary: TraceSummary) -> Table:
     )
     table.add_row("escalations", f"{summary.escalations}  uncertain {summary.uncertain}")
     table.add_row("llm calls", f"{summary.llm_calls}  ({summary.generation_calls} generation)")
-    table.add_row("llm tokens", f"{summary.llm_input_tokens} in / {summary.llm_output_tokens} out")
+    cached = summary.llm_cached_input_tokens
+    table.add_row(
+        "llm tokens",
+        f"{summary.llm_input_tokens} in / {summary.llm_output_tokens} out"
+        + (f"  ({cached} read from the prompt cache)" if cached else ""),
+    )
+    if summary.cached:
+        table.add_row("from cache", f"{summary.cached} decisions")
     table.add_row("tool calls", str(summary.tool_calls))
     table.add_row("cost", f"${summary.cost_usd:.6f}")
     times = ", ".join(f"{k} {_ms(v)}" for k, v in sorted(summary.time_by_plane_ms.items()))

@@ -52,17 +52,23 @@ class Status(str, Enum):
 
 
 class Usage(BaseModel):
-    """Token accounting for one call."""
+    """Token accounting for one call.
+
+    ``cached_input_tokens`` is the part of ``input_tokens`` the provider read
+    from its prompt cache, usually at a lower price.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
     input_tokens: int = 0
     output_tokens: int = 0
+    cached_input_tokens: int = 0
 
     def __add__(self, other: Usage) -> Usage:
         return Usage(
             input_tokens=self.input_tokens + other.input_tokens,
             output_tokens=self.output_tokens + other.output_tokens,
+            cached_input_tokens=self.cached_input_tokens + other.cached_input_tokens,
         )
 
     @property
