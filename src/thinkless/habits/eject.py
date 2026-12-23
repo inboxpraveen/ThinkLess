@@ -235,15 +235,22 @@ def _input_mismatch(root: Path, entry: Mapping[str, Any]) -> str | None:
     return None
 
 
+def _comment(text: Any) -> str:
+    """Text from a prompt or a request, safe inside the module's docstring."""
+    plain = "".join(c if c.isprintable() else " " for c in str(text))
+    return " ".join(plain.split()).replace("\\", "/").replace('"', "'")
+
+
 def _source(
     entry: Mapping[str, Any], questions: Mapping[str, Question], student: str, threshold: float
 ) -> str:
     evidence = entry.get("evidence") or {}
-    title = entry.get("name") or entry["id"]
+    title = _comment(entry.get("name") or entry["id"])
     lines = [
         f'"""Decisions of the Habits site {title}, ejected {time.strftime("%Y-%m-%d")}.',
         "",
-        f"Site {entry['id']}, student {entry.get('student')}, model {entry.get('model')}.",
+        f"Site {_comment(entry['id'])}, student {_comment(entry.get('student'))}, "
+        f"model {_comment(entry.get('model'))}.",
     ]
     if evidence.get("calls"):
         lines += [

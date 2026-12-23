@@ -21,7 +21,7 @@ from types import ModuleType
 from typing import Any, TypeVar
 
 from ..logs import get_logger
-from .apis import APIS, RESPONSES, Api, api_for_path
+from .apis import APIS, LOCAL_RESPONSE, RESPONSES, Api, api_for_path
 from .runtime import Habits, Ticket, default_habits
 
 T = TypeVar("T")
@@ -39,7 +39,6 @@ OFF_LOOP_THREADS = 64
 # The pool the OpenAI and Anthropic SDKs give their clients. httpx's own
 # default of 100 connections queues the calls of a busy agent.
 POOL = {"max_connections": 1000, "max_keepalive_connections": 100}
-DROPPED = ("content-encoding", "content-length", "transfer-encoding")
 
 
 def _api(request: Any) -> Api | None:
@@ -52,7 +51,7 @@ def _api(request: Any) -> Api | None:
 def _body_of(content: bytes) -> Any:
     try:
         return json.loads(content or b"null")
-    except (ValueError, UnicodeDecodeError):
+    except (ValueError, RecursionError):
         return None
 
 
@@ -63,10 +62,6 @@ def _annotated(api: Api, body: Any, url: Any) -> Any:
         return body
     query = url.query.decode("ascii", "replace") if isinstance(url.query, bytes) else str(url.query)
     return annotate(body, url.path, query)
-
-
-def _headers(response: Any) -> list[tuple[str, str]]:
-    return [(k, v) for k, v in response.headers.items() if k.lower() not in DROPPED]
 
 
 def _begin(habits: Habits, request: Any, api: Api, body: Any) -> Ticket | None:
@@ -124,29 +119,13 @@ def _continued(habits: Habits, api: Api, body: Any) -> Any:
         return None
 
 
-def _answer(habits: Habits, ticket: Ticket) -> tuple[bytes, dict[str, str]] | None:
-    """The local answer's body and headers, or ``None`` to send the call to the LLM instead."""
-    try:
-        parts = _local_parts(ticket)
-    except Exception:
-        logger.exception("ThinkLess could not build a local answer; the call goes to the LLM")
-        return None
+def _served(habits: Habits, ticket: Ticket | None) -> None:
+    if ticket is None:
+        return
     try:
         habits.served(ticket)
     except Exception:
         logger.exception("ThinkLess could not record a local answer")
-    return parts
-
-
-def _record(habits: Habits, ticket: Ticket, data: bytes, status_code: int) -> None:
-    """Record what the LLM answered, from the response body."""
-    parsed = None
-    if status_code == 200:
-        try:
-            parsed = json.loads(data)
-        except ValueError:
-            parsed = None
-    _finish(habits, ticket, parsed, status_code)
 
 
 def _finish(habits: Habits, ticket: Ticket, body: Any, status_code: int) -> None:
@@ -178,10 +157,10 @@ def transport_classes(module_name: str = "httpx") -> tuple[type, type]:
 
     def upstream(request: Any, content: bytes) -> Any:
         # The body may have been rewritten, so the length is computed again.
-        dropped = (SITE_HEADER, "accept-encoding", "content-length")
-        headers = [(k, v) for k, v in request.headers.items() if k.lower() not in dropped]
+        dropped = (SITE_HEADER.encode(), b"accept-encoding", b"content-length")
+        headers = [(k, v) for k, v in request.headers.raw if k.lower() not in dropped]
         # Uncompressed bodies let ThinkLess read the answer without decoding twice.
-        headers.append(("accept-encoding", "identity"))
+        headers.append((b"accept-encoding", b"identity"))
         return lib.Request(
             request.method,
             request.url,
@@ -226,10 +205,43 @@ def transport_classes(module_name: str = "httpx") -> tuple[type, type]:
                 self._finished = True
                 await _off_loop(self._done, self._chunks)
 
-    def finisher(habits: Habits, ticket: Ticket) -> Callable[[list[bytes]], None]:
+    def decoded(response: Any, data: bytes) -> bytes:
+        """The body without its compression, which a server may use although not asked to."""
+        encoding = response.headers.get("content-encoding")
+        if not encoding or encoding.lower() == "identity":
+            return data
+        copy = lib.Response(200, headers={"content-encoding": encoding}, content=data)
+        return bytes(copy.content)
+
+    def record(habits: Habits, ticket: Ticket, response: Any, data: bytes) -> None:
+        """Record what the LLM answered, from the response body."""
+        parsed = None
+        if response.status_code == 200:
+            try:
+                parsed = json.loads(decoded(response, data))
+            except Exception:  # not JSON, or not readable: there is no answer to learn
+                parsed = None
+        _finish(habits, ticket, parsed, response.status_code)
+
+    def passed_on(request: Any, response: Any, stream: Any) -> Any:
+        """The upstream's response as it came, headers included, with this body."""
+        read = isinstance(stream, lib.ByteStream)  # then its connection is back in the pool
+        kept = {
+            k: v for k, v in response.extensions.items() if not (read and k == "network_stream")
+        }
+        return lib.Response(
+            response.status_code,
+            headers=response.headers,
+            stream=stream,
+            request=request,
+            extensions=kept,
+        )
+
+    def finisher(habits: Habits, ticket: Ticket, response: Any) -> Callable[[list[bytes]], None]:
         def done(chunks: list[bytes]) -> None:
             try:
-                body = APIS[ticket.call.api].collect_stream(chunks)
+                data = decoded(response, b"".join(chunks))
+                body = APIS[ticket.call.api].collect_stream([data])
             except Exception:
                 logger.exception("ThinkLess could not read a streamed answer")
                 return
@@ -240,23 +252,42 @@ def transport_classes(module_name: str = "httpx") -> tuple[type, type]:
     def prepare(
         habits: Habits, request: Any, api: Api, content: bytes
     ) -> tuple[Any, Ticket | None, tuple[bytes, dict[str, str]] | None]:
-        """What to send, the call's ticket, and the local answer when there is one."""
+        """What to send, the call's ticket, and the local answer when there is one.
+
+        Whatever goes wrong here, the caller's own request goes to the LLM.
+        """
+        try:
+            return look_at(habits, request, api, content)
+        except Exception:
+            logger.exception("ThinkLess failed on a request; it goes to the LLM unchanged")
+            return request, None, None
+
+    def look_at(
+        habits: Habits, request: Any, api: Api, content: bytes
+    ) -> tuple[Any, Ticket | None, tuple[bytes, dict[str, str]] | None]:
         body = _annotated(api, _body_of(content), request.url)
         forward = request
         rewritten = _continued(habits, api, body)
         if rewritten is not None:
             body = rewritten
-            content = json.dumps(rewritten, ensure_ascii=False).encode("utf-8")
+            content = json.dumps(rewritten).encode("ascii")
             forward = upstream(request, content)
         ticket = _begin(habits, request, api, body)
         if ticket is None:
             return forward, None, None
         if ticket.answered_locally:
-            parts = _answer(habits, ticket)
-            if parts is not None:
-                return forward, ticket, parts
-            ticket.response = None
+            try:
+                return forward, ticket, _local_parts(ticket)
+            except Exception:
+                logger.exception(
+                    "ThinkLess could not build a local answer; the call goes to the LLM"
+                )
+                ticket.response = None
         return upstream(request, content), ticket, None
+
+    def concerns(habits: Habits, api: Api | None, content: bytes) -> bool:
+        """Whether Habits looks at the request. Switched off, it still knows its own answers."""
+        return api is not None and (habits.mode != "off" or LOCAL_RESPONSE.encode() in content)
 
     class HabitsTransport(lib.BaseTransport):  # type: ignore[name-defined]
         """Sends chat completions through Habits, everything else straight on."""
@@ -271,29 +302,25 @@ def transport_classes(module_name: str = "httpx") -> tuple[type, type]:
             api = _api(request)
             if api is None:
                 return self.inner.handle_request(request)
-            outgoing, ticket, parts = prepare(self.habits, request, api, request.read())
+            content = request.read()
+            if not concerns(self.habits, api, content):
+                return self.inner.handle_request(request)
+            outgoing, ticket, parts = prepare(self.habits, request, api, content)
             if parts is not None:
+                _served(self.habits, ticket)
                 return lib.Response(200, headers=parts[1], content=parts[0], request=request)
             response = self.inner.handle_request(outgoing)
             if ticket is None:
                 return response
             if ticket.call.stream and response.status_code == 200:
-                return lib.Response(
-                    response.status_code,
-                    headers=response.headers,
-                    stream=TeeStream(response.stream, finisher(self.habits, ticket)),
-                    request=request,
-                    extensions=response.extensions,
-                )
-            data = response.read()
-            _record(self.habits, ticket, data, response.status_code)
-            return lib.Response(
-                response.status_code,
-                headers=_headers(response),
-                content=data,
-                request=request,
-                extensions={k: v for k, v in response.extensions.items() if k != "network_stream"},
-            )
+                done = finisher(self.habits, ticket, response)
+                return passed_on(request, response, TeeStream(response.stream, done))
+            try:
+                data = b"".join(response.stream)
+            finally:
+                response.close()
+            record(self.habits, ticket, response, data)
+            return passed_on(request, response, lib.ByteStream(data))
 
         def close(self) -> None:
             self.inner.close()
@@ -312,37 +339,37 @@ def transport_classes(module_name: str = "httpx") -> tuple[type, type]:
             if api is None:
                 return await self.inner.handle_async_request(request)
             content = await request.aread()
-            # A changed plan means file reads, and a long request takes a while
-            # to match. Either would hold up every other task on the loop.
-            if len(content) > LONG_REQUEST_BYTES or self.habits.refresh_due():
+            if not concerns(self.habits, api, content):
+                return await self.inner.handle_async_request(request)
+            # A changed plan means file reads, so does a follow-up to a local
+            # response, and a long request takes a while to match. Each would
+            # hold up every other task on the loop.
+            if (
+                len(content) > LONG_REQUEST_BYTES
+                or self.habits.refresh_due()
+                or LOCAL_RESPONSE.encode() in content
+            ):
                 prepared = await _off_loop(prepare, self.habits, request, api, content)
             else:
                 prepared = prepare(self.habits, request, api, content)
             outgoing, ticket, parts = prepared
             if parts is not None:
+                await _off_loop(_served, self.habits, ticket)  # it writes the call log
                 return lib.Response(200, headers=parts[1], content=parts[0], request=request)
             response = await self.inner.handle_async_request(outgoing)
             if ticket is None:
                 return response
             if ticket.call.stream and response.status_code == 200:
-                return lib.Response(
-                    response.status_code,
-                    headers=response.headers,
-                    stream=AsyncTeeStream(response.stream, finisher(self.habits, ticket)),
-                    request=request,
-                    extensions=response.extensions,
-                )
-            data = await response.aread()
+                done = finisher(self.habits, ticket, response)
+                return passed_on(request, response, AsyncTeeStream(response.stream, done))
+            try:
+                data = b"".join([chunk async for chunk in response.stream])
+            finally:
+                await response.aclose()
             # Off the loop: this writes the call log, and a failed audit can
             # also suspend the site, which rewrites the plan.
-            await _off_loop(_record, self.habits, ticket, data, response.status_code)
-            return lib.Response(
-                response.status_code,
-                headers=_headers(response),
-                content=data,
-                request=request,
-                extensions={k: v for k, v in response.extensions.items() if k != "network_stream"},
-            )
+            await _off_loop(record, self.habits, ticket, response, data)
+            return passed_on(request, response, lib.ByteStream(data))
 
         async def aclose(self) -> None:
             await self.inner.aclose()

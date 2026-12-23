@@ -21,7 +21,7 @@ import json
 import os
 import re
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -381,6 +381,34 @@ class ShapeExtractor:
         return cls(meta["pattern"], meta["empty"], meta["rates"])
 
 
+def _share(example: Features, known: Collection[int]) -> float:
+    """How much of an input's weight lies on known features. Nothing to read is 0."""
+    total = found = 0.0
+    for feature, value in example.items():
+        if feature == BIAS:
+            continue
+        total += value * value
+        if feature in known:
+            found += value * value
+    return found / total if total else 0.0
+
+
+def _familiarity(examples: Sequence[Features]) -> tuple[frozenset[int], float]:
+    """The features to know, and the smallest share of them an input should have.
+
+    That is half of what nearly every training call has. Each call is measured
+    as if it were new: a feature counts as known when two other calls had it.
+    """
+    unique, first, counts = _frequencies([_arrays(example) for example in examples])
+    ranked = np.lexsort((first, -counts))[:KNOWN_KEPT]
+    known = frozenset(unique[ranked][counts[ranked] >= 2].tolist())
+    others = frozenset(unique[ranked][counts[ranked] >= 3].tolist())
+    step = max(1, len(examples) // FLOOR_SAMPLE)
+    shares = [_share(example, others) for example in examples[::step]]
+    usual = float(np.quantile(shares, FLOOR_QUANTILE, method="lower")) if shares else 0.0
+    return known, FLOOR_SLACK * usual
+
+
 FieldModel = LinearModel | ConstantModel | ShapeExtractor
 _KINDS: dict[str, Any] = {
     "linear": LinearModel,
@@ -389,15 +417,43 @@ _KINDS: dict[str, Any] = {
 }
 
 
+KNOWN_KEPT = 1 << 16
+FLOOR_SAMPLE = 2000
+FLOOR_QUANTILE = 0.01
+FLOOR_SLACK = 0.5
+"""A date or a name the training calls did not have is no reason to refuse an input."""
+
+
 class SiteModel:
     """The students of one site.
 
     Args:
         fields: One student per answer field.
+        known: Features more than one training call had. Defaults to the
+            vocabulary of the first linear student, which is the same set.
+        floor: The smallest share of known features an input may have. Below
+            it the input is unlike the training calls (another language, noise,
+            nothing at all) and the confidence is 0.
     """
 
-    def __init__(self, fields: Mapping[str, FieldModel]) -> None:
+    def __init__(
+        self,
+        fields: Mapping[str, FieldModel],
+        *,
+        known: Collection[int] | None = None,
+        floor: float = 0.0,
+    ) -> None:
         self.fields = dict(fields)
+        linear = next((m for m in self.fields.values() if isinstance(m, LinearModel)), None)
+        self._own = None if linear is not None or known is None else frozenset(known)
+        self.known: Collection[int] = linear.vocab if linear is not None else (self._own or ())
+        self.floor = floor
+
+    def familiar(self, example: Features) -> bool:
+        """Whether the input is made of what the training calls were made of."""
+        if self.floor <= 0.0:
+            return True
+        return _share(example, self.known) >= self.floor
 
     @classmethod
     def fit(
@@ -436,10 +492,11 @@ class SiteModel:
                     models[name] = LinearModel.fit(examples, field_labels, seed=seed, stop=stop)
             else:
                 return None
-        return cls(models)
+        known, floor = _familiarity(examples)
+        return cls(models, known=known, floor=floor)
 
     def predict(self, text: str, features: Features | None = None) -> tuple[dict[str, str], float]:
-        """Each field's label, and the joint confidence."""
+        """Each field's label, and the joint confidence, 0 for an unfamiliar input."""
         example = features if features is not None else featurize(text)
         answer: dict[str, str] = {}
         confidence = 1.0
@@ -447,7 +504,7 @@ class SiteModel:
             label, probability = model.predict(example, text)
             answer[name] = label
             confidence *= probability
-        return answer, confidence
+        return answer, confidence if self.familiar(example) else 0.0
 
     def save(self, path: str | Path) -> None:
         """Write ``<path>.json`` and ``<path>.npz``, atomically."""
@@ -459,6 +516,8 @@ class SiteModel:
             prefix = f"f{i}"
             arrays.update(model.arrays(prefix))
             meta[name] = {"prefix": prefix, **model.meta()}
+        if self._own is not None:
+            arrays["known"] = np.array(sorted(self._own), dtype=np.uint32)
         npz = target.with_name(target.name + ".npz")
         tmp_npz = npz.with_suffix(".tmp.npz")
         with tmp_npz.open("wb") as weights:
@@ -469,7 +528,7 @@ class SiteModel:
         meta_path = target.with_name(target.name + ".json")
         tmp_meta = meta_path.with_suffix(".tmp")
         with tmp_meta.open("w", encoding="utf-8") as metadata:
-            json.dump({"fields": meta}, metadata, ensure_ascii=False)
+            json.dump({"fields": meta, "floor": self.floor}, metadata)
             metadata.flush()
             os.fsync(metadata.fileno())
         tmp_meta.replace(meta_path)
@@ -484,4 +543,5 @@ class SiteModel:
         fields: dict[str, FieldModel] = {}
         for name, spec in meta["fields"].items():
             fields[name] = _KINDS[spec["kind"]].restore(spec, arrays, spec["prefix"])
-        return cls(fields)
+        known = arrays["known"].tolist() if "known" in arrays else None
+        return cls(fields, known=known, floor=float(meta.get("floor", 0.0)))

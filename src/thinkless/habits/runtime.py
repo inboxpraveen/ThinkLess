@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import atexit
 import contextlib
-import json
 import os
 import random
 import threading
@@ -33,8 +32,8 @@ from pathlib import Path
 from typing import Any
 
 from ..logs import get_logger
-from .apis import APIS, CHAT, RESPONSES, Api, completed_output
-from .calls import CallLog
+from .apis import APIS, CHAT, LOCAL_RESPONSE, MEDIA, RESPONSES, Api, completed_output
+from .calls import CallLog, DailyLog, encode_line, loggable
 from .gate import binomial_upper_bound
 from .learn import (
     LearningCancelledError,
@@ -45,7 +44,7 @@ from .learn import (
     plan_lock,
     save_plan,
 )
-from .sites import base_key, call_lines, variable_text
+from .sites import base_key, call_lines, covers, may_cover, variable_text
 from .student import SiteModel
 from .wire import Call, agrees
 
@@ -62,6 +61,11 @@ PLAN_CHECK_S = 2.0
 LEARN_REST = 10.0
 # Site statuses whose student scores every call.
 SCORED = ("active", "probation", "learning", "suspended")
+# The same trouble, say a full disk, is reported once in this many seconds.
+COMPLAIN_EVERY_S = 60.0
+# How long another worker, or this one after a restart, can continue a local
+# Responses answer. OpenAI keeps stored responses as long.
+CHAIN_DAYS = 30
 CHAINS_KEPT = 2048
 CHAIN_BYTES_KEPT = 64 * 1024 * 1024
 
@@ -172,6 +176,10 @@ class Habits:
         self._last_learn: float | None = None
         self._rng = random.Random(seed)
         self._log = CallLog(self.directory / "calls", retention_days=retention_days)
+        self._chain_log = DailyLog(
+            self.directory / "chains", retention_days=min(retention_days or CHAIN_DAYS, CHAIN_DAYS)
+        )
+        self._complaints: dict[str, tuple[float, int]] = {}
         self._cancel = threading.Event()
         # A daemon learning thread is killed at interpreter exit; stop it
         # between sites first so it releases its lock and leaves no half run.
@@ -193,6 +201,18 @@ class Habits:
         self._since_learn = 0
         self._learning: threading.Thread | None = None
         self.counts: dict[str, int] = {"local": 0, "llm": 0, "audit": 0, "passthrough": 0}
+
+    def _complain(self, what: str, exc: Exception) -> None:
+        """Report trouble that can hit every call, without a line for every call."""
+        now = time.monotonic()
+        with self._lock:
+            last, missed = self._complaints.get(what, (float("-inf"), 0))
+            if now - last < COMPLAIN_EVERY_S:
+                self._complaints[what] = (last, missed + 1)
+                return
+            self._complaints[what] = (now, 0)
+        more = f" (and {missed} more times since the last warning)" if missed else ""
+        logger.warning("could not %s: %s: %s%s", what, type(exc).__name__, exc, more)
 
     # Plan and students
 
@@ -310,7 +330,7 @@ class Habits:
         self, call: Call
     ) -> tuple[dict[str, Any] | None, Sequence[tuple[str, str, str]] | None]:
         """The call's site, and the call's lines if they had to be read for it."""
-        candidates = self._by_base.get(base_key(call))
+        candidates = [e for e in self._by_base.get(base_key(call), ()) if may_cover(e, call)]
         if not candidates:
             return None, None
         # Hashing the lines is most of the work on a long request: do it once.
@@ -363,10 +383,12 @@ class Habits:
         if model is None:
             return ticket
         text = variable_text(call, frozenset(entry["template"]), lines)
+        if not covers(entry, call, text, lines):
+            return ticket  # Unlike anything the student learned from: ask, and learn.
         fields, score = model.predict(text)
         ticket.local = (fields, score)
         threshold = entry.get("threshold")
-        ticket.confident = threshold is not None and score >= threshold
+        ticket.confident = threshold is not None and score > 0 and score >= threshold
         ticket.extra["student"] = entry.get("student")
         # Only an active site answers; on probation the answer is only recorded.
         serving = entry.get("status") == "active" and entry["id"] not in self._suspended
@@ -387,12 +409,12 @@ class Habits:
         assert ticket.response is not None
         with self._lock:
             self.counts["local"] += 1
-            if ticket.call.api == RESPONSES.name:
-                self._remember_chain(ticket)
+        if ticket.call.api == RESPONSES.name and ticket.body.get("store") is not False:
+            self._remember_chain(ticket)
         local = {"fields": ticket.local[0], "confidence": ticket.local[1]} if ticket.local else None
         full = self.record_local_calls
-        self._log.write(
-            ticket.body if full else None,
+        self._write(
+            loggable(ticket.body, media=False) if full else None,
             ticket.response if full else None,
             answered_by="habit",
             site=ticket.site,
@@ -424,8 +446,15 @@ class Habits:
             if ticket.local
             else None
         )
-        self._log.write(
-            ticket.body,
+        with self._lock:
+            self.counts["audit" if ticket.audit else "llm"] += 1
+            if output is not None or agreed is not None:
+                self._since_learn += 1
+        # Before the log: a full disk must not switch the audits off.
+        if ticket.audit and agreed is not None and ticket.site is not None:
+            self._record_audit(ticket.site, agreed, ticket.extra.get("student"))
+        self._write(
+            loggable(ticket.body, media=ticket.call.reason == MEDIA),
             response if isinstance(response, Mapping) else None,
             answered_by="audit" if ticket.audit else "llm",
             site=ticket.site,
@@ -436,13 +465,13 @@ class Habits:
             site_name=ticket.call.site_name,
             api=ticket.call.api,
         )
-        with self._lock:
-            self.counts["audit" if ticket.audit else "llm"] += 1
-            if output is not None or agreed is not None:
-                self._since_learn += 1
-        if ticket.audit and agreed is not None and ticket.site is not None:
-            self._record_audit(ticket.site, agreed, ticket.extra.get("student"))
         self._maybe_learn()
+
+    def _write(self, request: Any, response: Any, **record: Any) -> None:
+        try:
+            self._log.write(request, response, **record)
+        except Exception as exc:
+            self._complain(f"record calls in {self.directory}", exc)
 
     # Responses answered locally
 
@@ -458,18 +487,43 @@ class Habits:
             if isinstance(item, Mapping)
         ]
         history = [*list(items or []), *output]
-        size = len(json.dumps(history, ensure_ascii=False, default=str))
+        size = len(encode_line(history))
         key = str(ticket.response["id"])
-        if key in self._chains:
-            self._chain_bytes -= self._chains.pop(key)[1]
-        self._chains[key] = (history, size)
-        self._chain_bytes += size
-        # Bounded by count and by size: one long conversation repeats its
-        # whole history in every link of its chain.
-        while self._chains and (
-            len(self._chains) > CHAINS_KEPT or self._chain_bytes > CHAIN_BYTES_KEPT
-        ):
-            self._chain_bytes -= self._chains.popitem(last=False)[1][1]
+        with self._lock:
+            if key in self._chains:
+                self._chain_bytes -= self._chains.pop(key)[1]
+            self._chains[key] = (history, size)
+            self._chain_bytes += size
+            # Bounded by count and by size: one long conversation repeats its
+            # whole history in every link of its chain.
+            while self._chains and (
+                len(self._chains) > CHAINS_KEPT or self._chain_bytes > CHAIN_BYTES_KEPT
+            ):
+                self._chain_bytes -= self._chains.popitem(last=False)[1][1]
+        # And on disk: the follow-up may reach another worker, or this one restarted.
+        try:
+            self._chain_log.append({"id": key, "history": history})
+        except Exception as exc:
+            self._complain(f"keep local responses in {self.directory}", exc)
+
+    def _find_chain(self, response_id: str) -> list[Any] | None:
+        with self._lock:
+            kept = self._chains.get(response_id)
+        if kept is not None:
+            return kept[0]
+        if not response_id.startswith(LOCAL_RESPONSE):
+            return None
+        record = self._chain_log.find("id", response_id)
+        history = record.get("history") if record else None
+        if isinstance(history, list):
+            return history
+        logger.warning(
+            "a call continues the local response %s, which is not in %s; the provider "
+            "will reject it. Give every worker the same Habits directory.",
+            response_id,
+            self.directory,
+        )
+        return None
 
     def continue_chain(self, body: Any) -> dict[str, Any] | None:
         """Rewrite a Responses call that continues a response ThinkLess answered.
@@ -484,16 +538,8 @@ class Habits:
         previous = body.get("previous_response_id")
         if not isinstance(previous, str):
             return None
-        with self._lock:
-            kept = self._chains.get(previous)
-        earlier = None if kept is None else kept[0]
+        earlier = self._find_chain(previous)
         if earlier is None:
-            if previous.startswith("resp_thinkless_"):
-                logger.warning(
-                    "a call continues the local response %s, which this process no longer "
-                    "holds; the provider will reject it",
-                    previous,
-                )
             return None
         items = body.get("input")
         if isinstance(items, str):
@@ -548,24 +594,33 @@ class Habits:
         )
         # Its own lock: request threads never wait on this file I/O, but two
         # suspensions never overwrite each other's change to the plan.
-        with plan_lock(self.directory):
-            plan = load_plan(self.directory)
-            if plan and site_id in plan.get("sites", {}):
-                entry = plan["sites"][site_id]
-                if entry.get("student") == student and entry.get("status") == "active":
-                    entry["status"] = "suspended"
-                    entry["suspended_at"] = stamp
-                    entry["reason"] = (
-                        f"audits fell below the target: {agreed} of {audits} agreed with the LLM"
-                    )
-                    save_plan(plan, self.directory)
+        try:
+            with plan_lock(self.directory):
+                plan = load_plan(self.directory)
+                if plan and site_id in plan.get("sites", {}):
+                    entry = plan["sites"][site_id]
+                    if entry.get("student") == student and entry.get("status") == "active":
+                        entry["status"] = "suspended"
+                        entry["suspended_at"] = stamp
+                        entry["reason"] = (
+                            f"audits fell below the target: {agreed} of {audits} "
+                            "agreed with the LLM"
+                        )
+                        save_plan(plan, self.directory)
+        except Exception as exc:
+            # This process keeps the site suspended in memory. Other workers
+            # audit for themselves.
+            self._complain("write the suspension to the plan", exc)
         self._refresh_plan(force=True)
 
     def _event(self, event: Mapping[str, Any]) -> None:
         path = self.directory / "events.jsonl"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps({"ts": _now(), **event}, ensure_ascii=False) + "\n")
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8") as handle:
+                handle.write(encode_line({"ts": _now(), **event}) + "\n")
+        except Exception as exc:
+            self._complain(f"write to {path}", exc)
 
     # Learning
 
@@ -581,7 +636,7 @@ class Habits:
             rest = self._learn_rest()
             if self._last_learn is not None and now - self._last_learn < rest:
                 return
-            if self._plan_age() < rest:
+            if 0 <= self._plan_age() < rest:
                 return  # another worker learned from the same log just now
             self._last_learn = now
             self._since_learn = 0
@@ -668,6 +723,7 @@ class Habits:
         if thread is not None and thread.is_alive():
             logger.warning("background learning did not stop within %s s", timeout)
         self._log.close()
+        self._chain_log.close()
 
     def __repr__(self) -> str:
         return f"Habits(directory={str(self.directory)!r}, mode={self.mode!r})"

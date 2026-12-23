@@ -21,7 +21,9 @@ import asyncio
 import ipaddress
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from http.cookiejar import CookieJar, DefaultCookiePolicy
 from typing import Any
+from urllib.parse import quote
 
 import anyio
 import httpx
@@ -52,11 +54,7 @@ METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"]
 
 
 async def _body(response: httpx.Response) -> AsyncIterator[bytes]:
-    """The response body as it arrived, or as ThinkLess built it.
-
-    Responses ThinkLess answered or read in full already hold their content,
-    decoded; everything else streams through untouched.
-    """
+    """The response body as it arrived, or as ThinkLess built it."""
     try:
         try:
             async for chunk in response.aiter_raw():
@@ -104,6 +102,9 @@ def create_proxy(
         verify=httpx.create_ssl_context(),
         # An upstream that cannot be reached fails in seconds, as a 502.
         timeout=httpx.Timeout(timeout, connect=min(timeout, 10.0)),
+        # One client serves every caller. A cookie the upstream sets belongs to
+        # the caller it was sent to, who sends it back; the client keeps none.
+        cookies=CookieJar(DefaultCookiePolicy(allowed_domains=[])),
     )
 
     @asynccontextmanager
@@ -139,14 +140,17 @@ def create_proxy(
     async def forward(path: str, request: Request) -> Any:
         # Clients use http://proxy/v1 as their base URL; the upstream URL
         # already carries its own version prefix.
-        if path.startswith("v1/"):
-            path = path[3:]
-        url = f"{base}/{path}"
-        headers = [(k, v) for k, v in request.headers.items() if k.lower() not in HOP_BY_HOP]
+        # Path, query and headers are passed on as they were written: decoding
+        # them would turn %2F into a separator and merge what is repeated.
+        raw = request.scope.get("raw_path") or quote(request.url.path).encode("ascii")
+        target = raw.partition(b"?")[0].decode("ascii").lstrip("/").removeprefix("v1/")
+        query = request.scope.get("query_string", b"").decode("ascii")
+        url = f"{base}/{target}" + (f"?{query}" if query else "")
+        headers = [(k, v) for k, v in request.headers.raw if k.decode("latin-1") not in HOP_BY_HOP]
+        if "accept-encoding" not in request.headers:
+            headers.append((b"accept-encoding", b"identity"))  # httpx would ask for gzip
         body = await request.body()
-        outgoing = client.build_request(
-            request.method, url, params=request.query_params, headers=headers, content=body
-        )
+        outgoing = client.build_request(request.method, url, headers=headers, content=body)
         try:
             response = await client.send(outgoing, stream=True)
         except httpx.HTTPError as exc:
@@ -168,11 +172,12 @@ def create_proxy(
                 },
                 status_code=502,
             )
-        reply_headers = {k: v for k, v in response.headers.items() if k.lower() not in HOP_BY_HOP}
-        return StreamingResponse(
-            _body(response),
-            status_code=response.status_code,
-            headers=reply_headers,
-        )
+        reply = StreamingResponse(_body(response), status_code=response.status_code)
+        reply.raw_headers = [
+            (k.lower(), v)
+            for k, v in response.headers.raw
+            if k.lower().decode("latin-1") not in HOP_BY_HOP
+        ]
+        return reply
 
     return app

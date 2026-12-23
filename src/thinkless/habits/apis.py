@@ -25,8 +25,11 @@ import time
 import uuid
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, Protocol
+from urllib.parse import unquote
 
+from .options import read_options
 from .wire import (
+    MEDIA,
     Call,
     Message,
     Output,
@@ -38,9 +41,13 @@ from .wire import (
     make_output,
     parse_request,
     parse_response,
+    stream_lines,
 )
 
 __all__ = ["APIS", "Api", "api_for_path", "api_for_record"]
+
+LOCAL_RESPONSE = "resp_thinkless_"
+"""How the id of a Responses answer made here begins."""
 
 
 class Api(Protocol):
@@ -74,9 +81,8 @@ def completed_output(api: Api, call: Call, body: Any) -> Output | None:
 
 def _events(chunks: Iterable[bytes]) -> list[dict[str, Any]]:
     """The JSON payloads of a server-sent event stream."""
-    text = b"".join(chunks).decode("utf-8", errors="replace")
     events = []
-    for line in text.splitlines():
+    for line in stream_lines(chunks):
         if not line.startswith("data:"):
             continue
         data = line[5:].strip()
@@ -101,12 +107,15 @@ def _site_name(headers: Mapping[str, str] | None) -> str | None:
 
 def _reason(has_media: bool, contract: str, extra: str = "") -> str:
     if has_media:
-        return "the input holds images, audio or files"
+        return MEDIA
     if extra:
         return extra
     if contract == "tools":
         return "the model may call tools"
     return ""
+
+
+_AZURE_PATH = re.compile(r"/deployments/([^/]+)/chat/completions")
 
 
 class ChatApi:
@@ -117,6 +126,13 @@ class ChatApi:
 
     def matches(self, path: str) -> bool:
         return path.rstrip("/").endswith("/chat/completions")
+
+    def annotate(self, body: Any, path: str, query: str = "") -> Any:
+        """Azure names the model in the URL, and older clients nowhere else."""
+        found = _AZURE_PATH.search(path)
+        if found is None or not isinstance(body, Mapping) or body.get("model"):
+            return body
+        return {**body, "model": unquote(found.group(1))}
 
     def parse_request(self, body: Any, headers: Mapping[str, str] | None = None) -> Call | None:
         return parse_request(body, headers)
@@ -174,11 +190,7 @@ class ResponsesApi:
             else:
                 has_media = True
         contract, definition, schema, name = self._contract(body)
-        extra = ""
-        if body.get("previous_response_id"):
-            extra = "the conversation continues a stored response ThinkLess cannot see"
-        elif body.get("conversation"):
-            extra = "the call belongs to a stored conversation ThinkLess cannot see"
+        extra, settings = read_options(self.name, body)
         reason = _reason(has_media, contract, extra) or ("no input" if not messages else "")
         return Call(
             model=str(body.get("model") or ""),
@@ -190,6 +202,7 @@ class ResponsesApi:
             stream=bool(body.get("stream")),
             answerable=not reason,
             reason=reason,
+            settings=settings,
             site_name=_site_name(headers),
             body=body,
             api=self.name,
@@ -273,7 +286,7 @@ class ResponsesApi:
             }
         body = call.body
         return {
-            "id": f"resp_thinkless_{uuid.uuid4().hex[:20]}",
+            "id": f"{LOCAL_RESPONSE}{uuid.uuid4().hex[:20]}",
             "object": "response",
             "created_at": int(time.time()),
             "status": "completed",
@@ -425,10 +438,7 @@ class MessagesApi:
             has_media = has_media or other
             messages.append(Message(role, text))
         contract, definition, schema, name = self._contract(body)
-        extra = ""
-        thinking = body.get("thinking")
-        if isinstance(thinking, Mapping) and thinking.get("type") not in (None, "disabled"):
-            extra = "extended thinking was requested"
+        extra, settings = read_options(self.name, body)
         reason = _reason(has_media, contract, extra) or ("no messages" if not messages else "")
         return Call(
             model=str(body.get("model") or ""),
@@ -440,6 +450,7 @@ class MessagesApi:
             stream=bool(body.get("stream")),
             answerable=not reason,
             reason=reason,
+            settings=settings,
             site_name=_site_name(headers),
             body=body,
             api=self.name,
@@ -462,7 +473,7 @@ class MessagesApi:
             return "tool", {"name": forced}, None, forced
         if tools and choice.get("type") != "none":
             return "tools", {"tools": tools, "choice": choice}, None, None
-        fmt = body.get("output_format")
+        fmt = _mapping(body.get("output_config")).get("format") or body.get("output_format")
         if isinstance(fmt, Mapping) and fmt.get("type") == "json_schema":
             schema = fmt.get("schema")
             return "json_schema", fmt, schema if isinstance(schema, dict) else None, None
@@ -674,16 +685,7 @@ class GeminiApi:
             has_media = has_media or other
             messages.append(Message(role, text))
         contract, definition, schema, name = self._contract(body)
-        config = _mapping(_either(body, "generationConfig", "generation_config"))
-        extra = ""
-        if int(_either(config, "candidateCount", "candidate_count") or 1) > 1:
-            extra = "several candidates were requested"
-        elif _either(config, "responseLogprobs", "response_logprobs"):
-            extra = "log probabilities were requested"
-        elif _either(body, "cachedContent", "cached_content"):
-            extra = "the call continues cached content that is not in the request"
-        elif body.get("stream_format") == "json":
-            extra = "the answer is streamed as a JSON array, which ThinkLess does not build"
+        extra, settings = read_options(self.name, body)
         reason = _reason(has_media, contract, extra) or ("no contents" if not messages else "")
         return Call(
             model=str(body.get("model") or ""),
@@ -695,6 +697,7 @@ class GeminiApi:
             stream=bool(body.get("stream")),
             answerable=not reason,
             reason=reason,
+            settings=settings,
             site_name=_site_name(headers),
             body=body,
             api=self.name,
@@ -914,12 +917,7 @@ class ConverseApi:
             has_media = has_media or other
             messages.append(Message(role, text))
         contract, definition, schema, name = self._contract(body)
-        extra = ""
-        fields = _mapping(body.get("additionalModelRequestFields"))
-        if fields.get("thinking") or fields.get("reasoning_config"):
-            extra = "reasoning was requested"
-        elif body.get("promptVariables"):
-            extra = "the prompt comes from a prompt template that is not in the request"
+        extra, settings = read_options(self.name, body)
         reason = _reason(has_media, contract, extra) or ("no messages" if not messages else "")
         return Call(
             model=str(body.get("modelId") or ""),
@@ -931,6 +929,7 @@ class ConverseApi:
             stream=False,
             answerable=not reason,
             reason=reason,
+            settings=settings,
             site_name=_site_name(headers),
             body=body,
             api=self.name,
@@ -1038,7 +1037,11 @@ def _converse_blocks(blocks: Any) -> tuple[str, bool]:
             other = other or nested
         elif isinstance(block.get("json"), (Mapping, list)):
             texts.append(json.dumps(block["json"], sort_keys=True, ensure_ascii=False))
-        elif any(k in block for k in ("reasoningContent", "cachePoint", "guardContent")):
+        elif isinstance(block.get("guardContent"), Mapping):
+            guarded = _mapping(block["guardContent"].get("text")).get("text")
+            other = other or not isinstance(guarded, str)
+            texts.append(str(guarded or ""))
+        elif any(k in block for k in ("reasoningContent", "cachePoint")):
             continue
         else:
             other = True  # images, documents, video
