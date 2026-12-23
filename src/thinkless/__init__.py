@@ -26,6 +26,7 @@ Quick start::
 
 from ._version import __version__
 from .breaker import CircuitBreaker
+from .cache import DecisionCache
 from .deadline import DeadlineExceededError, remaining_s
 from .decision import Answer, Attempt, Decision, Plane, Status, Usage
 from .engine import Engine, Run
@@ -54,6 +55,7 @@ __all__ = [
     "ConsoleSink",
     "DeadlineExceededError",
     "Decision",
+    "DecisionCache",
     "Engine",
     "Extract",
     "JSONLSink",

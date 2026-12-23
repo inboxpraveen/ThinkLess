@@ -292,6 +292,10 @@ class LLMDecider(DecisionProvider):
             "completion_meter", default=None
         )
 
+    @property
+    def cache_id(self) -> Any:
+        return [self.llm.name, self.logprobs, self.max_input_chars, self.questions_first]
+
     def close(self) -> None:
         """Close the LLM: its HTTP client, or a local model's weights."""
         self.llm.close()

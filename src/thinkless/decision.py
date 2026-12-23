@@ -101,6 +101,7 @@ class Attempt(BaseModel):
     accepted: bool = False
     reason: str = ""
     truncated: bool = False  # the provider read only part of the input
+    cached: bool = False  # answered from the cache, without asking the provider
 
 
 class Decision(BaseModel):
@@ -132,6 +133,7 @@ class Decision(BaseModel):
         usage: Tokens consumed by the answering provider's call.
         cost_usd: Estimated cost of the answering provider's call.
         truncated: The answering provider read only part of a long input.
+        cached: The answer came from the engine's cache, at no cost.
         raw: The provider's native payload for this question.
         span_id: Trace span that recorded this decision.
     """
@@ -156,6 +158,7 @@ class Decision(BaseModel):
     usage: Usage = Field(default_factory=Usage)
     cost_usd: float = 0.0
     truncated: bool = False
+    cached: bool = False
     raw: dict[str, Any] | None = None
     span_id: str | None = None
 
@@ -204,9 +207,13 @@ class Decision(BaseModel):
             "provider": self.provider,
             "plane": None if self.plane is None else self.plane.value,
             "attempts": [a.provider for a in self.attempts],
-            "reached_llm": self.plane is Plane.LLM
-            or any(a.plane is Plane.LLM and a.reason not in SKIPPED for a in self.attempts),
+            "reached_llm": (self.plane is Plane.LLM and not self.cached)
+            or any(
+                a.plane is Plane.LLM and a.reason not in SKIPPED and not a.cached
+                for a in self.attempts
+            ),
             "escalated": self.escalated,
             "level": self.level,
             **({"truncated": True} if self.truncated else {}),
+            **({"cached": True} if self.cached else {}),
         }

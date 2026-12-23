@@ -77,6 +77,7 @@ class Batched(DecisionProvider):
         self.inner = provider
         self.name = provider.name
         self.price_key = provider.price_key
+        self.cacheable = provider.cacheable
         # Instance attributes shadow the class defaults with the wrapped provider's.
         self.plane = provider.plane  # type: ignore[misc]
         self.kinds = provider.kinds  # type: ignore[misc]
@@ -105,6 +106,10 @@ class Batched(DecisionProvider):
 
     def supports(self, question: Question) -> bool:
         return self.inner.supports(question)
+
+    @property
+    def cache_id(self) -> Any:
+        return self.inner.cache_id
 
     @property
     def required_price_model(self) -> str | None:

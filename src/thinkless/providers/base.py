@@ -140,6 +140,9 @@ class DecisionProvider(ABC):
             the decisions already settled in the same batch. The engine only
             passes it to providers that set this.
         price_key: Provider id used for price lookup.
+        cacheable: Whether the same question about the same input may be
+            answered from the engine's cache. Set it to ``False`` for a provider
+            that reads anything else, such as a clock or a database.
         remote: Whether a call waits on a network. With a deadline, the engine
             stops waiting for a remote call when the time is up and moves on;
             the call itself ends on its own client's timeout. A model running
@@ -153,6 +156,12 @@ class DecisionProvider(ABC):
     accepts_context: ClassVar[bool] = False
     price_key: str = "local"
     remote: bool = False
+    cacheable: bool = True
+
+    @property
+    def cache_id(self) -> Any:
+        """Settings that change this provider's answers, as JSON-like data."""
+        return getattr(self, "model", None)
 
     @property
     def required_price_model(self) -> str | None:
