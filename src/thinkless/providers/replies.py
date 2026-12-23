@@ -9,6 +9,7 @@ name an allowed option, and a reply that could mean two things means neither.
 
 from __future__ import annotations
 
+import contextlib
 import math
 import re
 from collections.abc import Callable, Mapping, Sequence
@@ -36,6 +37,10 @@ _MARK = re.compile(
     r"|(?P<open>(?:^|(?<=\n))[ \t]*<(?:think|thinking|reasoning)>)",
     re.IGNORECASE,
 )
+_BRACKET = re.compile(r"[{}\[\]]")
+# The prompt, written once more by the model: see build_prompt.
+_AGAIN = re.compile(r"Input:\s*<<<")
+_LEAD = re.compile(r"\s*(?:`{3}\w*\s*)?")
 _REST = re.compile(r"\s*(?:`{3}\s*)?")
 _SKIP = re.compile(r"(?:\s+|//[^\n]*)*")
 _NUMBER = re.compile(r"-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?(?![\w.])")
@@ -87,18 +92,21 @@ class _NotAValueError(Exception):
     pass
 
 
+class _BrokenError(_NotAValueError):
+    """An object that began well and then cannot be read, such as one with a bare quote in it."""
+
+
 # --------------------------------------------------------------- reading text
 
 
 def _string(text: str, start: int) -> _Node:
     quote = text[start]
     if quote == '"':
-        try:
+        # An escape that JSON does not have, such as \_ or a Windows path, is read below.
+        with contextlib.suppress(ValueError):
             value, end = scanstring(text, start + 1, False)
-        except ValueError:
-            return _Node(None, start, len(text), closed=False)
-        return _Node(value, start, end)
-    closers = _QUOTES[quote]
+            return _Node(value, start, end)
+    closers = _QUOTES.get(quote, quote)
     out: list[str] = []
     index = start + 1
     while index < len(text):
@@ -164,14 +172,18 @@ def _object(text: str, start: int, depth: int) -> _Node:
     while index < len(text):
         if text[index] == "}":
             return _Node(members, start, index + 1)
-        key = _value(text, index, depth + 1)
+        broken = _BrokenError if members else _NotAValueError
+        try:
+            key = _value(text, index, depth + 1)
+        except _NotAValueError as exc:
+            raise broken from exc
         if isinstance(key.value, (dict, list)):
-            raise _NotAValueError
+            raise broken
         index = _skip(text, key.end)
         if not key.closed or index >= len(text):
             break
         if text[index] != ":":
-            raise _NotAValueError
+            raise broken
         item = _value(text, _skip(text, index + 1), depth + 1)
         members[key.value if isinstance(key.value, str) else text[key.start : key.end]] = item
         index = _skip(text, item.end)
@@ -180,7 +192,7 @@ def _object(text: str, start: int, depth: int) -> _Node:
         if text[index] == ",":
             index = _skip(text, index + 1)
         elif text[index] != "}":
-            raise _NotAValueError
+            raise _BrokenError
     return _Node(members, start, len(text), closed=False)
 
 
@@ -212,31 +224,44 @@ def _values(text: str) -> list[_Node]:
     """
     found: list[_Node] = []
     index = starts = 0
+    opened = False
     while mark := _MARK.search(text, index):
         index = mark.end()
-        if mark["open"]:
-            closed = _CLOSE.search(text, index)
-            if closed is None:  # it was still thinking when the reply ended
-                break
-            index = closed.start()
-        elif mark["close"]:
-            found = []
-            if index > mark.end("close"):  # and another block of it begins
+        if mark["open"] or mark["close"]:
+            if mark["close"] and not opened:
+                found = []
+            opened = bool(mark["open"]) or index > mark.end("close")
+            if opened:
                 closed = _CLOSE.search(text, index)
-                if closed is None:
+                if closed is None:  # it was still thinking when the reply ended
                     break
                 index = closed.start()
-        else:
-            starts += 1
-            if starts > MAX_STARTS:
-                return []
-            try:
-                node = _value(text, mark.start())
-            except _NotAValueError:
-                continue
-            found.append(node)
-            index = node.end
+            continue
+        starts += 1
+        if starts > MAX_STARTS:
+            return []
+        try:
+            node = _value(text, mark.start())
+        except _BrokenError:
+            # What it says cannot be read, and an object inside it is not the answer.
+            node = _Node(None, mark.start(), _closing(text, mark.start()))
+        except _NotAValueError:
+            continue
+        if found and _AGAIN.search(text, found[-1].end, node.start):
+            break  # a small model that goes on with an example of its own
+        found.append(node)
+        index = node.end
     return found
+
+
+def _closing(text: str, start: int) -> int:
+    """Where the brackets opened at start are closed again, or the end of the text."""
+    depth = 0
+    for bracket in _BRACKET.finditer(text, start):
+        depth += 1 if bracket.group() in "{[" else -1
+        if depth == 0:
+            return bracket.end()
+    return len(text)
 
 
 # ---------------------------------------------------------- matching answers
@@ -477,34 +502,59 @@ def _from_list(node: _Node, text: str, questions: Mapping[str, Question]) -> Rep
     return reply
 
 
+def _read_node(node: _Node, text: str, questions: Mapping[str, Question]) -> Reply:
+    if isinstance(node.value, dict):
+        return _from_object(node, text, questions)
+    if isinstance(node.value, list):
+        return _from_list(node, text, questions)
+    written = text[node.start : node.end]
+    named = {key for key in questions if key in written}
+    return Reply(dict.fromkeys(questions), named=named)
+
+
+def _finished(text: str, nodes: list[_Node], replies: list[Reply]) -> bool:
+    """Whether a reply that was cut off had given its answer before the cut."""
+    if _REST.fullmatch(text, nodes[-1].end):
+        return True
+    # An answer to every question, and then the start of an explanation.
+    before = max((tag.end() for tag in _CLOSE.finditer(text, 0, nodes[0].start)), default=0)
+    return (
+        len(nodes) == 1
+        and None not in replies[0].answers.values()
+        and _LEAD.fullmatch(text, before, nodes[0].start) is not None
+        and _MARK.search(text, nodes[0].end) is None
+    )
+
+
 def read_reply(text: str, questions: Mapping[str, Question], *, cut: bool = False) -> Reply:
     """Map a model's reply onto the questions. What it does not answer is None.
 
     When the reply speaks of a question more than once, the last time counts:
-    models state their answer after their drafts, and may take one back.
+    models state their answer after their drafts, and may take one back. An
+    object that answers less than the one before and contradicts it could be a
+    correction or a remark, so that question has no answer.
 
     In a reply cut off at the token limit (``cut``), more was to come. An
-    object that was finished may have been a draft, unless nothing followed it.
-    Of an object that was not, the answers finished before the cut count.
+    object that was finished may have been a draft, unless the reply began with
+    it or nothing followed it. Of an object that was not finished, the answers
+    given before the cut count.
     """
-    result = Reply(dict.fromkeys(questions))
     nodes = _values(text)
-    if cut and nodes:
-        if not nodes[-1].closed:
-            nodes = nodes[-1:]
-        elif not _REST.fullmatch(text, nodes[-1].end):
-            nodes = []
-    replies = [
-        (_from_object if isinstance(node.value, dict) else _from_list)(node, text, questions)
-        for node in nodes
-    ]
-    if replies and replies[-1].named and not nodes[-1].closed:
-        replies = replies[-1:]  # cut off, though the server did not say so
+    replies = [_read_node(node, text, questions) for node in nodes]
+    if replies and not nodes[-1].closed and (cut or replies[-1].named):
+        replies = replies[-1:]  # some servers do not say that they cut it
+    elif replies and cut and not _finished(text, nodes, replies):
+        replies = []
+    result = Reply(dict.fromkeys(questions))
     for reply in replies:
+        partial = not reply.named >= result.named
         for key in reply.named:
-            result.named.add(key)
-            result.answers[key] = reply.answers[key]
+            answer, before = reply.answers[key], result.answers[key]
+            if partial and None not in (answer, before) and answer != before:
+                answer = None
+            result.answers[key] = answer
             result.spans.pop(key, None)
-            if key in reply.spans:
+            if answer is not None:
                 result.spans[key] = reply.spans[key]
+        result.named |= reply.named
     return result

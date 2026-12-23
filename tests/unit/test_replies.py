@@ -272,7 +272,19 @@ DRAFT = 'Draft: {"intent": "refund"}\nNo, the customer asks where it is'
     [
         ('{"intent": "refund", "urgent": true} Correction: {"intent": null}', (None, True)),
         ('{"intent": "refund", "urgent": true} No: {"intent": "exchange"}', (None, True)),
-        ('{"intent": "status", "urgent": false} Final: {"intent": "refund"}', ("refund", False)),
+        ('{"intent": "status", "urgent": false} Final: {"intent": "refund"}', (None, False)),
+        ('{"intent": "refund", "urgent": true}\n\n<think>\nok\n</think>', ("refund", True)),
+        (
+            '{"intent": "refund", "urgent": true} Final: {"note": "so "x" y", "intent": "o"}',
+            (None, True),
+        ),
+        ('{"note": "a "b" c", "also": [{"intent": "other"}], "intent": "refund"}', (None, None)),
+        (r'{"note": "it\'s in C:\Users", "intent": "refund", "urgent": true}', ("refund", True)),
+        (
+            '{"intent": "refund", "urgent": true}\n\nInput:\n<<<\n"cancel"\n>>>\n'
+            '{"intent": "status", "urgent": false}',
+            ("refund", True),
+        ),
         ('{"intent": "refund"} and {"urgent": true}', ("refund", True)),
         ('{"intent": "refund", "urgent": true} (see [the note', ("refund", True)),
         ('{"intent": "refund", "urgent": true} No: {"intent": "sta', (None, None)),
@@ -290,6 +302,8 @@ def test_the_last_word_on_a_question_counts(reply: str, expected: tuple[Any, Any
         (DRAFT + "\n<think>Let me", None),
         ('{"intent": "refund"} no: {"s": 1.', None),
         ('{"intent": "refund"}\n', "refund"),
+        ('{"intent": "refund", "urgent": true, "mood": "calm"}\n\nExplanation: they ask', "refund"),
+        ('{"intent": "refund", "urgent": true, "mood": "calm"}\n\nOr rather {', None),
         ('{"intent": "refund", "urgent": tr', "refund"),
     ],
 )

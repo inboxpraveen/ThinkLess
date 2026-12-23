@@ -44,6 +44,7 @@ from .learn import (
     plan_lock,
     save_plan,
 )
+from .redact import without_secrets
 from .sites import base_key, call_lines, covers, may_cover, variable_text
 from .student import SiteModel
 from .wire import Call, agrees
@@ -188,7 +189,7 @@ class Habits:
         if not 0.0 <= audit <= 1.0:
             raise ValueError("audit must be between 0 and 1")
         # The environment can make it more careful than the code says, never bolder.
-        asked = os.environ.get("THINKLESS_HABITS_MODE") or mode
+        asked = os.environ.get("THINKLESS_HABITS_MODE", "").strip().lower() or mode
         if asked not in MODES:
             raise ValueError(
                 f"unknown THINKLESS_HABITS_MODE {asked!r}; choose one of {', '.join(MODES)}"
@@ -445,7 +446,7 @@ class Habits:
         full = self.record_local_calls
         self._write(
             loggable(ticket.body, media=False) if full else None,
-            ticket.response if full else None,
+            without_secrets(ticket.response) if full and ticket.response else None,
             answered_by="habit",
             site=ticket.site,
             latency_ms=(time.perf_counter() - ticket.started) * 1000,
