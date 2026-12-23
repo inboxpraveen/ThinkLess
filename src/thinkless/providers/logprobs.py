@@ -100,6 +100,9 @@ def option_probabilities(
     tokens: Sequence[TokenLogprob],
     key: str,
     literals: Mapping[str, Sequence[str]],
+    *,
+    span: tuple[int, int] | None = None,
+    chosen: str | None = None,
 ) -> dict[str, float] | None:
     """A distribution over options for the value of ``key``.
 
@@ -109,20 +112,27 @@ def option_probabilities(
         key: The JSON key whose value answers the question.
         literals: For each option, the JSON texts that would mean it, for
             example ``{"yes": ["true", '"yes"'], "no": ["false", '"no"']}``.
+        span: Where the value is in ``text``, when the caller knows. By
+            default the first value of ``key`` is used.
+        chosen: The option the reply was read as. Without probabilities for
+            exactly that option the result is ``None``.
 
     Returns:
         Probabilities over the options, or ``None`` when the reply cannot be
         lined up with its tokens or does not contain the key.
     """
     offsets = _offsets(tokens, text)
-    span = value_span(text, key)
+    span = span or value_span(text, key)
     if offsets is None or span is None:
         return None
     start, end = span
-    chosen = text[start:end].lower()
-    options = {name: [lit.lower() for lit in lits] for name, lits in literals.items()}
-    picked_option = next((n for n, lits in options.items() if chosen in lits), None)
-    if picked_option is None:
+    # Case does not matter, unless it is all that tells two options apart.
+    lowered = [lit.lower() for lits in literals.values() for lit in lits]
+    fold = str.lower if len(set(lowered)) == len(lowered) else str
+    written = fold(text[start:end])
+    options = {name: [fold(lit) for lit in lits] for name, lits in literals.items()}
+    picked_option = next((n for n, lits in options.items() if written in lits), None)
+    if picked_option is None or (chosen is not None and picked_option != chosen):
         return None
     probs = dict.fromkeys(literals, 0.0)
     mass = 1.0
@@ -130,12 +140,12 @@ def option_probabilities(
         token = str(tokens[k]["token"])
         offset = offsets[k]
         before = text[offset:start] if offset < start else ""
-        emitted = chosen[: max(0, offset - start)]
+        emitted = written[: max(0, offset - start)]
         for alternative, logprob in tokens[k].get("top") or []:
             alternative = str(alternative)
             if alternative == token or not alternative.startswith(before):
                 continue
-            rest = alternative[len(before) :].lower()
+            rest = fold(alternative[len(before) :])
             if not rest:
                 continue
             matches = [
@@ -159,12 +169,18 @@ def option_probabilities(
     return {name: p / total for name, p in probs.items()}
 
 
+def _written_as(label: str) -> list[str]:
+    """A label as a JSON string, and bare when it is a number."""
+    quoted = json.dumps(label, ensure_ascii=False)
+    return [quoted, label] if re.fullmatch(r"-?\d+(?:\.\d+)?", label) else [quoted]
+
+
 def literals_for(question: Question) -> dict[str, list[str]] | None:
     """The JSON texts that mean each option of a closed question."""
     if isinstance(question, Choice):
-        return {label: [json.dumps(label, ensure_ascii=False)] for label in question.options}
+        return {label: _written_as(label) for label in question.options}
     if isinstance(question, Score):
-        return {level: [json.dumps(level, ensure_ascii=False)] for level in question.levels}
+        return {level: _written_as(level) for level in question.levels}
     if isinstance(question, YesNo):
         return {
             "yes": ["true", '"yes"', '"true"'],
@@ -174,11 +190,16 @@ def literals_for(question: Question) -> dict[str, list[str]] | None:
 
 
 def field_confidences(
-    text: str, tokens: Sequence[TokenLogprob], key: str, question: Extract
+    text: str,
+    tokens: Sequence[TokenLogprob],
+    key: str,
+    question: Extract,
+    *,
+    span: tuple[int, int] | None = None,
 ) -> dict[str, float | None]:
     """Per extracted field, the probability of the value the model wrote."""
     offsets = _offsets(tokens, text)
-    span = value_span(text, key)
+    span = span or value_span(text, key)
     out: dict[str, float | None] = dict.fromkeys(question.fields)
     if offsets is None or span is None:
         return out
