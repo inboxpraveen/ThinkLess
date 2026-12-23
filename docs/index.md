@@ -7,7 +7,7 @@ description: Your app asks an LLM the same small questions all day. ThinkLess le
 
 *Which team should get this? Is it urgent? Which order do they mean?* If your app uses an LLM, it probably asks questions like these all day, and pays for each one-word answer while a user waits.
 
-ThinkLess learns those answers from the LLM you already use. The ones it is sure about it then gives on your own machine, in about 4 milliseconds, after they have matched your LLM's at least 97% of the time. Everything else still goes to your LLM.
+ThinkLess learns from the answers your LLM gives today. Once its own have matched them at least 97% of the time, it answers the calls it is sure about on your machine, in about 4 milliseconds. Everything else still goes to your LLM.
 
 ```python
 from openai import OpenAI
@@ -22,7 +22,7 @@ client = habits.wrap(OpenAI())      # the only change to your code
 
 | Your situation | Use | It starts answering |
 |---|---|---|
-| **Your app already asks an LLM** the same kind of question hundreds of times or more | [**Habits**](habits.md): wrap your LLM client, as above | Once it has learned. Our demo needs 750 calls, and 77 topics of real bank messages took 5,000 |
+| **Your app already asks an LLM** the same kind of question hundreds of times or more | [**Habits**](habits.md): wrap your LLM client, as above | After at least 600 calls or so. 77 topics of real bank messages took 5,000 |
 | **You have no traffic yet**, or you want to choose what answers | [**Engine**](getting-started.md#write-the-questions-yourself): write the question, then pick rules, small local models or an LLM | From the first call |
 
 These docs use the two names throughout. You can start with one and add the other later.
@@ -34,7 +34,9 @@ These docs use the two names throughout. You can start with one and add the othe
 1. **It watches.** Your LLM answers everything, as it does today, and ThinkLess keeps a copy on your disk.
 2. **It learns.** Each repeated question gets a small model of its own, trained on your LLM's answers.
 3. **It is tested twice.** The answers it is sure about must match your LLM's at least 97% of the time, on past calls and then again on new ones.
-4. **It stays under review.** A random 5% of its answers are still compared with your LLM's. If they stop matching, your LLM gets the question back.
+4. **It goes to work, and stays under review.** For a random 5% of the calls it could answer, your LLM answers instead and the two are compared. If they stop matching, your LLM gets the question back.
+
+It starts by itself when the tests are passed. To approve that first, use [shadow mode](guides/habits-production.md#1-start-in-shadow).
 
 ## What it did in our tests
 
@@ -42,7 +44,7 @@ These docs use the two names throughout. You can start with one and add the othe
 |---|---|
 | **Habits**, sorting 13,083 real bank messages into 77 topics | It answered 26% of the whole run and 44% of the last 500, with 98.3% agreement and no loss of accuracy. [Details](habits.md#results) |
 | **Habits**, spotting toxic comments | It could not predict the LLM's answers well enough, so it answered none. [Details](habits.md#results) |
-| **Engine**, a support agent with its decisions set up by hand | It cost 40 to 44% less with four hosted LLMs and solved at least as many of 53 made-up tickets. [Details](benchmarks.md) |
+| **Engine**, a support agent with its decisions set up by hand | With the small models on a laptop GPU, it cost 40 to 44% less with four hosted LLMs and solved at least as many of 53 made-up tickets. [Details](benchmarks.md) |
 
 [Can you trust it in production?](trust.md) goes through what can go wrong, what we tested and what we have not.
 
@@ -89,9 +91,9 @@ If you have logs of real LLM calls, `thinkless habits scan logs/` shows which of
 
 </div>
 
-## You can see every decision
+## You can look up every answer
 
-Each answer is recorded with who gave it, how sure they were, how long it took and what it cost. When someone asks why the app did something, you can look it up.
+Habits logs each local answer with how sure it was. An Engine also records who was asked, how long each took and what it cost, and shows it in your browser:
 
 ![The ThinkLess trace viewer showing one support ticket: six small decisions, then one LLM call for the reply](assets/trace-viewer.png)
 

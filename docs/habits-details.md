@@ -77,7 +77,7 @@ Agreement compares local answers to the recorded LLM. Check accuracy on human la
 
 The replays in `benchmarks/habits/` send real inputs through the OpenAI SDK with Habits under it. A stand-in replies with the answer a real model gave for each input, so every local answer can be checked against what the LLM would have said. The stand-in reports the tokens and cost the real model was billed.
 
-Each stream has two teachers. Qwen 3.7 Flash's recorded answers (through OpenRouter, temperature 0, reasoning off, the options listed in the prompt) are the production case. The dataset's own labels stand in for a more consistent teacher, which shows how far a stream can go. Every setting is the default: 97% target at 95% confidence, probation on 394 new calls, 5% audits, and a learning round every 500 calls.
+Each stream has two teachers. Qwen 3.7 Flash's recorded answers (through OpenRouter, temperature 0, reasoning off, the options listed in the prompt) are the production case. The dataset's own labels stand in for a more consistent teacher, which shows how far a stream can go. The settings are the defaults (97% target at 95% confidence, probation on 394 new calls, 5% audits), except that it learned every 500 calls instead of every 200, to keep the replays short.
 
 | Stream | Teacher | Calls | Predictability | First local answer at call | Answered locally, whole stream | Answered locally, last 500 calls | Local answers matching the teacher | Accuracy vs labels, teacher alone to with Habits | Suspensions |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|

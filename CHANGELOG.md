@@ -8,25 +8,26 @@ Fewer wrong answers from messy input, fewer paid calls, and documentation that s
 
 ### Added
 
-- `MultiChoice` asks which options apply, for messages that want more than one thing: "cancel my order, and why was I charged twice?". On 42 messages we wrote ourselves, Qwen 3.7 Flash got 41 fully right with `MultiChoice` and 24 with `Choice`.
+- `MultiChoice` asks which options apply, for messages that want more than one thing: "cancel my order, and why was I charged twice?". On 42 messages we wrote ourselves, Qwen 3.7 Flash got [41 fully right](benchmarks/multi_request) with `MultiChoice`. A `Choice` can name only one, and got 24.
 - `Engine(cache=DecisionCache())` answers the same questions about the same input from memory, in about 0.2 ms and at no cost. Identical requests at the same moment share one call. Failures and unusable answers are never kept.
-- `LLMDecider(questions_first=True)` puts the questions before the input, so providers with prompt caching charge less for them. That made calls with 60 to 150 options 27 to 36% cheaper.
+- `LLMDecider(questions_first=True)` puts the questions before the input, so providers with prompt caching charge less for them. That made calls with 60 to 150 options 27 to 36% cheaper in our tests.
 - `LLMDecider(max_input_chars=100_000)` limits what one huge input can cost. The middle is left out, and the trace says so.
 - Traces and cost figures count cached prompt tokens at their own price. The price list has the current Claude models, and longer Haiku 5.5 prompts at their higher rate.
 - New pages: [running Habits in production](docs/guides/habits-production.md) and [can you trust it?](docs/trust.md).
 
 ### Changed
 
-- **LLM replies are read strictly.** An uncalibrated answer from an LLM is final, so a misread reply was a silent wrong decision. A reply that could mean two things now means neither, and the question is asked once more. Drafts, reasoning, repeated keys and answers cut off at the token limit no longer count.
-- **Habits answers only calls like the ones it learned.** A request option it has not seen, an extra instruction, a much longer message or unfamiliar wording sends the call to your LLM. On 10,000 real bank messages the savings and agreement stayed the same.
+- **LLM replies are read strictly.** An LLM usually has the last word, so a misread reply was a silent wrong decision. A reply that could mean two things now means neither. Drafts, reasoning, repeated keys and answers that are taken back no longer count, and a reply cut off at the token limit is asked for again.
+- **Habits answers only calls like the ones it learned.** A request option it has not seen, an extra instruction, a much longer message or unfamiliar wording sends the call to your LLM. On our replay of 13,083 bank messages the savings and agreement stayed the same.
 - A prompt without any line that repeats is no longer taken for one site.
-- Inputs with half characters, NUL bytes, circular or very deep data, or values that cannot be written as JSON are cleaned and decided. They used to raise.
+- Inputs with broken emoji, NUL bytes, circular or very deep data, or values that cannot be written as JSON are cleaned and decided. They used to raise.
 - A failing rule costs only its own question, and shows up in the trace.
 - When a local model's package is not installed and nothing else can answer, the engine raises `ImportError` with the command to install it. It used to look like an unsure model.
 
 ### Fixed
 
 - Reading a hostile or broken LLM reply takes linear time. A 48 KB reply of open brackets held the process for over 20 seconds, and now takes 0.1.
+- `THINKLESS_HABITS_MODE=off` switches Habits off in every setup, the proxy included. It was ignored when the code passed its own settings.
 - A full disk no longer switches the Habits audits off, and a damaged log line, plan or student file no longer stops learning.
 - Any failure inside Habits forwards your request unchanged. Headers, URLs and compressed bodies pass through as they are, and the proxy keeps no cookies.
 - Credentials of tools and search indexes, and the data of images and files, stay out of the Habits call log.
@@ -40,6 +41,7 @@ Nothing in the API was removed. These behaviors changed:
 - An input over 100,000 characters is shortened before it goes to an LLM. Pass `max_input_chars=None` for the old behavior.
 - Catch `ImportError` if you relied on a missing local model being skipped. To make a model optional, leave it out of the provider list.
 - With a scale in words, an LLM that answers with a bare number is asked again. Put numbers in the level names if you want them: `"4 stars"`.
+- `THINKLESS_HABITS_MODE` now also applies when the code or `--mode` names a mode. The more careful of the two counts.
 - Habits sites learned by an earlier version answer fewer calls until the next learning run, which happens on its own.
 - A site whose prompt has no repeating line needs a name: send the header `x-thinkless-site`. `thinkless habits status` tells you which.
 - Call log files now have the host in their name, and the Habits directory has a new `chains/` folder. Upgrade all workers that share a directory.

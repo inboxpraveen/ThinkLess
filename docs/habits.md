@@ -23,7 +23,7 @@ A local answer takes about 4 ms through the OpenAI SDK and has the same shape as
 
 - **It records your prompts and answers** in `.thinkless/habits/` on your own disk, and keeps them until you delete them or set `retention_days`. Nothing is sent anywhere new.
 - **It starts answering by itself** when a question has passed its tests. To give the go-ahead yourself, begin in [shadow mode](guides/habits-production.md#1-start-in-shadow).
-- **It needs repetition.** Expect 750 calls of the same question at the very least, and several thousand for one with many possible answers.
+- **It needs repetition.** Expect at least 600 calls or so of the same question, and several thousand for one with many possible answers.
 - **It learns your LLM's mistakes too.** It is measured on agreeing with your LLM, not on being right.
 
 ## Why it works
@@ -168,7 +168,7 @@ ThinkLess learns in a background thread as answers come in. To see where each si
 thinkless habits status
 ```
 
-This is the status after [`examples/10_habits.py`](https://github.com/inboxpraveen/ThinkLess/blob/main/examples/10_habits.py), which sends 1,050 support messages to a stand-in LLM:
+This is what it shows for the directory of [`examples/10_habits.py`](https://github.com/inboxpraveen/ThinkLess/blob/main/examples/10_habits.py), which sends 1,050 support messages to a stand-in LLM:
 
 ```text
 1,050 calls, 1 site
@@ -194,20 +194,20 @@ Before real traffic depends on it, read [Habits in production](guides/habits-pro
 1. **Match.** The call is matched to its site by model, output contract (the JSON schema, the forced tool, or plain text) and prompt template.
 2. **Answer or forward.** If the site is active and its student is sure enough, ThinkLess answers. Otherwise the call goes to the LLM unchanged.
 3. **Audit.** A random 5% of the calls ThinkLess could answer still go to the LLM, and the two answers are compared.
-4. **Suspend.** When audits show that agreement has fallen below 97%, the site goes back to the LLM. It returns only after a student passes both tests again on newer calls.
+4. **Suspend.** When the audits show, with 95% confidence, that agreement is below 97%, the site goes back to the LLM. It returns only after a student passes both tests again on newer calls.
 5. **Record.** The call is written to the log. The LLM's answers are the training data for the next round.
 
 ## The gate, precisely
 
-A model has to pass two tests before it answers anything, and a third kind of check never stops:
+A site's first model has to pass two tests before it answers anything, and a third kind of check never stops. Later models of the same site repeat the first test:
 
 1. **On past calls** it was not trained on, where it is confident, it must agree with your LLM at least 97% of the time, as a one-sided 95% lower bound.
 2. **On 394 new calls**, while your LLM still gives the answers.
-3. **On a random 5% of its live answers.** If agreement falls below the target, the site goes back to your LLM.
+3. **On a random 5% of the calls it could answer.** Your LLM answers those, and the site goes back to your LLM when the last 200 of them show that agreement is below the target. That takes at least 20 audits, which is about 400 calls. A large drop is noticed quickly and a small one later.
 
 It holds only for traffic like the traffic it was measured on, which is why the live checks continue, and why a call that looks different from the ones it learned from goes to your LLM.
 
-For a stricter test, use `Habits(target=0.99, confidence=0.99)`. It needs more calls before a site is switched on. [Habits in detail](habits-details.md#the-tests) has the statistics.
+For a stricter test, use `Habits(target=0.99, confidence=0.99)`. Its second test needs 2,329 new calls instead of 394. [Habits in detail](habits-details.md#the-tests) has the statistics.
 
 ## What ThinkLess answers, and what it never does
 

@@ -38,7 +38,7 @@ Use `client` as you always have. At first every call still goes to your LLM, and
 thinkless habits status
 ```
 
-A question that comes up often, and that your LLM answers consistently, can be ready after about 750 calls, as in the demo. Harder ones take more: 77 topics of bank messages took 5,000. Until then nothing about your app changes.
+A question that comes up often, and that your LLM answers consistently, can be ready after 600 to 800 calls. Harder ones take more: 77 topics of bank messages took 5,000. Until then nothing about your app changes.
 
 When a question passes its tests, ThinkLess starts answering it without asking you first. To decide that yourself, begin in [shadow mode](guides/habits-production.md#1-start-in-shadow), which only watches and reports. [Habits](habits.md) covers the other SDKs and the proxy for other languages.
 
@@ -113,6 +113,8 @@ from thinkless.providers import LLMDecider
 engine = Engine([rules, GLiNER(), LLMDecider(llm)], llm=llm, threshold=0.8)
 ```
 
+`LLMDecider(llm)` lets the LLM answer questions. `llm=llm` is for writing: `engine.generate()` uses it for replies. Leave it out if you only need decisions.
+
 `threshold` is how sure an answer must be before ThinkLess accepts it. 0.8 is a fair place to start, and [calibration](guides/calibration.md) finds the right number from your own examples. [LLM backends](guides/llm-backends.md) lists the other options, including models that run on your machine.
 
 ### Ask several things at once
@@ -140,7 +142,9 @@ for name, answer in answers.items():
 ### Act on the answer
 
 ```python
-if answers["topic"].is_("refund"):
+if answers["wants_human"].is_(True):
+    print("hand over to a person")
+elif answers["topic"].is_("refund"):
     print("start the refund flow")
 elif not answers["topic"].accepted:
     print("ask a person")
