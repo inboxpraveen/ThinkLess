@@ -48,7 +48,7 @@ Here is the result for a small made-up support bot, shortened. The price is doll
 
 A "site" is one place in your app that asks the same kind of question. The lines marked `decision` are the ones that may not need an LLM every time. The percentage at the bottom is the most you could save, not a promise: how much of it you get depends on how predictable your LLM's answers are.
 
-To get closer to a real figure, run `thinkless habits replay logs/`. It learns from the first half of the log and tests itself on the second half, with no API calls. You need at least a few thousand logged calls for it to say much.
+To get closer to a real figure, run `thinkless habits replay logs/`. It learns from the first half of the log and tests itself on the second half, with no API calls. You need at least a few thousand logged calls for it to say much. Both leave out any discount your provider gives for cached prompt tokens.
 
 The scan reads JSONL files with chat messages or with request and response pairs. [Habits](../habits.md#1-see-what-your-calls-are-with-no-risk) lists the formats. If you have no logs yet, wrap your client with `mode="record"` for a few days:
 
@@ -77,7 +77,7 @@ ThinkLess does a lighter version of the fine-tuning row for you. It collects exa
 
 ## What we measured
 
-On 13,083 real banking questions sorted by Qwen 3.7 Flash, the LLM bill for that step fell by 26%, with no change in accuracy. That includes the first 5,000 calls, when ThinkLess was still learning and answered nothing. Over the last 500 calls it was handling 44% of them.
+We replayed 13,083 real banking questions that Qwen 3.7 Flash had sorted. The cost of that step fell by 26%, with no change in accuracy. That includes the first 5,000 calls, when ThinkLess was still learning and answered nothing. Over the last 500 calls it was handling 44% of them.
 
 On another task, judging whether comments are toxic, the saving was zero, because ThinkLess could not predict the LLM's answers well enough. [Both results in full](../habits.md#results).
 
@@ -90,4 +90,4 @@ On another task, judging whether comments are toxic, the saving was zero, becaus
 
 ## Next
 
-Run `thinkless habits demo` to watch the whole cycle in a second, then read [Habits](../habits.md) to add it to your app.
+Run `thinkless habits demo` to watch the whole cycle in a few seconds, then read [Habits](../habits.md) to add it to your app.

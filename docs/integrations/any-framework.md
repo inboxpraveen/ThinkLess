@@ -109,13 +109,14 @@ The generated argument schemas and blocked-call results are tested with CrewAI 1
 When you own the loop, call the engine directly where the decisions are:
 
 ```python
-decisions = engine.decide_many(message, [INTENT, WANTS_HUMAN, ORDER])
+def answer(message: str) -> str:
+    decisions = engine.decide_many(message, [INTENT, WANTS_HUMAN, ORDER])
 
-if decisions["wants_human"].is_(True):
-    return hand_to_person(message)
-if decisions["intent"].is_("order_status") and decisions["order"].accepted:
-    return tracking_reply(decisions["order"].value["order_id"])
-return run_llm_agent(message)     # the path you have today
+    if decisions["wants_human"].is_(True):
+        return hand_to_person(message)
+    if decisions["intent"].is_("order_status") and decisions["order"].accepted:
+        return tracking_reply(decisions["order"].value["order_id"])
+    return run_llm_agent(message)     # the path you have today
 ```
 
 `is_()` is false for uncertain decisions, so every branch that acts on a decision is taken only when a provider was confident. Everything else falls through to the existing code.

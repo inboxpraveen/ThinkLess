@@ -6,7 +6,9 @@ description: Plain answers to common questions about ThinkLess, including cost, 
 
 ## The basics
 
-**What does ThinkLess do, in one sentence?** It takes over the small, repeated questions your app asks an LLM, such as "which category?" or "yes or no?", and answers them on your own machine once it has shown that it gives the same answers.
+**What does ThinkLess do, in one sentence?** It takes over the small, repeated questions your app asks an LLM, such as "which category?" or "yes or no?", and answers the ones it is sure about on your own machine.
+
+**What are Habits and Engine?** The two ways to use it. [Habits](habits.md) learns from the LLM calls your app already makes, with one line around your client. An [Engine](getting-started.md#write-the-questions-yourself) answers questions you write down yourself, with rules, small models or an LLM, from the first call.
 
 **Isn't a cheaper LLM enough?** It may be. If you are happy with the cost, the speed and the quality, keep it. ThinkLess helps when a small question runs so often that even a cheap call adds up, or when the wait matters more than the price. The two also work together: your LLM, whichever it is, remains the teacher and the backup. [Lowering your LLM bill](use-cases/lower-llm-costs.md#how-it-compares-with-other-ways-to-save) compares the options.
 
@@ -20,19 +22,19 @@ description: Plain answers to common questions about ThinkLess, including cost, 
 
 ## Trying it
 
-**What is the quickest way to see it work?** `pip install thinkless`, then `thinkless habits demo`. It needs no key and takes about a second. To try it without installing anything, use the [browser test](student-test.md).
+**What is the quickest way to see it work?** `pip install thinkless`, then `thinkless habits demo`. It needs no key and takes a few seconds. To try it without installing anything, use the [browser test](student-test.md).
 
 **How do I find out whether it will save me money?** Run `thinkless habits scan` on your LLM logs to see which calls are small decisions and what they cost. Then run `thinkless habits replay` to estimate how many it would have answered. Both run on your machine and make no API calls. To measure on live traffic, use [shadow mode](guides/shadow-mode.md).
 
 **How much does it save?** It depends on how much of your traffic repeats and how predictable your LLM's answers are. In our tests it saved nothing on toxic comments, 26% on bank messages it learned from scratch, and 40 to 44% for an agent whose decisions were set up by hand. Those figures are for the tasks tested, not a whole LLM bill.
 
-**How many calls does it need before it starts answering?** At least several hundred of the same question, and often a few thousand. A support demo with four clear topics was ready after 750 calls, and sorting bank messages into 77 topics took about 5,000. `thinkless habits learn` tells you where each question stands.
+**How many calls does it need before it starts answering?** At least several hundred of the same question, and often a few thousand. Our demo, with a stand-in LLM and four clear topics, was ready after 750 calls. Sorting real bank messages into 77 topics took about 5,000. At 100 calls a day the first needs a week and the second needs longer than the 30 days it learns from, so it suits questions that are asked often. `thinkless habits learn` tells you where each question stands.
 
 **Do I have to rewrite my app?** No. Habits is one line around your LLM client. If you design your own decisions, you can move [one at a time](guides/migration.md) and keep your current code as the fallback.
 
 ## Trust and quality
 
-**What if it gives a different answer than my LLM would have?** That can happen, but the rate is kept low. It answers only where it agreed with your LLM at least 97% of the time (a 95% lower bound), and 5% of its answers keep being compared with your LLM. You can set a higher target, or use `mode="shadow"` to watch without letting it answer.
+**What if it gives a different answer than my LLM would have?** That can happen, but the rate is kept low. Habits answers only the calls it is sure about, where it agreed with your LLM at least 97% of the time (a 95% lower bound), and 5% of those keep being compared with your LLM. You can set a higher target, or use `mode="shadow"` to watch without letting it answer.
 
 **Is agreeing with my LLM the same as being right?** No, and the difference matters. If your LLM gets something wrong in a consistent way, ThinkLess learns that too. To check correctness, compare a sample with labels made by a person.
 
@@ -62,13 +64,15 @@ description: Plain answers to common questions about ThinkLess, including cost, 
 
 **Where does my data go?** Nowhere new. Your calls go to your LLM provider as they do today. ThinkLess keeps its records on your own disk and sends nothing to us or anyone else.
 
-**What does it store?** Habits saves the calls it learns from, including the messages, in `.thinkless/habits/`. Treat that folder like any log with customer data in it, and set `retention_days` to delete old calls. Traces can leave the text out with `Tracer(capture_content=False)`.
+**What does it store?** Habits saves the calls it learns from, including the messages, in `.thinkless/habits/`. API keys and image data are left out. Treat that folder like any log with customer data in it, and set `retention_days` to delete old calls. Traces can leave the text out with `Tracer(capture_content=False)`.
 
 ## Running it
 
-**Is it ready for production?** It is in beta. It has limits on load, time and spending, it keeps working when a provider fails, and the [production guide](guides/production.md) goes through what to set up. The core API is meant to stay stable, but the version is still below 1.0, so read the [changelog](https://github.com/inboxpraveen/ThinkLess/blob/main/CHANGELOG.md) before upgrading.
+**Is it ready for production?** It is in beta. It has limits on load, time and spending, it keeps working when a provider fails, and it is tested on every change, but there is no published case from a company's production traffic yet. [Can you trust it?](trust.md) says what has been tested and what hasn't. [Habits in production](guides/habits-production.md) and [Production](guides/production.md) go through what to set up. The core API is meant to stay stable, but the version is still below 1.0, so read the [changelog](https://github.com/inboxpraveen/ThinkLess/blob/main/CHANGELOG.md) before upgrading.
 
 **Does shadow mode slow my app down?** No. The comparison runs in the background. If it can't keep up, it skips calls and counts them instead of making your users wait. Rules and local models are free to run. If the comparison uses a paid LLM, set `sample` and `max_cost_usd`.
+
+**What happens with very long, empty or garbled messages?** They don't break anything. An Engine cleans up broken text and limits how much of a long one an LLM is sent, and Habits passes your request on as it is. [Difficult inputs](guides/production.md#difficult-inputs) has recipes for long documents and for messages that ask for several things.
 
 **Does it work with threads and async code?** Yes. One engine can serve many threads, and every method has an async version.
 

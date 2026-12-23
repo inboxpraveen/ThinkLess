@@ -1,21 +1,22 @@
 ---
-description: "Choice, Score, YesNo and Extract: how to ask for a decision so that a rule, a small model or an LLM can answer it."
+description: "Choice, MultiChoice, Score, YesNo and Extract: how to ask for a decision so that a rule, a small model or an LLM can answer it."
 ---
 
 # Questions
 
 Instead of writing a prompt, you say what you want to know and which answers are allowed. That small change is what lets a one-line rule, a small local model or a large LLM answer the same question, with no change to the code that reads the answer.
 
-There are four kinds:
+There are five kinds:
 
 | You want | Use | Example |
 |---|---|---|
 | One option from a list | [`Choice`](#choice) | Which team should handle this? |
+| Every option that applies | [`MultiChoice`](#multichoice) | What does this message ask for? |
 | A place on a scale | [`Score`](#score) | How urgent is it? |
 | Yes or no | [`YesNo`](#yesno) | Is the customer asking for a person? |
 | Values from the text | [`Extract`](#extract) | What is the order number? |
 
-The first three follow the System One format that TypeSafe introduced for Jev, and that Kev, OpenJev and Laya also use.
+`Choice`, `Score` and `YesNo` follow the System One format that TypeSafe introduced for Jev, and that Kev, OpenJev and Laya also use.
 
 ## Choice
 
@@ -39,6 +40,34 @@ The decision value is the chosen label. `decision.probabilities` holds the full 
 
 Options can also be a plain list of labels. Descriptions are worth writing: every provider, from GLiNER to an LLM, uses them to tell options apart. Write them the way you would brief a new teammate, and describe the boundary between similar options explicitly.
 
+## MultiChoice
+
+Every option that applies, from none to all of them. Use it when one message can ask for several things: *"Cancel my order, refund me, and what is your return address?"*
+
+```python
+from thinkless import MultiChoice
+
+ASKS = MultiChoice(
+    "What does the customer ask for?",
+    name="asks",
+    options={
+        "refund": "wants money back or was charged wrongly",
+        "cancel": "wants to cancel an order or a subscription",
+        "order_status": "asks where an order is or when it arrives",
+    },
+)
+
+decision = engine.decide(message, ASKS)
+if decision.has("refund"):
+    start_refund(message)
+if decision.accepted and not decision.value:
+    print("asks for none of these")
+```
+
+The value is a list of labels in the order of the options, and an empty list when none applies. `decision.has(label)` is true only for an accepted answer that contains the label, and `decision.is_(["refund", "cancel"])` compares the whole answer in any order. The confidence is that of the least certain option, because one wrong label makes the answer wrong.
+
+A `Choice` has to drop all but one of the requests. We wrote [42 support messages](https://github.com/inboxpraveen/ThinkLess/tree/main/benchmarks/multi_request) with 55 requests in them, of which 18 messages ask for two or three things. With Qwen 3.7 Flash, `MultiChoice` got 41 of the 42 messages fully right and `Choice` 24, at nearly the same cost. That is a small test we wrote ourselves, so try it on your own messages.
+
 ## Score
 
 A position on an ordered scale, lowest first.
@@ -50,6 +79,8 @@ URGENCY = Score("How urgent is the request?", name="urgency", levels=("low", "me
 ```
 
 The value is the expected level index as a float (for example `1.7`), and `decision.level` is the single most likely level.
+
+Name the levels in words, or put the number in the name (`"4 stars"`). An LLM that answers `4` then means that level. A bare number on a scale of words is not accepted, because some models count from zero and others from one.
 
 ## YesNo
 
@@ -106,6 +137,6 @@ The questions travel through the cascade together. Each provider receives one ca
 
 - Ask about one thing. "Is the customer angry and asking for a refund?" is two questions.
 - Name the population in the instructions: "the customer", "the message", "the help article".
-- Prefer a `Choice` with an explicit `other` option over a set of yes/no questions that could all be true.
+- If exactly one answer can be true, use a `Choice` with an explicit `other` option. If several can be, use a `MultiChoice` and not a set of yes/no questions.
 - Keep labels short and literal. The label is what your code switches on; the description is where the nuance goes.
 - Measure, do not guess. [Calibration](../guides/calibration.md) tells you whether a model can answer a question and at what threshold.

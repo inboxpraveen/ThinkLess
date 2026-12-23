@@ -23,11 +23,9 @@
 
 <!-- mcp-name: io.github.inboxpraveen/thinkless -->
 
-If your app uses an LLM, it probably asks it the same few small questions all day. *Which team should get this ticket? Is it urgent? Does this person want to talk to a human? Which order do they mean?*
+ThinkLess takes over the small questions your app keeps asking an LLM. *Which team should get this ticket? Is it urgent? Which order do they mean?* You pay for every one of those calls, and your users wait for them, to get back a single word.
 
-You pay for every one of those calls, and your users wait for them, for an answer that is usually one word.
-
-ThinkLess is a Python library that learns those small answers from the LLM you already use. Once it has proven that it gives the same ones, it answers them on your own machine in about 4 milliseconds, with no API call. Whatever it is unsure about still goes to your LLM, and so does all the real thinking and writing.
+It learns the answers from the LLM you already use. The ones it is sure about it then gives on your own machine, in about 4 milliseconds, but only after they have matched your LLM's at least 97% of the time. Everything else still goes to your LLM, along with all the thinking and writing.
 
 ```python
 from openai import OpenAI
@@ -35,6 +33,17 @@ from thinkless import habits
 
 client = habits.wrap(OpenAI())      # the only change to your code
 ```
+
+Nothing changes on the first day. Your LLM keeps answering while ThinkLess watches, and the calls are recorded on your own disk and sent nowhere new.
+
+## Which way in is yours?
+
+| Your situation | Use | It starts answering |
+|---|---|---|
+| **Your app already asks an LLM** the same kind of question hundreds of times or more | [**Habits**](https://inboxpraveen.github.io/ThinkLess/habits/): wrap your LLM client, as above | Once it has learned. Our demo needs 750 calls, and 77 topics of real bank messages took 5,000 |
+| **You have no traffic yet**, or you want to choose what answers | [**Engine**](https://inboxpraveen.github.io/ThinkLess/getting-started/#write-the-questions-yourself): write the question, then pick rules, small local models or an LLM | From the first call |
+
+Not sure your app does this? Search your prompts for "classify", "one of", "yes or no" or "respond with JSON". Each match is probably a small question you are paying full price for.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/inboxpraveen/ThinkLess/main/docs/assets/before-after.svg" alt="One customer message, before and after. Today five questions go to the LLM: which team, is it urgent, do they want a person, which order, and write the reply. With ThinkLess the first four are answered locally in about 4 ms once they are proven, and the LLM only writes the reply." width="100%">
@@ -47,14 +56,18 @@ client = habits.wrap(OpenAI())      # the only change to your code
 | [A support bot or help desk](https://inboxpraveen.github.io/ThinkLess/use-cases/customer-support/) | What does this customer want? Do they need a person? Which order is it? |
 | [An AI agent](https://inboxpraveen.github.io/ThinkLess/use-cases/agent-routing/) | Which step, tool group or specialist should take this next? |
 | [Email, form or lead automation](https://inboxpraveen.github.io/ThinkLess/use-cases/inbox-and-leads/) | Is this a lead, a complaint or spam? Who should see it? |
-| [A community, marketplace or chat product](https://inboxpraveen.github.io/ThinkLess/use-cases/moderation/) | Is this abusive? Is it on topic? Does it follow our rules? |
 | [A data pipeline](https://inboxpraveen.github.io/ThinkLess/use-cases/bulk-labeling/) | Which category does each of these 200,000 rows belong to? |
 
-Not sure? Search your prompts for "classify", "one of", "yes or no" or "respond with JSON". Each match is probably a small question you are paying full price for.
+## When it is not the right tool
+
+- **Your LLM mostly writes.** Replies, summaries and code stay with the LLM.
+- **One call both decides and writes.** Split out the decision first. A prompt that returns several decisions as JSON is fine.
+- **You make a few dozen calls a day.** That is too few for Habits to learn from.
+- **You need it to be more correct than your LLM.** It learns to agree with your LLM, including where your LLM is wrong.
 
 ## See it work
 
-This takes about a second, with no API key, GPU or model download:
+This takes a few seconds, with no API key, GPU or model download:
 
 ```bash
 pip install thinkless
@@ -69,7 +82,7 @@ thinkless habits demo
    Local answers that match what the LLM would have said: 281 of 281.
 ```
 
-The demo uses a stand-in LLM that never changes its mind, so the match is perfect. To see a model trained on a real LLM's answers, [type a message in your browser](https://inboxpraveen.github.io/ThinkLess/student-test/).
+The demo uses a stand-in LLM that never changes its mind, so the match is perfect. To try a model trained on a real LLM's answers, [type a message in your browser](https://inboxpraveen.github.io/ThinkLess/student-test/).
 
 ## Find out what it could save you
 
@@ -90,35 +103,34 @@ thinkless habits scan logs/ --price gpt-5-mini=0.25,2
 
 In this made-up support bot, two thirds of the calls only pick from a short list. No logs yet? [Record a few days first](https://inboxpraveen.github.io/ThinkLess/use-cases/lower-llm-costs/#see-it-in-your-own-logs).
 
-## Why you can trust the answers
-
-1. **It watches first.** Your LLM answers everything, as before, and ThinkLess keeps a copy on your disk.
-2. **It learns from your LLM.** Each repeated question gets its own small text classifier (a logistic regression, not another LLM), trained on your CPU.
-3. **It is tested twice.** It only answers where it is confident, and there it must agree with your LLM at least 97% of the time (a 95% lower bound), first on past calls and then on 394 new ones.
-4. **It keeps being checked.** A random 5% of its answers are compared with your LLM. If they drift apart, your LLM takes the question back.
-
-If ThinkLess hits an error, the call goes to your LLM. Responses keep the same format, so your parsing code doesn't change.
-
-## What to expect
+## What it did in our tests
 
 | We tried | What happened |
 |---|---|
-| Sorting 13,083 real bank messages into 77 topics | After learning from about 5,000 calls, it answered 26% of the whole run and 44% of the last 500. It agreed with the LLM 98.3% of the time, accuracy didn't change, and the LLM bill fell 26%. |
-| Spotting toxic comments | It could not predict the LLM's answers well enough, so it answered none and said why. |
-| A support agent with the decisions set up by hand | On 53 made-up tickets and four hosted LLMs, it cost 40 to 44% less and solved at least as many tickets. |
+| **Habits**, sorting 13,083 real bank messages into 77 topics | It started answering after about 5,000 calls and took over 26% of the whole run, 44% of the last 500. It agreed with the LLM 98.3% of the time, accuracy didn't change, and this step cost 26% less. |
+| **Habits**, spotting toxic comments | It could not predict the LLM's answers well enough, so it answered none and said why. |
+| **Engine**, a support agent with its decisions set up by hand | On 53 made-up tickets and four hosted LLMs, it cost 40 to 44% less and solved at least as many tickets. |
 
-The method and every number: [Habits](https://inboxpraveen.github.io/ThinkLess/habits/#results), [support agent](https://inboxpraveen.github.io/ThinkLess/benchmarks/).
+The Habits rows replay answers recorded from a real LLM, so every local answer could be checked. The method and every number: [Habits](https://inboxpraveen.github.io/ThinkLess/habits/#results), [support agent](https://inboxpraveen.github.io/ThinkLess/benchmarks/).
 
-## When it is not the right tool
+## Can you trust it in production?
 
-- **Your LLM mostly writes.** Replies, summaries and code stay with the LLM.
-- **One call both decides and writes.** Split out the decision first. A prompt that returns several decisions as JSON is fine.
-- **You make a few dozen calls a day.** It needs several hundred calls of the same question to learn from, and often a few thousand.
-- **You need it to be more correct than your LLM.** It learns to agree with your LLM, including where your LLM is wrong.
+| If | Then |
+|---|---|
+| It isn't sure of an answer | Your LLM answers, as it does today |
+| It hits an error of its own | Your request goes to your LLM as you sent it |
+| Your prompt, options or model change | Your LLM answers until the new version has been learned and tested |
+| Your messages change over time | 5% of its answers are still checked by your LLM. If they stop matching, your LLM gets the question back |
+| Someone asks why the app did that | Every decision is on record: who made it, how sure they were, how long it took and what it cost |
+| You want it gone | Set `THINKLESS_HABITS_MODE=off`, or remove the line |
 
-## Want to set the decisions up yourself?
+A question has to pass twice before its first local answer: on past calls it was not trained on, and then on 394 new ones. The 97% is a 95% lower confidence bound, and it covers the answers ThinkLess is sure enough to give. [Can you trust it?](https://inboxpraveen.github.io/ThinkLess/trust/) says what has been tested and what hasn't, and [Habits in production](https://inboxpraveen.github.io/ThinkLess/guides/habits-production/) has the rollout steps.
 
-You can also write the questions down and choose what answers them. This suits apps with no traffic yet, plain business rules, and data that may not leave your network. This example uses a small local model (`pip install "thinkless[local]"`):
+ThinkLess is in beta. Keep refunds, payments and access rights behind ordinary code, whatever model read the message.
+
+## Write the questions yourself
+
+This suits a new app, plain business rules, and data that may not leave your network. The example uses a small local model (`pip install "thinkless[local]"`):
 
 ```python
 from thinkless import Choice, Engine
@@ -138,9 +150,7 @@ team = engine.decide(
 print(team.value, team.confidence, team.provider)
 ```
 
-When no rule or model is sure, the question can go to an LLM, to a person, or to the code you have today. [Getting started](https://inboxpraveen.github.io/ThinkLess/getting-started/) walks through it, and [Providers](https://inboxpraveen.github.io/ThinkLess/guides/providers/) lists the models you can use.
-
-Either way, you can look up every decision later: who made it, how sure they were, how long it took and what it cost.
+When no rule or model is sure, the question can go to an LLM, to a person, or to the code you have today. A message can also ask for [several things at once](https://inboxpraveen.github.io/ThinkLess/concepts/questions/#multichoice), and a [cache](https://inboxpraveen.github.io/ThinkLess/guides/production/#answer-repeats-from-a-cache) saves you from paying twice for the same one. [Getting started](https://inboxpraveen.github.io/ThinkLess/getting-started/) walks through it.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/inboxpraveen/ThinkLess/main/docs/assets/trace-viewer.png" alt="The ThinkLess trace viewer: for one support ticket, six decisions answered by rules and small models in 126 ms, then a single LLM call that writes the reply" width="100%">
@@ -151,19 +161,14 @@ Either way, you can look up every decision later: who made it, how sure they wer
 - **LLM clients:** OpenAI, Anthropic, Gemini, Amazon Bedrock, and anything that speaks the OpenAI API, such as OpenRouter, Groq, Ollama and vLLM. (Gemini, Bedrock and the Anthropic SDK are tested against recorded or simulated responses so far.)
 - **Frameworks:** LangChain, [LangGraph](https://inboxpraveen.github.io/ThinkLess/integrations/langgraph/), the [OpenAI Agents SDK](https://inboxpraveen.github.io/ThinkLess/integrations/openai-agents/), and [CrewAI, LlamaIndex, Pydantic AI or your own loop](https://inboxpraveen.github.io/ThinkLess/integrations/any-framework/).
 - **Other languages:** point your app at `thinkless habits proxy`, or share decisions over [HTTP or MCP](https://inboxpraveen.github.io/ThinkLess/guides/serving/).
+- **Python** 3.10 to 3.13 on Linux, macOS and Windows.
 
-## Learn more
+## Sponsor and contribute
 
-- [Habits](https://inboxpraveen.github.io/ThinkLess/habits/): add it to an app you already run
-- [Lowering your LLM bill](https://inboxpraveen.github.io/ThinkLess/use-cases/lower-llm-costs/): where the money goes, and how the options compare
-- [Shadow mode](https://inboxpraveen.github.io/ThinkLess/guides/shadow-mode/): compare it with your current setup without changing anything
-- [Production](https://inboxpraveen.github.io/ThinkLess/guides/production/): limits, failures and monitoring
-- [FAQ](https://inboxpraveen.github.io/ThinkLess/faq/) and [roadmap](https://inboxpraveen.github.io/ThinkLess/roadmap/)
+ThinkLess is free, with no paid version, and it sends no usage data to anyone. One person maintains it. If it saves your team money, or you rely on it, please consider [sponsoring it](https://github.com/sponsors/inboxpraveen). It helps with the parts that cost money and time: benchmarks on paid models, live tests against more providers, and the [roadmap](https://inboxpraveen.github.io/ThinkLess/roadmap/).
 
-## Contributing
+Trying it on your own traffic helps just as much. Tell us how it went, good or bad, in [Discussions](https://github.com/inboxpraveen/ThinkLess/discussions). To send a fix or an example, start with [CONTRIBUTING.md](https://github.com/inboxpraveen/ThinkLess/blob/main/CONTRIBUTING.md).
 
-ThinkLess is in beta. If you try it on your own traffic, tell us how it went, good or bad, in [Discussions](https://github.com/inboxpraveen/ThinkLess/discussions). To send a fix or an example, start with [CONTRIBUTING.md](https://github.com/inboxpraveen/ThinkLess/blob/main/CONTRIBUTING.md). If it saves your team money, you can [sponsor its development](https://github.com/sponsors/inboxpraveen).
-
-ThinkLess builds on [Jev and the System One API](https://typesafe.ai), [GLiNER2](https://github.com/fastino-ai/GLiNER2), [Laya](https://github.com/NandhaKishorM/laya), [Qwen](https://github.com/QwenLM), [Banking77](https://github.com/PolyAI-LDN/task-specific-datasets) and [earlier research](https://inboxpraveen.github.io/ThinkLess/habits/#compared-with-a-cache-and-prior-work). It is not related to the paper [Thinkless: LLM Learns When to Think](https://github.com/VainF/Thinkless).
+ThinkLess builds on [Jev and the System One API](https://typesafe.ai), [GLiNER2](https://github.com/fastino-ai/GLiNER2), [Laya](https://github.com/NandhaKishorM/laya), [Qwen](https://github.com/QwenLM), [Banking77](https://github.com/PolyAI-LDN/task-specific-datasets) and [earlier research](https://inboxpraveen.github.io/ThinkLess/habits-details/#prior-work). It is not related to the paper [Thinkless: LLM Learns When to Think](https://github.com/VainF/Thinkless).
 
 [Apache License 2.0](https://github.com/inboxpraveen/ThinkLess/blob/main/LICENSE) | [How to cite](https://github.com/inboxpraveen/ThinkLess/blob/main/CITATION.cff)

@@ -4,6 +4,8 @@ description: "What to set up before ThinkLess handles real traffic: limits, time
 
 # Running ThinkLess in production
 
+This page is about an [Engine](../getting-started.md#write-the-questions-yourself), where you wrote the questions yourself. If you wrapped your LLM client, read [Habits in production](habits-production.md).
+
 What works in a demo meets bad inputs, busy hours and providers that go down. This page goes through what to set up before that happens, roughly in the order the problems tend to appear.
 
 If you only have a few minutes, read [Before launch](#before-launch) and [Limits](#limits) first.
@@ -38,7 +40,7 @@ Hosted providers are asked once per input. Pass `concurrency=8`, or whatever you
 
 **Serve one engine to many agents.** `thinkless serve` puts an engine behind HTTP, with a System One compatible endpoint, and `thinkless mcp` exposes its questions as MCP tools; see [serving](serving.md).
 
-**Bound the length of what you send to a local model.** The memory of an encoder grows with the square of its input. `GLiNER` reads the first 2,048 tokens by default (`max_tokens=`) and marks the attempt `truncated` in the trace. Split longer documents yourself if the answer can be anywhere in them.
+**Bound the length of what you send to a model.** The memory of an encoder grows with the square of its input, so `GLiNER` reads the first 2,048 tokens by default (`max_tokens=`). An LLM is sent at most 100,000 characters of one input (`max_input_chars=`). Both set `decision.truncated`. If the answer can be anywhere in a long document, see [very long inputs](#very-long-inputs).
 
 **Pin versions.** The local extras accept `transformers` 4 and 5, and Laya after 0.4.22 needs 5, so lock the versions you tested. Model weights on the Hugging Face Hub can change under a moving revision; pin revisions for reproducible behavior.
 
@@ -83,6 +85,69 @@ For a capped call to direct OpenAI, Anthropic, or hosted System One, configure a
 
 A rolling budget reopens when that call leaves its window. For a lifetime budget, work out the charge and set a new budget with what remains. Calls without a budget keep running.
 
+## Difficult inputs
+
+Real messages are messier than examples. They are empty, enormous, half in another encoding, or they ask for three things at once.
+
+### Several requests in one message
+
+Ask with a [`MultiChoice`](../concepts/questions.md#multichoice), which returns every label that applies. A `Choice` can only return one and silently drops the rest.
+
+### Very long inputs
+
+Ask about the parts, and combine the answers in a way that fits the question. For "is it mentioned anywhere", one confident yes is enough, and an unsure part means you can't say no:
+
+```python
+from thinkless import YesNo
+
+PENALTY = YesNo("Does this text mention a penalty for late payment?", name="penalty")
+
+
+def parts(text: str, size: int = 8000, overlap: int = 400) -> list[str]:
+    """Pieces that overlap, so a sentence on a boundary is whole in one of them."""
+    return [text[i : i + size] for i in range(0, max(len(text) - overlap, 1), size - overlap)]
+
+
+answers = [found["penalty"] for found in engine.decide_batch(parts(contract), [PENALTY])]
+if any(a.is_(True) for a in answers):
+    print("mentioned")
+elif all(a.is_(False) for a in answers):
+    print("not mentioned")
+else:
+    print("not sure, let someone look")
+```
+
+### Empty and garbled text
+
+Broken characters, bytes and objects that contain themselves are cleaned before any provider sees them, so one bad message doesn't fail a batch. What a blank message *means* is up to you, and a rule settles it for free:
+
+```python
+@rules.rule("topic")
+def blank(message):
+    return "other" if not message.strip() else None
+```
+
+For the rest, a threshold does the work. Small models are usually unsure about text that makes no sense, and an unsure answer is never acted on.
+
+## Answer repeats from a cache
+
+"Thanks", "where is my order", a webhook sent twice, a job that runs again: real traffic repeats itself. With a cache, each provider is asked once about an input, and the same questions about the same input are then answered from memory, for free:
+
+```python
+from thinkless import DecisionCache, Engine
+
+engine = Engine(providers, llm=llm, cache=DecisionCache(max_entries=10_000, ttl_s=3600))
+print(engine.cache.stats())     # {'entries': 0, 'hits': 0, 'misses': 0}
+```
+
+- **Only exact repeats count.** The key is a hash of the input, the questions, the provider and its settings. "Similar" messages are not mixed up.
+- **Only complete answers are kept,** not errors, cut-off replies or answers that weren't an option.
+- **Requests that arrive together share one call.**
+- **Cached answers still work** while the provider is down or the budget is used up. `decision.cached` says that an answer came from the cache.
+- **Choose `ttl_s` to fit your data.** An answer may be served for that long after the facts behind it have changed.
+
+It lives in the memory of one process, at about 3 KB per entry, and a hit takes a fraction of a millisecond. Rules are never cached, because they are cheap and may look at more than the input.
+
 ## Observability
 
 **Keep the JSONL audit trail.** It records which plane made every decision, with confidences and thresholds, which is what you need when someone asks why the agent did something. `JSONLSink` writes one file per run, which is easy to read and fine for a few runs a second. A busy service should use `RollingJSONLSink("traces/", max_files=20)`: it puts many runs in one file and deletes the oldest files past `max_files`. Allow at least two files for each worker process. The `thinkless trace` commands read both.
@@ -105,7 +170,7 @@ The LLM share includes attempted calls that failed and excludes providers skippe
 thinkless trace export traces/2026-10 --out to_label.jsonl --status uncertain --limit 500
 ```
 
-Both need traces written with content capture on, at least for a sample.
+The export needs traces written with content capture on, at least for a sample. `trace drift` works without it.
 
 **Log through the `thinkless` logger.** The library never configures logging itself. `thinkless.configure_logging(json_format=True)` emits one JSON object per line for log shippers.
 
@@ -121,6 +186,7 @@ Start from these settings and change them when your own measurements say so:
 | `thinkless serve --max-concurrency` | 64 | Requests mostly wait on hosted models (raise), or memory is tight (lower) |
 | `thinkless serve --max-queue` | 512 | Callers would rather get a 503 early than wait (lower) |
 | `Habits(retention_days=)` | keep all | Set it: the call log holds every request and response |
+| `Engine(cache=)` | none | Set it when messages repeat |
 | `RollingJSONLSink(max_files=)` | keep all | Set it to bound the disk |
 
 `python benchmarks/load.py` measures what ThinkLess itself adds under load, on your machine and without any model: the overhead of a decision, concurrent async calls, a provider that hangs, one that is down, and trace writing.

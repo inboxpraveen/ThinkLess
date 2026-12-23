@@ -12,6 +12,8 @@ Most of those rows are easy. A small local model can label them, and tell you wh
 
 ## Label a batch
 
+A one-off job has no history to learn from, so write the question down and let a local model answer (`pip install "thinkless[gliner]"`):
+
 ```python
 from thinkless import Choice, Engine
 from thinkless.providers import GLiNER
@@ -69,7 +71,13 @@ answers = engine.decide_batch(reviews, [TOPIC], concurrency=8)
 
 Once the five dollars are gone, the remaining hard rows come back marked as uncertain and the job still finishes.
 
-We tried this on 500 questions from Banking77, a public set of bank customers' messages with 77 categories. GLiNER, then Laya, then an LLM was as accurate as the LLM alone or slightly better, and only a quarter of the questions reached the LLM. The [benchmarks](../benchmarks.md) page has the numbers for each model.
+We tried this on 500 questions from Banking77, a public set of bank customers' messages with 77 categories. GLiNER, then Laya, then an LLM was as accurate as the LLM alone, and only a quarter of the questions reached the LLM. The [benchmarks](../benchmarks.md) page has the numbers for each model.
+
+## If the job runs every day
+
+When new rows keep arriving and an LLM labels them today, [Habits](../habits.md) can learn from its answers instead. Wrap the client your script uses, and the easy rows stop reaching the LLM once they have proven themselves.
+
+Rows that repeat word for word don't need asking twice either. `Engine(cache=DecisionCache())` [remembers them](../guides/production.md#answer-repeats-from-a-cache).
 
 ## Check it on a sample first
 

@@ -7,8 +7,10 @@ description: "Faster guardrails, specialist routing and tool checks for the Open
 A guardrail in the OpenAI Agents SDK is usually a second agent, which means a second LLM call before your agent can start. ThinkLess can do that check with a rule or a classifier, pick the right specialist without a triage call, and stop a tool from running outside your policy.
 
 ```bash
-pip install "thinkless[openai-agents]"
+pip install "thinkless[openai-agents,laya]"   # the adapter, and Laya for the examples
 ```
+
+If you want to change nothing but the client, wrap it with [Habits](../habits.md) instead.
 
 The adapter lives in `thinkless.integrations.openai_agents` and returns the SDK's own objects: an `InputGuardrail`, a `ToolInputGuardrail` and plain `Agent` instances. Runs, handoffs, sessions and SDK tracing work as before.
 
@@ -23,6 +25,7 @@ from agents import Agent, InputGuardrailTripwireTriggered, Runner
 
 from thinkless import Engine, YesNo
 from thinkless.integrations.openai_agents import input_guardrail
+from thinkless.llm import from_spec
 from thinkless.providers import Laya, LLMDecider, Rules
 
 INJECTION = YesNo(
@@ -31,6 +34,7 @@ INJECTION = YesNo(
 
 rules = Rules()
 rules.match("injection", r"\b(ignore|disregard) (all |any )?(previous|prior) instructions\b", True)
+llm = from_spec("openrouter:qwen/qwen3.7-flash", reasoning="off")   # any LLM you use
 engine = Engine([rules, Laya(), LLMDecider(llm)])
 
 agent = Agent(
@@ -39,10 +43,14 @@ agent = Agent(
     input_guardrails=[input_guardrail(engine, INJECTION)],
 )
 
-try:
-    result = await Runner.run(agent, message)
-except InputGuardrailTripwireTriggered as blocked:
-    info = blocked.guardrail_result.output.output_info   # the decision summary
+
+async def reply(message: str) -> str:
+    try:
+        result = await Runner.run(agent, message)
+    except InputGuardrailTripwireTriggered as blocked:
+        print(blocked.guardrail_result.output.output_info)   # the decision summary
+        return "I can't help with that."
+    return str(result.final_output)
 ```
 
 The guardrail trips only when the decision is accepted with the tripping answer (`trip_when=True` by default). An uncertain decision does not trip it, so give the engine an LLM decider as its last provider when every input needs a verdict.
@@ -101,14 +109,17 @@ from thinkless.integrations.openai_agents import route_agent
 
 triage = Agent(name="triage", instructions="...", handoffs=[billing, tracking])
 
-agent = await route_agent(
-    engine,
-    message,
-    INTENT,
-    {"refund": billing, "order_status": tracking},
-    default=triage,   # unclear requests still go through triage
-)
-result = await Runner.run(agent, message)
+
+async def reply(message: str) -> str:
+    agent = await route_agent(
+        engine,
+        message,
+        INTENT,
+        {"refund": billing, "order_status": tracking},
+        default=triage,   # unclear requests still go through triage
+    )
+    result = await Runner.run(agent, message)
+    return str(result.final_output)
 ```
 
 Unclear requests still start at `triage`, with its handoffs intact. In the example, three of five requests skip the triage call entirely.

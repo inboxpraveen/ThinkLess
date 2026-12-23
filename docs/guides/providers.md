@@ -53,7 +53,7 @@ gliner = GLiNER("fastino/gliner2.5-base-v1", device="auto")
 | Checkpoints | `gliner2.5-small-v1` (74M), `gliner2.5-base-v1` (0.2B, default), `gliner2.5-multi-v1` (0.3B, multilingual) |
 | Measured latency | 16 ms per classification and 38 ms per extraction on an RTX 5060 laptop GPU; about 85 ms each on CPU |
 
-GLiNER scores every option independently; ThinkLess normalizes the scores into a distribution. All choice questions of one call share a forward pass, as do all extract questions. It reads the first 2,048 tokens of an input, about 9,000 characters of English, because memory grows with the square of the length; `max_tokens=` changes that and `None` removes it. On Banking77 (77 intents) it was the most accurate provider in our [benchmarks](../benchmarks.md), ahead of a 1.7B LLM.
+GLiNER scores every option independently; ThinkLess normalizes the scores into a distribution. All choice questions of one call share a forward pass, as do all extract questions. It reads the first 2,048 tokens of an input, about 9,000 characters of English, because memory grows with the square of the length; `max_tokens=` changes that and `None` removes it. On Banking77 (77 intents) it was the most accurate local model in our [benchmarks](../benchmarks.md), ahead of a 1.7B LLM.
 
 ## Laya
 
@@ -155,10 +155,16 @@ Any `LLM` answering questions through a prompt, the way most agents make decisio
 from thinkless.llm import AnthropicLLM
 from thinkless.providers import LLMDecider
 
-decider = LLMDecider(AnthropicLLM("claude-haiku-4-5"))
+decider = LLMDecider(AnthropicLLM("claude-haiku-5-5"))
 ```
 
-It answers every kind, including `Extract`, in one prompt per batch, and parses the reply leniently (code fences, trailing commas, label case and spacing). Invalid answers become abstentions. Its answers carry no probabilities, so the engine treats them as uncalibrated: accepted as the last word of a cascade by default.
+It answers every kind of question, including `Extract`, in one prompt per batch. Its answers carry no probabilities, so the engine treats them as uncalibrated: accepted as the last word of a cascade by default.
+
+Because an LLM's word is taken as final, the reply is read strictly. Harmless differences are accepted: code fences, trailing commas, label case and spacing. A reply that names two labels, contradicts itself, or answers with something that isn't an option doesn't count. The questions it left open are asked once more, and only those, before they are handed on as unanswered.
+
+**Long inputs.** `max_input_chars` (100,000 by default, about 25,000 tokens of English) limits how much of one input is sent. A longer text keeps its beginning and end, and the decision has `truncated=True`. For a document where the answer can be anywhere, [ask about its parts](production.md#very-long-inputs) instead. `None` removes the limit.
+
+**A cheaper prompt for long lists.** With `LLMDecider(llm, questions_first=True)` the questions come before the input. Providers that cache repeated prompt beginnings then bill most of the question text at a lower price. On our tasks with 60 to 150 options this cost 27 to 36% less with Qwen 3.7 Flash, and accuracy stayed the same or went up slightly. On short prompts it changed nothing, because they are too short to be cached. It is off by default, so that your answers don't shift when you upgrade.
 
 ### Confidence from token log probabilities
 

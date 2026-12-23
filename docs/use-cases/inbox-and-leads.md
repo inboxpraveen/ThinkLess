@@ -74,7 +74,7 @@ from thinkless import habits
 client = habits.wrap(OpenAI())
 ```
 
-If your automation isn't written in Python, the [proxy](../habits.md#2-put-habits-under-the-client) does the same for anything that lets you change the OpenAI base URL.
+If your automation isn't written in Python, the [proxy](../habits.md#2-wrap-your-client) does the same for anything that lets you change the OpenAI base URL.
 
 ## The same pattern, other piles of text
 

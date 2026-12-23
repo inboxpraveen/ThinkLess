@@ -24,7 +24,7 @@ You probably have this problem, even if nobody has complained yet, when a few of
 - Your prompts contain phrases like "classify", "choose one of", "yes or no", "rate from 1 to 5" or "respond only with JSON".
 - One user message sets off several LLM calls before anyone sees a reply.
 - The same prompt runs hundreds of times a day with a different message pasted in.
-- You moved to a cheaper model to control the bill and worry about quality.
+- You moved to a cheaper model to control the bill, and now you worry about quality.
 - Your app slows down, or stops, when your LLM provider does.
 - Someone asked "why did the bot do that?" and nobody could say.
 
@@ -73,11 +73,20 @@ The same idea fits anywhere the list of answers is short: choosing a help articl
 
 ## Two ways to use it
 
-**Let it learn from your app.** Add one line to the LLM client you already have. ThinkLess watches the calls, learns the repeated ones from your LLM's own answers, and takes one over only after it has shown that it agrees. This is called [Habits](../habits.md), and it is the place to start if your app is already running.
+**Habits: let it learn from your app.** Add one line to the LLM client you already have. ThinkLess watches the calls, learns the repeated ones from your LLM's own answers, and starts answering only after it has shown that it agrees. Start with [Habits](../habits.md) if your app is already running.
 
-**Set it up yourself.** Write down the question and the possible answers, then choose what should answer: a rule, a small model on your machine, or an LLM as the backup. This works from the first call, with no history to learn from. Start with [Getting started](../getting-started.md).
+**Engine: set it up yourself.** Write down the question and the possible answers, then choose what should answer: a rule, a small model on your machine, or an LLM as the backup. This works from the first call, with no history to learn from. Start with [Getting started](../getting-started.md#write-the-questions-yourself).
 
 You can begin with the first and move to the second later, one decision at a time.
+
+| Situation | Usually |
+|---|---|
+| A running support bot, agent or inbox automation | Habits |
+| A new app with no traffic | Engine |
+| Labeling a table once | Engine |
+| Moderation and safety checks | Engine, with rules and models made for the job |
+| Business rules that must hold every time | Engine, with a rule |
+| Data that may not leave your network | Engine, with rules and local models |
 
 ## When to skip it
 
