@@ -17,7 +17,7 @@ Fewer wrong answers from messy input, fewer paid calls, and documentation that s
 
 ### Changed
 
-- **LLM replies are read strictly.** An LLM usually has the last word, so a misread reply was a silent wrong decision. A reply that could mean two things now means neither. Drafts, reasoning, repeated keys, answers that are taken back and examples a model adds after its answer no longer count.
+- **LLM replies are read strictly.** An LLM usually has the last word, so a misread reply was a silent wrong decision. Drafts, reasoning, repeated keys, answers that are taken back and labels that could mean two options no longer count. When a model answers a question twice, its last answer does.
 - **Habits answers only calls like the ones it learned.** A request option it has not seen, an extra instruction, a much longer message or unfamiliar wording sends the call to your LLM. On our replay of 13,083 bank messages the savings and agreement stayed the same.
 - A prompt without any line that repeats is no longer taken for one site.
 - Inputs with broken emoji, NUL bytes, circular or very deep data, or values that cannot be written as JSON are cleaned and decided. They used to raise.

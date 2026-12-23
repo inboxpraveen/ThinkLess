@@ -160,7 +160,7 @@ decider = LLMDecider(AnthropicLLM("claude-haiku-5-5"))
 
 It answers every kind of question, including `Extract`, in one prompt per batch. Its answers carry no probabilities, so the engine treats them as uncalibrated: accepted as the last word of a cascade by default.
 
-Because an LLM's word is taken as final, the reply is read strictly. Harmless differences are accepted: code fences, trailing commas, label case and spacing. A reply that names two labels, contradicts itself, or answers with something that isn't an option doesn't count. The questions it left open are asked once more, and only those, before they are handed on as unanswered.
+Because an LLM's word is taken as final, the reply is read strictly. Harmless differences are accepted: code fences, trailing commas, label case and spacing. An answer that names two labels, or something that isn't an option, doesn't count, and what the model tried out while it was reasoning doesn't either. When a model answers the same question twice, its last answer counts. A question without a usable answer comes back `abstained`. Only when the reply was cut off at the token limit are the missing questions asked once more, with more room.
 
 **Long inputs.** `max_input_chars` (100,000 by default, about 25,000 tokens of English) limits how much of one input is sent. A longer text keeps its beginning and end, and the decision has `truncated=True`. For a document where the answer can be anywhere, [ask about its parts](production.md#very-long-inputs) instead. `None` removes the limit.
 
