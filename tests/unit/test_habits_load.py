@@ -44,6 +44,12 @@ def test_matching_an_extract_does_not_slow_down_with_the_input() -> None:
 
 def test_long_requests_are_matched_once_and_off_the_event_loop(tmp_path, monkeypatch) -> None:
     habits = _learned(tmp_path)
+    plan = load_plan(tmp_path)
+    assert plan is not None
+    for entry in plan["sites"].values():  # as if the site had learned from long calls
+        entry["seen"].update(chars=10**7, size=10**7)
+    save_plan(plan, tmp_path)
+    habits._refresh_plan(force=True)
     threads: list[str] = []
     read_lines = runtime_module.call_lines
 
@@ -78,6 +84,19 @@ def test_long_requests_are_matched_once_and_off_the_event_loop(tmp_path, monkeyp
     assert loop_thread not in threads
     assert len(writers) == 2
     assert loop_thread not in writers
+    habits.close()
+
+
+def test_a_request_far_longer_than_any_learned_is_not_read_line_by_line(
+    tmp_path, monkeypatch
+) -> None:
+    habits = _learned(tmp_path)
+    read = []
+    monkeypatch.setattr(runtime_module, "call_lines", read.append)
+    with client_for(habits, FakeLLM()) as client:
+        body = request_body("where is it\n" * 50_000)
+        assert client.post("/chat/completions", json=body).status_code == 200
+    assert not read
     habits.close()
 
 

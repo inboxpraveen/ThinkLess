@@ -219,12 +219,14 @@ def reset_plan(directory: Path, *, calls: bool) -> None:
         if models.exists():
             shutil.rmtree(models)
         records = directory / "calls"
-        if calls and records.exists():
+        for folder in (records, directory / "chains") if calls else ():
+            if not folder.exists():
+                continue
             # Rotate first so deletion cannot swallow a new worker's append.
             retired = directory / f".reset-calls-{uuid.uuid4().hex}"
             for attempt in range(PLAN_REPLACE_TRIES):
                 try:
-                    records.rename(retired)
+                    folder.rename(retired)
                     break
                 except PermissionError:
                     if attempt == PLAN_REPLACE_TRIES - 1:
@@ -251,6 +253,8 @@ class LearnOptions:
             this many days are read. ``None`` reads them all.
         max_observations: At most this many of the most recent calls are
             read, newest files first.
+        max_read_chars: At most this much prompt text is read, newest calls
+            first, which bounds the memory of a run on long inputs.
         confirm_calls: New calls a student on probation is tested on before
             it answers any. ``None`` uses the size of the gate's first test
             (394 at the default target and confidence); ``0`` skips probation,
@@ -266,6 +270,7 @@ class LearnOptions:
     max_text_chars: int = 6_000_000
     window_days: int | None = 30
     max_observations: int = 50000
+    max_read_chars: int = 100_000_000
     confirm_calls: int | None = None
     seed: int = 0
 
@@ -353,6 +358,7 @@ def _entry(site: SiteProfile) -> dict[str, Any]:
         "fields": _field_specs(site),
         "questions": [q.spec() for q in site.questions()],
         "response": site.response_template(),
+        "seen": site.seen(),
     }
 
 
@@ -379,7 +385,7 @@ def _evidence(
     found.update(
         accepted=gate.accepted,
         agreed=gate.agreed,
-        coverage=round(gate.coverage, 4),
+        coverage=round(gate.accepted / len(agreed), 4),
         agreement=round(gate.agreement, 4),
         lower_bound=round(gate.lower_bound, 4),
     )
@@ -463,7 +469,14 @@ def _train_and_gate(
         recent = [i for i, o in enumerate(answered) if (o.ts or "") > suspended_at]
         scores = [scores[i] for i in recent]
         agreed = [agreed[i] for i in recent]
-    gate = select_threshold(scores, agreed, target=options.target, confidence=options.confidence)
+    # A score of 0 marks an input unlike the training calls. No threshold admits those.
+    rated = [i for i, score in enumerate(scores) if score > 0]
+    gate = select_threshold(
+        [scores[i] for i in rated],
+        [agreed[i] for i in rated],
+        target=options.target,
+        confidence=options.confidence,
+    )
     # Workers can miss an intervening reset, so a published name is never reused.
     stem = f"{site.id}-{uuid.uuid4().hex}"
     model.save(root / "models" / stem)
@@ -521,7 +534,9 @@ def _confirm(
         if agreement is not None:
             outcomes.append(agreement)
     needed = confirmation_size(options)
-    kept = ("student", "threshold", "evidence", "probation_since", "trained_on", "learned_at")
+    kept = ["student", "threshold", "evidence", "probation_since", "trained_on", "learned_at"]
+    if before.get("seen"):  # it describes the calls this student learned from
+        kept.append("seen")
     if len(outcomes) < needed:
         for key in kept:
             entry[key] = before.get(key)
@@ -585,7 +600,14 @@ def learn_sites(
     for site in sites:
         if cancel is not None and cancel.is_set():
             raise LearningCancelledError("learning was stopped")
-        entry = _entry(site)
+        before = earlier.get(site.id) or {}
+        try:
+            entry = _entry(site)
+        except Exception:  # one odd site must not keep the others from learning
+            logger.exception("could not describe site %s", site.id)
+            if before:
+                entries[site.id] = dict(before)
+            continue
         entries[site.id] = entry
         entry.update(status="llm", threshold=None, evidence={"calls": 0})
         if site.verdict == "generation":
@@ -598,7 +620,10 @@ def learn_sites(
                 "split the call to answer the decisions locally"
             )
             continue
-        before = earlier.get(site.id) or {}
+        unanswerable = site.unanswerable()
+        if unanswerable:
+            entry["reason"] = unanswerable
+            continue
         # A plan must never advertise a stricter target while grandfathering
         # a student that qualified under the old one. Keep suspensions.
         if stricter and before.get("status") in ("active", "probation"):
@@ -606,7 +631,13 @@ def learn_sites(
         on_probation = before.get("status") == "probation" and before.get("student")
         if on_probation and _confirm(site, entry, before, options):
             continue
-        _train_and_gate(site, entry, before, root, options, cancel)
+        try:
+            _train_and_gate(site, entry, before, root, options, cancel)
+        except LearningCancelledError:
+            raise
+        except Exception as exc:
+            logger.exception("could not train a student for site %s", site.id)
+            entry.update(status="learning", reason=f"training failed: {type(exc).__name__}: {exc}")
         if entry["status"] == "active" and not _serving(before) and confirmation_size(options):
             # Passing on past calls earns a trial, not the site: the student is
             # scored in shadow on new calls, still answered by the LLM, and
@@ -628,6 +659,7 @@ def learn_sites(
             waiting = entry.get("reason")
             for key in ("status", "threshold", "student", "evidence", "activated_at"):
                 entry[key] = before.get(key)
+            entry["seen"] = before.get("seen") or entry["seen"]
             entry["reason"] = before.get("reason")
             entry["candidate"] = waiting
     return {
@@ -659,8 +691,13 @@ def save_plan(plan: Mapping[str, Any], directory: str | Path) -> Path:
     handle, name = tempfile.mkstemp(dir=path.parent, prefix=".plan-", suffix=".tmp")
     tmp = Path(name)
     try:
+        text = json.dumps(plan, indent=2, ensure_ascii=False)
+        try:
+            text.encode("utf-8")
+        except UnicodeEncodeError:  # half of an emoji in a prompt: keep it as an escape
+            text = json.dumps(plan, indent=2)
         with os.fdopen(handle, "w", encoding="utf-8") as out:
-            out.write(json.dumps(plan, indent=2, ensure_ascii=False))
+            out.write(text)
             out.flush()
             os.fsync(out.fileno())
         for attempt in range(PLAN_REPLACE_TRIES):
@@ -705,13 +742,35 @@ def _keep_suspensions(
             entry["reason"] = now.get("reason") or entry.get("reason")
 
 
+def _set_aside(root: Path, reason: Exception) -> None:
+    """Move a damaged plan out of the way, so that learning can write a new one."""
+    path = root / "plan.json"
+    kept = root / f"plan.damaged-{datetime.now(timezone.utc):%Y%m%dT%H%M%S}.json"
+    logger.warning("%s; it is kept as %s and learning starts over", reason, kept.name)
+    with plan_lock(root):
+        path.replace(kept)
+
+
 def load_plan(directory: str | Path) -> dict[str, Any] | None:
+    """The plan in a Habits directory, or ``None`` when there is none.
+
+    Raises:
+        ValueError: If the file is damaged. The next learning run replaces it.
+    """
     path = Path(directory) / "plan.json"
     try:
         raw = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         return None
-    data: dict[str, Any] = json.loads(raw)
+    try:
+        data: dict[str, Any] = json.loads(raw)
+        entries = data.get("sites", {}).values()
+        if not all({"id", "base"} <= entry.keys() for entry in entries):
+            raise ValueError("a site without an id")
+    except (ValueError, AttributeError, RecursionError) as exc:
+        raise ValueError(
+            f"{path} is damaged ({exc}); run thinkless habits learn to build a new plan"
+        ) from exc
     if data.get("schema") == "thinkless-habits-plan/1":
         # Old named sites pooled different contracts. Anonymous sites already
         # incorporated the contract in their identity and can continue serving.
@@ -779,6 +838,7 @@ def read_window(
 ) -> list[Observation]:
     """The calls a learning run reads: the newest, within the window and the cap."""
     observations: list[Observation] = []
+    room = options.max_read_chars
     if calls is not None:
         # User exports need not have timestamps. Preserve the supplied order.
         for path in reversed(list(iter_files(calls))):
@@ -790,15 +850,27 @@ def read_window(
     # applying the cap also puts probation calls in time order.
     files = _recent_files(root / "calls", options.window_days)
     for _, day in groupby(reversed(files), key=lambda path: path.name[:10]):
-        newest = heapq.nlargest(
-            options.max_observations - len(observations),
-            enumerate(read_calls(sorted(day))),
-            key=lambda pair: (str(pair[1].ts or ""), pair[0]),
+        newest, used = _newest(
+            read_calls(sorted(day)), options.max_observations - len(observations), room
         )
-        observations[:0] = [o for _, o in reversed(newest)]
-        if len(observations) == options.max_observations:
+        observations[:0] = newest
+        room -= used
+        if len(observations) == options.max_observations or room <= 0:
             break
     return observations
+
+
+def _newest(calls: Iterable[Observation], most: int, room: int) -> tuple[list[Observation], int]:
+    """The newest of one day's calls in time order, at most this many and this much text."""
+    heap: list[tuple[str, int, int, Observation]] = []
+    used = 0
+    for position, observation in enumerate(calls):
+        size = sum(len(m.text) for m in observation.call.messages)
+        heapq.heappush(heap, (str(observation.ts or ""), position, size, observation))
+        used += size
+        while len(heap) > most or (used > room and len(heap) > 1):
+            used -= heapq.heappop(heap)[2]
+    return [item[3] for item in sorted(heap, key=lambda item: item[:2])], used
 
 
 def learn(
@@ -827,7 +899,11 @@ def learn(
         if cancel is not None and cancel.is_set():
             raise LearningCancelledError("learning was stopped")
         started = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
-        previous = load_plan(root)
+        try:
+            previous = load_plan(root)
+        except ValueError as exc:
+            _set_aside(root, exc)
+            previous = None
         plan = learn_sites(discover(observations), root, options, previous=previous, cancel=cancel)
         # Every worker paces its next background run by this.
         plan["learn_seconds"] = round(time.monotonic() - clock, 1)

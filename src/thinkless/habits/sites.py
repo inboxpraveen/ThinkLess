@@ -22,13 +22,16 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from ..logs import get_logger
 from ..questions import Choice, Extract, Question, Score, YesNo
 from .calls import Observation
+from .features import MAX_CHARS
 from .wire import MISSING, ROOT_FIELD, TEXT_FIELD, TOOLS_FIELD, Call, fingerprint, value_of
 
 __all__ = [
@@ -36,10 +39,13 @@ __all__ = [
     "SiteProfile",
     "base_key",
     "call_lines",
+    "covers",
     "discover",
     "profile_field",
     "variable_text",
 ]
+
+logger = get_logger("habits.sites")
 
 MAX_OPTIONS = 200
 """A field with more distinct answers than this is treated as open text."""
@@ -54,6 +60,10 @@ USER_TEMPLATE_SHARE = 0.8
 dataset's boilerplate can recur in many calls without being part of the prompt template."""
 INSTRUCTION_ROLES = ("system", "developer")
 MIN_TEMPLATE_CALLS = 3
+MAX_OPENINGS = 200
+"""Past this many ways to begin, a site's changing instruction lines count as free text."""
+FREE_SHARE = 0.1
+"""So they do when this share of calls has a line that begins like no other call's."""
 EXAMPLES = 3
 
 
@@ -91,6 +101,83 @@ def variable_text(
             continue
         parts.append(text if role == "user" else f"{role}: {text}")
     return "\n".join(parts)
+
+
+_DIGITS = re.compile(r"\d+")
+
+
+def _opening(text: str) -> str:
+    """How a line begins: "Today is 2026-12-24" and "Today is 2027-01-02" begin alike."""
+    return " ".join(_DIGITS.sub("0", text.lower()).split()[:2])
+
+
+def _changing_instructions(
+    lines: Iterable[tuple[str, str, str]], template: frozenset[str] | set[str]
+) -> list[str]:
+    return [
+        _opening(text)
+        for line_id, role, text in lines
+        if role in INSTRUCTION_ROLES and line_id not in template
+    ]
+
+
+def identified(call: Call, template: Iterable[str]) -> bool:
+    """Whether a call can be told from every other call its application makes.
+
+    Without a line that repeats, all that is left of a plain text call is its
+    model, and "Which team?" and "Translate this" would be one site.
+    """
+    return bool(
+        call.site_name or any(True for _ in template) or call.contract in ("json_schema", "tool")
+    )
+
+
+def _size(call: Call) -> int:
+    return sum(len(message.text) for message in call.messages)
+
+
+def _most_chars(longest: int) -> int:
+    """The longest input a student may answer when the longest it learned from was this."""
+    return max(longest, min(MAX_CHARS, 2 * longest + 200))
+
+
+def may_cover(entry: Mapping[str, Any], call: Call) -> bool:
+    """A first look by size alone: reading the lines of a very long call takes a while."""
+    seen = entry.get("seen")
+    if not isinstance(seen, Mapping):
+        return True
+    return _size(call) <= seen["size"] + _most_chars(seen["chars"]) - seen["chars"]
+
+
+def covers(
+    entry: Mapping[str, Any],
+    call: Call,
+    text: str,
+    lines: Sequence[tuple[str, str, str]] | None = None,
+) -> bool:
+    """Whether the site's student has learned from calls like this one.
+
+    A student was measured on the calls it learned from, and says nothing about
+    others. A call goes to the model when it sets options the site's calls did
+    not have, brings an instruction of a new kind, is a longer conversation, or
+    is much longer than any call seen, in particular when it is too long to be
+    read in full.
+    """
+    template = frozenset(entry["template"])
+    if not identified(call, template):
+        return False
+    changing = _changing_instructions(call_lines(call) if lines is None else lines, template)
+    seen = entry.get("seen")
+    if not isinstance(seen, Mapping):  # a plan from before 0.10: the next learning run adds it
+        return not call.settings and not changing
+    if call.settings not in seen["settings"] or len(call.messages) > seen["messages"]:
+        return False
+    if len(changing) > seen["instructions"]:
+        return False
+    openings = seen["openings"]
+    if openings is not None and not set(changing) <= set(openings):
+        return False
+    return len(text) <= _most_chars(seen["chars"])
 
 
 @dataclass
@@ -236,6 +323,8 @@ def profile_field(
 
     if name == TOOLS_FIELD:
         return FieldProfile(name, "open", counts, unseen, description=description)
+    if enum is not None and len(enum) > MAX_OPTIONS:
+        enum = None  # as with other fields, only the answers seen count
     if enum is not None:
         kind = "constant" if len(set(enum) | present) == 1 else kind_of_closed(set(enum) | present)
         return FieldProfile(name, kind, counts, unseen, description=description, enum=enum)
@@ -342,6 +431,45 @@ class SiteProfile:
             "texts": {label: c.most_common(1)[0][0] for label, c in texts.items()},
         }
 
+    def seen(self) -> dict[str, Any]:
+        """The range of calls the site's answers come from, for :func:`covers`."""
+        calls = [o.call for o in self.answered]
+        settings = Counter(call.settings for call in calls)
+        openings: Counter[str] = Counter()
+        changing = []
+        for call in calls:
+            own = _changing_instructions(call_lines(call), self.template)
+            changing.append(own)
+            openings.update(set(own))
+        alone = sum(any(openings[line] == 1 for line in own) for own in changing)
+        free = len(openings) > MAX_OPENINGS or alone > FREE_SHARE * max(1, len(calls))
+        return {
+            "settings": [s for s, n in settings.most_common(50) if n >= MIN_TEMPLATE_CALLS],
+            "messages": max((len(call.messages) for call in calls), default=0),
+            "chars": max((len(text) for text in self.inputs()), default=0),
+            "size": max((_size(call) for call in calls), default=0),
+            "instructions": max((len(own) for own in changing), default=0),
+            "openings": None if free else sorted(openings),
+        }
+
+    def unanswerable(self) -> str:
+        """Why ThinkLess could answer none of the site's calls, or ``""``."""
+        calls = [o.call for o in self.answered]
+        if not calls:
+            return ""
+        if not identified(calls[-1], self.template):
+            return (
+                "no line of the prompt repeats, so these calls cannot be told from others: "
+                "name the site with the x-thinkless-site header"
+            )
+        if not any(call.answerable for call in calls):
+            return Counter(call.reason for call in calls).most_common(1)[0][0]
+        settings = Counter(call.settings for call in calls)
+        name, count = settings.most_common(1)[0]
+        if count < MIN_TEMPLATE_CALLS <= len(calls):
+            return f"the options {name.partition(':')[0]} have another value in every call"
+        return ""
+
     def questions(self) -> list[Question]:
         """The typed ThinkLess questions this site's decisions correspond to."""
         found: list[Question] = []
@@ -361,8 +489,11 @@ class SiteProfile:
                 levels = sorted({str(value_of(o)) for o in options}, key=float)
                 if len(levels) >= 2:
                     found.append(Score(instructions, levels, name=key))
-            elif len(options) >= 2:
-                found.append(Choice(instructions, [profile.display(o) for o in options], name=key))
+            else:
+                # The answers true and "true" are two labels that read the same.
+                shown = list(dict.fromkeys(profile.display(o) for o in options))
+                if len(shown) >= 2:
+                    found.append(Choice(instructions, shown, name=key))
         if extract:
             found.append(Extract(fields=extract, name="extract"))
         return found
@@ -439,7 +570,11 @@ def discover(observations: Iterable[Observation]) -> list[SiteProfile]:
                 template_lines=lines,
                 observations=cluster,
             )
-            _profile(site)
+            try:
+                _profile(site)
+            except Exception:  # one odd site must not keep the others from learning
+                logger.exception("could not read the answers of site %s", site.id)
+                site.fields.clear()
             sites.append(site)
     sites.sort(key=lambda s: s.calls, reverse=True)
     return sites

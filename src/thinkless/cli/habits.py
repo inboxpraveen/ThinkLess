@@ -386,7 +386,11 @@ def status(
     from ..habits.learn import load_plan
     from ..habits.report import build_report
 
-    plan = load_plan(directory)
+    try:
+        plan = load_plan(directory)
+    except (OSError, ValueError) as exc:
+        err.print(str(exc), markup=False)
+        raise typer.Exit(1) from None
     report = build_report(
         read_calls([directory / "calls"]) if plan else _load(None, directory),
         plan=plan,
@@ -425,7 +429,7 @@ def traffic(
 
     try:
         site_id = set_traffic(directory, site, percent)
-    except KeyError as exc:
+    except (KeyError, ValueError) as exc:
         err.print(str(exc.args[0]), markup=False)
         raise typer.Exit(1) from None
     console.print(

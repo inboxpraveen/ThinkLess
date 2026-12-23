@@ -65,24 +65,28 @@ def agrees(local: Mapping[str, str], llm: Mapping[str, str] | None) -> bool:
     ) <= set(local)
 
 
+MEDIA = "the input holds images, audio or files"
+CUT = ("length", "max_tokens", "model_context_window_exceeded")
+"""Finish reasons, in lower case, of an answer that hit a token limit."""
 TEXT_FIELD = "$text"
 TOOLS_FIELD = "$tools"
 ROOT_FIELD = "$"
 
 _WS = re.compile(r"\s+")
-_TRAILING = re.compile(r"[\s.!?,;:]+$")
 
 
 def fingerprint(value: Any, length: int = 12) -> str:
     """A short stable hash of JSON-like data."""
     data = json.dumps(value, sort_keys=True, ensure_ascii=False, default=str)
-    return hashlib.blake2b(data.encode("utf-8"), digest_size=16).hexdigest()[:length]
+    # Half of an emoji is valid in JSON and not in UTF-8.
+    raw = data.encode("utf-8", "surrogatepass")
+    return hashlib.blake2b(raw, digest_size=16).hexdigest()[:length]
 
 
 def normalize_text(text: str) -> str:
     """Case, spacing and trailing punctuation removed, so "Yes." and "yes" match."""
     text = text.strip().strip("\"'`*").strip()
-    return _TRAILING.sub("", _WS.sub(" ", text)).lower()
+    return _WS.sub(" ", text).rstrip(" .!?,;:").lower()
 
 
 def label_of(value: Any) -> str:
@@ -139,6 +143,8 @@ class Call:
         include_usage: Whether a streamed response should end with usage.
         answerable: Whether ThinkLess may answer this call itself.
         reason: Why not, when ``answerable`` is false.
+        settings: Options that shape the answer and are not in the contract
+            (see :mod:`thinkless.habits.options`).
         site_name: A site name the caller set with the ``x-thinkless-site`` header.
         api: ``chat`` (Chat Completions), ``responses`` (the OpenAI Responses
             API) or ``messages`` (the Anthropic Messages API).
@@ -154,6 +160,7 @@ class Call:
     include_usage: bool = False
     answerable: bool = True
     reason: str = ""
+    settings: str = ""
     site_name: str | None = None
     body: Mapping[str, Any] = field(default_factory=dict, repr=False, compare=False)
     api: str = "chat"
@@ -193,6 +200,9 @@ def _contract(body: Mapping[str, Any]) -> tuple[str, Any, dict[str, Any] | None,
                 schema = function.get("parameters")
                 return "tool", function, schema if isinstance(schema, dict) else None, forced
         return "tool", {"name": forced}, None, forced
+    if not tools and body.get("functions"):  # the old name for tools
+        tools = [{"type": "function", "function": f} for f in body["functions"]]
+        choice = body.get("function_call")
     usable_tools = tools and choice != "none"
     if usable_tools:
         definition = [
@@ -213,6 +223,8 @@ def _contract(body: Mapping[str, Any]) -> tuple[str, Any, dict[str, Any] | None,
 
 def parse_request(body: Any, headers: Mapping[str, str] | None = None) -> Call | None:
     """Read a Chat Completions request body. ``None`` if it is not one."""
+    from .options import read_options
+
     if not isinstance(body, Mapping):
         return None
     raw_messages = body.get("messages")
@@ -233,13 +245,11 @@ def parse_request(body: Any, headers: Mapping[str, str] | None = None) -> Call |
     stream = bool(body.get("stream"))
     options = body.get("stream_options")
     include_usage = bool(isinstance(options, Mapping) and options.get("include_usage"))
-    reason = ""
+    reason, settings = read_options("chat", body)
     if has_media:
-        reason = "the input holds images, audio or files"
-    elif (body.get("n") or 1) != 1:
-        reason = "more than one choice was requested"
-    elif body.get("logprobs"):
-        reason = "log probabilities were requested"
+        reason = MEDIA
+    elif reason:
+        pass
     elif contract == "tools":
         reason = "the model may call tools"
     elif not messages:
@@ -258,6 +268,7 @@ def parse_request(body: Any, headers: Mapping[str, str] | None = None) -> Call |
         include_usage=include_usage,
         answerable=not reason,
         reason=reason,
+        settings=settings,
         site_name=site_name,
         body=body,
     )
@@ -335,9 +346,12 @@ def make_output(
             as a JSON string or an already decoded object.
 
     Returns:
-        ``None`` when the answer breaks the call's contract (malformed JSON,
-        or no call to the forced tool).
+        ``None`` when the answer breaks the call's contract: malformed JSON, no
+        call to the forced tool or several, or text cut off by a token limit
+        that was not meant to cut it.
     """
+    if str(finish_reason).lower() in CUT and "max_tokens" not in call.settings:
+        return None
     common: dict[str, Any] = {
         "finish_reason": finish_reason,
         "model": model,
@@ -353,15 +367,15 @@ def make_output(
         return arguments
 
     if call.contract == "tool":
-        for name, arguments in tool_calls:
-            if name == call.schema_name:
-                try:
-                    value = decoded(arguments)
-                except json.JSONDecodeError:
-                    return None
-                fields, order = _json_fields(value, call.schema)
-                return Output(fields=fields, key_order=order, **common)
-        return None
+        named = [arguments for name, arguments in tool_calls if name == call.schema_name]
+        if len(named) != 1:
+            return None
+        try:
+            value = decoded(named[0])
+        except json.JSONDecodeError:
+            return None
+        fields, order = _json_fields(value, call.schema)
+        return Output(fields=fields, key_order=order, **common)
     if call.contract == "tools":
 
         def canonical(arguments: Any) -> str:
@@ -532,13 +546,19 @@ def build_stream(call: Call, response: Mapping[str, Any]) -> bytes:
     return "".join(lines).encode("utf-8")
 
 
+def stream_lines(chunks: Iterable[bytes]) -> list[str]:
+    """The lines of an event stream. Only a line feed ends one: ``str.splitlines`` also
+    cuts at characters that may stand inside the JSON, such as U+2028."""
+    text = b"".join(chunks).decode("utf-8", errors="replace")
+    return [line.rstrip("\r") for line in text.split("\n")]
+
+
 def collect_stream(chunks: Iterable[bytes]) -> dict[str, Any] | None:
     """Rebuild a response body from the server-sent events of a streamed completion.
 
     ``None`` unless the stream finished (a finish reason or ``[DONE]``): a
     stream the caller stopped reading, or that broke off, is not an answer.
     """
-    buffer = b"".join(chunks).decode("utf-8", errors="replace")
     content: list[str] = []
     refusal: list[str] = []
     tool_calls: dict[int, dict[str, Any]] = {}
@@ -547,7 +567,7 @@ def collect_stream(chunks: Iterable[bytes]) -> dict[str, Any] | None:
     usage: dict[str, Any] | None = None
     seen = False
     done = False
-    for line in buffer.splitlines():
+    for line in stream_lines(chunks):
         if not line.startswith("data:"):
             continue
         data = line[5:].strip()

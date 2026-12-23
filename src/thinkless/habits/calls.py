@@ -14,10 +14,12 @@ traffic recorded before ThinkLess was installed:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import socket
 import threading
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -77,10 +79,60 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
 
 
-class CallLog:
-    """Appends call records to daily JSONL files, one file per process.
+def encode_line(record: Any) -> str:
+    """One JSON line that can be written as UTF-8, whatever text it holds."""
+    line = json.dumps(record, ensure_ascii=False, default=str)
+    try:
+        line.encode("utf-8")
+    except UnicodeEncodeError:  # half of an emoji: keep it as an escape
+        return json.dumps(record, default=str)
+    return line
 
-    One file per process keeps several workers from interleaving lines. With
+
+SECRET_KEYS = frozenset({"authorization", "authorization_token", "headers"})
+LEFT_OUT = "[left out by ThinkLess]"
+LONG_DATA = 1000
+
+
+def _without(value: Any, drop: Callable[[str, Any], Any]) -> Any:
+    if isinstance(value, Mapping):
+        return {k: _without(drop(str(k), v), drop) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_without(item, drop) for item in value]
+    return value
+
+
+def loggable(body: Mapping[str, Any], *, media: bool) -> dict[str, Any]:
+    """The request as it is recorded: no credentials, and no images or audio.
+
+    Remote tools carry their credentials in the body. A call with an image can
+    never be answered locally, so its data would only fill the disk.
+    """
+
+    def secret(key: str, value: Any) -> Any:
+        return LEFT_OUT if key.lower() in SECRET_KEYS and value else value
+
+    def bulky(key: str, value: Any) -> Any:
+        if isinstance(value, str) and len(value) > LONG_DATA and key not in ("text", "content"):
+            return f"[{len(value)} characters left out by ThinkLess]"
+        return value
+
+    kept = dict(body)
+    for key in ("tools", "mcp_servers"):
+        if isinstance(kept.get(key), list):
+            kept[key] = _without(kept[key], secret)
+    if media:
+        for key in ("messages", "input", "contents", "system"):
+            if isinstance(kept.get(key), (list, Mapping)):
+                kept[key] = _without(kept[key], bulky)
+    return kept
+
+
+class DailyLog:
+    """Appends JSON lines to one file per day and process.
+
+    One file per process keeps several workers from interleaving lines; the
+    host is part of the name because every container may be process 1. With
     ``retention_days``, the first write of each day deletes the files of days
     older than that.
     """
@@ -92,6 +144,8 @@ class CallLog:
         self.retention_days = retention_days
         self._pruned_on: str | None = None
         self._lock = threading.Lock()
+        name = socket.gethostname().encode("utf-8", "replace")
+        self._host = hashlib.blake2b(name, digest_size=3).hexdigest()
 
     def _prune(self, today: str) -> None:
         if self.retention_days is None or self._pruned_on == today:
@@ -104,6 +158,44 @@ class CallLog:
                     path.unlink(missing_ok=True)
                 except OSError as exc:  # another process has it open; tomorrow, then
                     logger.debug("could not delete %s: %s", path, exc)
+
+    def append(self, record: Mapping[str, Any]) -> None:
+        line = encode_line(record)
+        today = _now()[:10]
+        path = self.directory / f"{today}-{self._host}-{os.getpid()}.jsonl"
+        # A reset can rotate the directory while workers run. Open for this append
+        # so Windows releases it and a Unix worker never keeps writing an unlinked file.
+        with self._lock:
+            self._prune(today)
+            try:
+                handle = path.open("a", encoding="utf-8")
+            except FileNotFoundError:
+                self.directory.mkdir(parents=True, exist_ok=True)
+                handle = path.open("a", encoding="utf-8")
+            with handle:
+                handle.write(line + "\n")
+
+    def find(self, key: str, value: str) -> dict[str, Any] | None:
+        """The newest record whose ``key`` is ``value``, from any process's file."""
+        wanted = f"{json.dumps(key)}: {json.dumps(value)}"
+        for path in sorted(self.directory.glob("*.jsonl"), reverse=True):
+            with path.open(encoding="utf-8", errors="replace") as handle:
+                for line in handle:
+                    if wanted not in line:
+                        continue
+                    record = _loads(line)
+                    if isinstance(record, dict) and record.get(key) == value:
+                        return record
+        return None
+
+    def close(self) -> None:
+        """Wait until an append already in progress has closed its file."""
+        with self._lock:
+            pass
+
+
+class CallLog(DailyLog):
+    """The record of every call, in the format :func:`read_calls` reads."""
 
     def write(
         self,
@@ -119,11 +211,10 @@ class CallLog:
         site_name: str | None = None,
         api: str = "chat",
     ) -> None:
-        timestamp = _now()
         record = {
             "schema": CALL_SCHEMA,
             "api": api,
-            "ts": timestamp,
+            "ts": _now(),
             "host": host,
             "site": site,
             "site_name": site_name,
@@ -134,24 +225,15 @@ class CallLog:
             "local": dict(local) if local is not None else None,
             "agreed": agreed,
         }
-        line = json.dumps(record, ensure_ascii=False, default=str)
-        path = self.directory / f"{timestamp[:10]}-{os.getpid()}.jsonl"
-        # A reset can rotate calls/ while workers run. Open for this append
-        # so Windows releases it and a Unix worker never keeps writing an unlinked file.
-        with self._lock:
-            self._prune(timestamp[:10])
-            try:
-                handle = path.open("a", encoding="utf-8")
-            except FileNotFoundError:
-                self.directory.mkdir(parents=True, exist_ok=True)
-                handle = path.open("a", encoding="utf-8")
-            with handle:
-                handle.write(line + "\n")
+        self.append(record)
 
-    def close(self) -> None:
-        """Wait until an append already in progress has closed its file."""
-        with self._lock:
-            pass
+
+def _loads(line: str) -> Any:
+    """The line's JSON, or ``None`` when it is damaged or nested past reading."""
+    try:
+        return json.loads(line)
+    except (ValueError, RecursionError):
+        return None
 
 
 def _slim(
@@ -182,6 +264,14 @@ def _slim(
     return call, output
 
 
+def _latency(value: Any) -> float | None:
+    """Other tools' logs may hold a string, or nothing."""
+    try:
+        return None if value is None else float(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def _from_record(
     record: Mapping[str, Any], shared: dict[Any, Any] | None = None
 ) -> Observation | None:
@@ -204,7 +294,7 @@ def _from_record(
         call=call,
         output=output,
         ts=record.get("ts"),
-        latency_ms=record.get("latency_ms"),
+        latency_ms=_latency(record.get("latency_ms")),
         cost_usd=cost,
         host=record.get("host"),
         answered_by=answered_by,
@@ -251,7 +341,7 @@ def _from_pair(
         call=call,
         output=output,
         ts=record.get("ts") or record.get("timestamp"),
-        latency_ms=record.get("latency_ms"),
+        latency_ms=_latency(record.get("latency_ms")),
         cost_usd=output.cost_usd if output is not None else None,
     )
 
@@ -278,15 +368,12 @@ def local_answers(paths: Iterable[str | Path]) -> dict[str, int]:
     """How many calls ThinkLess answered per site, from the compact records it keeps for them."""
     counts: dict[str, int] = {}
     for path in iter_files(paths):
-        with path.open(encoding="utf-8") as handle:
+        with path.open(encoding="utf-8", errors="replace") as handle:
             for line in handle:
                 if '"answered_by": "habit"' not in line or '"request": null' not in line:
                     continue
-                try:
-                    record = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                site = record.get("site")
+                record = _loads(line)
+                site = record.get("site") if isinstance(record, dict) else None
                 if isinstance(site, str):
                     counts[site] = counts.get(site, 0) + 1
     return counts
@@ -318,14 +405,23 @@ def read_calls(paths: Iterable[str | Path], *, keep_raw: bool = False) -> Iterat
     shared: dict[Any, Any] | None = None if keep_raw else {}
     for path in iter_files(paths):
         skipped = 0
-        with path.open(encoding="utf-8") as handle:
+        # A write cut short by a full disk can leave half a character behind.
+        with path.open(encoding="utf-8", errors="replace") as handle:
             for line in handle:
                 line = line.strip()
                 if not line:
                     continue
                 try:
-                    observation = observation_from(json.loads(line), shared)
-                except (AttributeError, IndexError, TypeError, ValueError, KeyError, OverflowError):
+                    observation = observation_from(_loads(line), shared)
+                except (
+                    AttributeError,
+                    IndexError,
+                    TypeError,
+                    ValueError,
+                    KeyError,
+                    OverflowError,
+                    RecursionError,
+                ):
                     observation = None
                 if observation is None:
                     skipped += 1
