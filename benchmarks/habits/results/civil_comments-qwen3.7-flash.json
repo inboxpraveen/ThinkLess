@@ -15,7 +15,7 @@
     "cost_teacher_usd": 0.03749479000000014,
     "cost_pipeline_usd": 0.03749479000000014,
     "local_latency_ms_median": null,
-    "learn_seconds": 307.83,
+    "learn_seconds": 403.84,
     "timeline": [
       {
         "calls": 500,
@@ -187,6 +187,7 @@
         "evidence": {
           "calls": 7500,
           "predictability": 0.8021,
+          "baseline": 0.7992,
           "accepted": 394,
           "agreed": 388,
           "coverage": 0.0525,
@@ -203,6 +204,7 @@
         "evidence": {
           "calls": 7500,
           "predictability": 0.8021,
+          "baseline": 0.7992,
           "accepted": 394,
           "agreed": 388,
           "coverage": 0.0525,

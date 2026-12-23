@@ -15,7 +15,7 @@
     "cost_teacher_usd": 0.004721120000000001,
     "cost_pipeline_usd": 0.004721120000000001,
     "local_latency_ms_median": null,
-    "learn_seconds": 2.12,
+    "learn_seconds": 5.29,
     "timeline": [
       {
         "calls": 100,
@@ -51,6 +51,7 @@
         "evidence": {
           "calls": 200,
           "predictability": 0.97,
+          "baseline": 0.69,
           "accepted": 165,
           "agreed": 164,
           "coverage": 0.825,
@@ -67,6 +68,7 @@
         "evidence": {
           "calls": 200,
           "predictability": 0.97,
+          "baseline": 0.69,
           "accepted": 165,
           "agreed": 164,
           "coverage": 0.825,
@@ -100,7 +102,7 @@
     "cost_teacher_usd": 0.003012240000000001,
     "cost_pipeline_usd": 0.003012240000000001,
     "local_latency_ms_median": null,
-    "learn_seconds": 5.51,
+    "learn_seconds": 9.96,
     "timeline": [
       {
         "calls": 100,
@@ -151,7 +153,8 @@
         "threshold": null,
         "evidence": {
           "calls": 500,
-          "predictability": 0.652
+          "predictability": 0.652,
+          "baseline": 0.512
         },
         "reason": "agreement with the LLM has not reached 97% at 95% confidence yet"
       }
@@ -180,7 +183,7 @@
     "cost_teacher_usd": 0.00582081,
     "cost_pipeline_usd": 0.00582081,
     "local_latency_ms_median": null,
-    "learn_seconds": 9.08,
+    "learn_seconds": 16.6,
     "timeline": [
       {
         "calls": 100,
@@ -223,7 +226,8 @@
         "threshold": null,
         "evidence": {
           "calls": 400,
-          "predictability": 0.46
+          "predictability": 0.46,
+          "baseline": 0.18
         },
         "reason": "agreement with the LLM has not reached 97% at 95% confidence yet"
       }
@@ -252,7 +256,7 @@
     "cost_teacher_usd": 0.009791690000000004,
     "cost_pipeline_usd": 0.009791690000000004,
     "local_latency_ms_median": null,
-    "learn_seconds": 3.89,
+    "learn_seconds": 18.94,
     "timeline": [
       {
         "calls": 100,
@@ -295,7 +299,8 @@
         "threshold": null,
         "evidence": {
           "calls": 400,
-          "predictability": 0.5275
+          "predictability": 0.5275,
+          "baseline": 0.03
         },
         "reason": "agreement with the LLM has not reached 97% at 95% confidence yet"
       }
@@ -324,7 +329,7 @@
     "cost_teacher_usd": 0.013724099999999998,
     "cost_pipeline_usd": 0.013724099999999998,
     "local_latency_ms_median": null,
-    "learn_seconds": 7.32,
+    "learn_seconds": 14.44,
     "timeline": [
       {
         "calls": 100,
@@ -375,7 +380,8 @@
         "threshold": null,
         "evidence": {
           "calls": 500,
-          "predictability": 0.396
+          "predictability": 0.396,
+          "baseline": 0.154
         },
         "reason": "agreement with the LLM has not reached 97% at 95% confidence yet"
       }
@@ -404,7 +410,7 @@
     "cost_teacher_usd": 0.007206119999999997,
     "cost_pipeline_usd": 0.007206119999999997,
     "local_latency_ms_median": null,
-    "learn_seconds": 3.3,
+    "learn_seconds": 4.1,
     "timeline": [
       {
         "calls": 100,
@@ -455,7 +461,8 @@
         "threshold": null,
         "evidence": {
           "calls": 500,
-          "predictability": 0.258
+          "predictability": 0.258,
+          "baseline": 0.074
         },
         "reason": "agreement with the LLM has not reached 97% at 95% confidence yet"
       }
@@ -484,7 +491,7 @@
     "cost_teacher_usd": 0.009800636000000001,
     "cost_pipeline_usd": 0.009800636000000001,
     "local_latency_ms_median": null,
-    "learn_seconds": 31.41,
+    "learn_seconds": 47.31,
     "timeline": [
       {
         "calls": 100,
@@ -535,7 +542,8 @@
         "threshold": null,
         "evidence": {
           "calls": 500,
-          "predictability": 0.516
+          "predictability": 0.516,
+          "baseline": 0.514
         },
         "reason": "agreement with the LLM has not reached 97% at 95% confidence yet"
       }
@@ -564,7 +572,7 @@
     "cost_teacher_usd": 0.007400260000000001,
     "cost_pipeline_usd": 0.007400260000000001,
     "local_latency_ms_median": null,
-    "learn_seconds": 0.53,
+    "learn_seconds": 0.49,
     "timeline": [
       {
         "calls": 100,

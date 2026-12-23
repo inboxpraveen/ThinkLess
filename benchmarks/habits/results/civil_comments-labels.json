@@ -5,17 +5,17 @@
     "kind": "yes_no",
     "teacher": "labels",
     "calls": 10000,
-    "local": 1872,
-    "local_share": 0.1872,
-    "local_agreement": 0.9818376068376068,
-    "audits": 130,
+    "local": 1989,
+    "local_share": 0.1989,
+    "local_agreement": 0.9783810960281548,
+    "audits": 137,
     "activated_at": 6001,
     "accuracy_teacher": 1.0,
-    "accuracy_pipeline": 0.9966,
+    "accuracy_pipeline": 0.9957,
     "cost_teacher_usd": 0.0,
     "cost_pipeline_usd": 0.0,
-    "local_latency_ms_median": 3.1655000057071447,
-    "learn_seconds": 386.29,
+    "local_latency_ms_median": 4.042999993544072,
+    "learn_seconds": 458.24,
     "timeline": [
       {
         "calls": 500,
@@ -123,7 +123,7 @@
       },
       {
         "calls": 7000,
-        "local": 421,
+        "local": 420,
         "agreed_local": 406,
         "status": [
           "active"
@@ -131,48 +131,48 @@
       },
       {
         "calls": 7500,
-        "local": 617,
-        "agreed_local": 600,
+        "local": 627,
+        "agreed_local": 609,
         "status": [
           "active"
         ]
       },
       {
         "calls": 8000,
-        "local": 876,
-        "agreed_local": 854,
+        "local": 887,
+        "agreed_local": 863,
         "status": [
           "active"
         ]
       },
       {
         "calls": 8500,
-        "local": 1097,
-        "agreed_local": 1072,
+        "local": 1154,
+        "agreed_local": 1123,
         "status": [
           "active"
         ]
       },
       {
         "calls": 9000,
-        "local": 1341,
-        "agreed_local": 1314,
+        "local": 1432,
+        "agreed_local": 1399,
         "status": [
           "active"
         ]
       },
       {
         "calls": 9500,
-        "local": 1591,
-        "agreed_local": 1561,
+        "local": 1688,
+        "agreed_local": 1650,
         "status": [
           "active"
         ]
       },
       {
         "calls": 10000,
-        "local": 1872,
-        "agreed_local": 1838,
+        "local": 1989,
+        "agreed_local": 1946,
         "status": [
           "active"
         ]
@@ -183,17 +183,18 @@
         "name": "You are the decision step of a production assistant.",
         "verdict": "decision",
         "status": "active",
-        "threshold": 0.9908646064625406,
+        "threshold": 0.9928210587892998,
         "evidence": {
-          "calls": 8128,
-          "predictability": 0.9172,
-          "accepted": 4319,
-          "agreed": 4210,
-          "coverage": 0.5314,
-          "agreement": 0.9748,
-          "lower_bound": 0.9705
+          "calls": 8011,
+          "predictability": 0.9212,
+          "baseline": 0.9095,
+          "accepted": 3926,
+          "agreed": 3835,
+          "coverage": 0.4901,
+          "agreement": 0.9768,
+          "lower_bound": 0.9725
         },
-        "reason": "4210 of 4319 held-out answers agreed with the LLM; lower bound 97.0%"
+        "reason": "3835 of 3926 held-out answers agreed with the LLM; lower bound 97.2%"
       }
     ],
     "events": [
@@ -203,6 +204,7 @@
         "evidence": {
           "calls": 3500,
           "predictability": 0.9191,
+          "baseline": 0.9206,
           "accepted": 1247,
           "agreed": 1222,
           "coverage": 0.3563,
@@ -218,6 +220,7 @@
         "evidence": {
           "calls": 5000,
           "predictability": 0.921,
+          "baseline": 0.9188,
           "accepted": 2012,
           "agreed": 1969,
           "coverage": 0.4024,

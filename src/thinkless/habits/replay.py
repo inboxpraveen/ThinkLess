@@ -112,6 +112,7 @@ def replay(
             learn_every=None,
             seed=options.seed,
         )
+        runtime.mode = "auto"  # a rehearsal: a switch meant for real calls has no say
         try:
             # In particular, discover templates and label vocabularies on
             # the prefix alone. A new site in the tail must fall back.

@@ -14,8 +14,8 @@
     "accuracy_pipeline": 0.7321715202935106,
     "cost_teacher_usd": 0.0974736240000015,
     "cost_pipeline_usd": 0.07207480400000046,
-    "local_latency_ms_median": 4.326399997808039,
-    "learn_seconds": 648.23,
+    "local_latency_ms_median": 4.430600005434826,
+    "learn_seconds": 734.83,
     "timeline": [
       {
         "calls": 500,
@@ -235,6 +235,7 @@
         "evidence": {
           "calls": 9597,
           "predictability": 0.7988,
+          "baseline": 0.0256,
           "accepted": 2680,
           "agreed": 2624,
           "coverage": 0.2793,
@@ -251,6 +252,7 @@
         "evidence": {
           "calls": 3000,
           "predictability": 0.763,
+          "baseline": 0.0317,
           "accepted": 637,
           "agreed": 626,
           "coverage": 0.2123,
@@ -266,6 +268,7 @@
         "evidence": {
           "calls": 3000,
           "predictability": 0.763,
+          "baseline": 0.0317,
           "accepted": 637,
           "agreed": 626,
           "coverage": 0.2123,
