@@ -8,9 +8,8 @@ same questions answered two ways.
 
 from __future__ import annotations
 
+import hashlib
 import json
-import math
-import re
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -23,6 +22,7 @@ from ..logs import get_logger
 from ..questions import Choice, Extract, Kind, Question, Score, YesNo
 from .base import DecisionProvider, ProviderResult, State, render_state
 from .logprobs import field_confidences, literals_for, option_probabilities
+from .replies import Reply, read_reply
 
 __all__ = ["LLMDecider", "build_prompt", "parse_reply"]
 
@@ -36,8 +36,8 @@ SYSTEM_PROMPT = (
     "Reply with a single JSON object and nothing else."
 )
 
-_YES = {"yes", "true", "y", "1"}
-_NO = {"no", "false", "n", "0"}
+# What a model is sent of one input, by default: about 25,000 tokens of English.
+MAX_INPUT_CHARS = 100_000
 
 
 @dataclass
@@ -129,16 +129,48 @@ def _settled_value(question: Question, decision: Decision) -> str:
     return str(decision.value)
 
 
+def _shorten(text: str, limit: int | None) -> tuple[str, bool]:
+    """The start and the end of a text that is too long, and whether it was."""
+    if limit is None or len(text) <= limit:
+        return text, False
+    tail = limit // 3
+    head = limit - tail
+    left_out = len(text) - limit
+    return (
+        f"{text[:head]}\n[... {left_out} characters left out ...]\n{text[len(text) - tail :]}",
+        True,
+    )
+
+
+def _fenced(text: str) -> str:
+    """The input between markers that it cannot close itself.
+
+    An input that contains the markers gets longer ones, made from its own
+    hash. Otherwise a message could end the input early and add questions,
+    answers or established facts of its own.
+    """
+    tag = ""
+    if "<<<" in text or ">>>" in text:
+        digest = hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
+        tag = f" input {digest[:12]}"
+    return f"<<<{tag}\n{text}\n>>>{tag}"
+
+
 def build_prompt(
     state: State,
     questions: Mapping[str, Question],
     context: Mapping[str, tuple[Question, Decision]] | None = None,
+    *,
+    questions_first: bool = False,
+    max_input_chars: int | None = None,
 ) -> str:
     """The user prompt for a batch of questions.
 
     ``context`` lists decisions already settled for the same input by other
     providers. They are shown as established facts so the model reads each
     open question with the same information it would have had in one batch.
+    ``questions_first`` puts the part that is the same for every input at the
+    start, where the prompt caches of hosted models can reuse it.
     """
     blocks = []
     shapes = []
@@ -153,112 +185,18 @@ def build_prompt(
             for key, (question, decision) in context.items()
         ]
         known = "Already established by other checks:\n" + "\n".join(lines) + "\n\n"
-    return (
-        "Input:\n<<<\n"
-        + render_state(state)
-        + "\n>>>\n\n"
-        + known
-        + "Questions:\n"
-        + "\n".join(blocks)
-        + "\n\nReply with JSON in this shape:\n{"
-        + ", ".join(shapes)
-        + "}"
-    )
-
-
-def _json_object(text: str) -> dict[str, Any] | None:
-    """Find the first top-level JSON object in a reply."""
-    text = re.sub(r"```(?:json)?", "", text)
-    start = text.find("{")
-    while start != -1:
-        depth = 0
-        in_string = False
-        escaped = False
-        for index in range(start, len(text)):
-            char = text[index]
-            if in_string:
-                if escaped:
-                    escaped = False
-                elif char == "\\":
-                    escaped = True
-                elif char == '"':
-                    in_string = False
-            elif char == '"':
-                in_string = True
-            elif char == "{":
-                depth += 1
-            elif char == "}":
-                depth -= 1
-                if depth == 0:
-                    candidate = text[start : index + 1]
-                    try:
-                        parsed = json.loads(candidate)
-                    except json.JSONDecodeError:
-                        try:
-                            parsed = json.loads(re.sub(r",\s*([}\]])", r"\1", candidate))
-                        except json.JSONDecodeError:
-                            break
-                    return parsed if isinstance(parsed, dict) else None
-        start = text.find("{", start + 1)
-    return None
-
-
-def _normalize(text: str) -> str:
-    return re.sub(r"[\s\-]+", "_", text.strip().lower())
-
-
-def _coerce(question: Question, value: Any) -> Answer | None:
-    if value is None:
-        return None
-    if isinstance(question, Choice):
-        wanted = _normalize(str(value))
-        for label in question.options:
-            if _normalize(label) == wanted:
-                return Answer(value=label)
-        return None
-    if isinstance(question, Score):
-        levels = list(question.levels)
-        if isinstance(value, (int, float)) and not isinstance(value, bool):
-            if not math.isfinite(value):
-                return None
-            index = round(float(value))
-            return (
-                Answer(value=float(index), level=levels[index], raw={"level": levels[index]})
-                if 0 <= index < len(levels)
-                else None
-            )
-        wanted = _normalize(str(value))
-        for index, level in enumerate(levels):
-            if _normalize(level) == wanted:
-                return Answer(value=float(index), level=level, raw={"level": level})
-        return None
-    if isinstance(question, YesNo):
-        if isinstance(value, bool):
-            return Answer(value=value)
-        word = str(value).strip().lower()
-        if word in _YES:
-            return Answer(value=True)
-        if word in _NO:
-            return Answer(value=False)
-        return None
-    if isinstance(question, Extract):
-        if not isinstance(value, Mapping):
-            return None
-        values = {}
-        for name in question.fields:
-            item = value.get(name)
-            values[name] = None if item in (None, "", "null") else str(item)
-        return Answer(value=values)
-    return None
+    text, _ = _shorten(render_state(state), max_input_chars)
+    given = f"Input:\n{_fenced(text)}"
+    asked = "Questions:\n" + "\n".join(blocks)
+    shape = "Reply with JSON in this shape:\n{" + ", ".join(shapes) + "}"
+    if questions_first:
+        return f"{asked}\n\n{shape}\n\n{known}{given}"
+    return f"{given}\n\n{known}{asked}\n\n{shape}"
 
 
 def parse_reply(text: str, questions: Mapping[str, Question]) -> dict[str, Answer | None]:
     """Map a model reply onto the questions. Invalid answers become ``None``."""
-    payload = _json_object(text) or {}
-    lowered = {str(k).lower(): v for k, v in payload.items()}
-    return {
-        key: _coerce(q, payload.get(key, lowered.get(key.lower()))) for key, q in questions.items()
-    }
+    return read_reply(text, questions).answers
 
 
 class LLMDecider(DecisionProvider):
@@ -283,11 +221,20 @@ class LLMDecider(DecisionProvider):
         name: Provider name. Defaults to ``llm``.
         max_tokens: Reply budget per batch, plus 48 tokens per question.
         retry_on_truncation: When a reply is cut off at the token limit and
-            answers are missing, retry once with three times the budget.
-            Reasoning models are the usual cause: hidden reasoning tokens
-            count against the limit. The retry is recorded in the trace.
+            answers are missing, ask for the missing ones once more with three
+            times the budget. Reasoning models are the usual cause: hidden
+            reasoning tokens count against the limit. The retry is recorded
+            in the trace.
         logprobs: Top alternatives to request per token (1 to 20), or
             ``None`` for plain answers.
+        max_input_chars: Send at most this many characters of an input, its
+            start and its end, so one huge input cannot run up the bill or
+            overflow the model's context. The decision then says
+            ``truncated``. ``None`` sends everything.
+        questions_first: Put the questions before the input in the prompt.
+            Hosted models that cache prompts bill a repeated beginning at a
+            fraction of the price, so this pays off when the questions are
+            long, such as a list of a hundred labels.
     """
 
     plane: ClassVar[Plane] = Plane.LLM
@@ -303,9 +250,15 @@ class LLMDecider(DecisionProvider):
         max_tokens: int = 256,
         retry_on_truncation: bool = True,
         logprobs: int | None = None,
+        max_input_chars: int | None = MAX_INPUT_CHARS,
+        questions_first: bool = False,
     ) -> None:
         if logprobs is not None and not 1 <= logprobs <= 20:
             raise ValueError("logprobs must be between 1 and 20")
+        if max_input_chars is not None and max_input_chars < 1:
+            raise ValueError("max_input_chars must be at least 1, or None for no cap")
+        self.max_input_chars = max_input_chars
+        self.questions_first = questions_first
         self.llm = llm
         self.name = name
         self.price_key = llm.provider
@@ -340,8 +293,16 @@ class LLMDecider(DecisionProvider):
             meter.record(completion)
         return completion
 
+    def _read(
+        self, completion: Completion, questions: Mapping[str, Question]
+    ) -> dict[str, Answer | None]:
+        reply = read_reply(completion.text, questions)
+        if self.logprobs is None:
+            return reply.answers
+        return self._with_probabilities(completion, questions, reply)
+
     def _with_probabilities(
-        self, completion: Any, questions: Mapping[str, Question], answers: dict[str, Answer | None]
+        self, completion: Completion, questions: Mapping[str, Question], reply: Reply
     ) -> dict[str, Answer | None]:
         tokens = completion.logprobs
         if not tokens:
@@ -351,20 +312,28 @@ class LLMDecider(DecisionProvider):
                     completion.model,
                 )
                 self._warned_no_logprobs = True
-            return answers
+            return reply.answers
         out: dict[str, Answer | None] = {}
-        for key, answer in answers.items():
+        for key, answer in reply.answers.items():
             question = questions[key]
             if answer is None:
                 out[key] = None
                 continue
+            span = reply.spans[key]
             if isinstance(question, Extract):
-                fields = field_confidences(completion.text, tokens, key, question)
+                fields = field_confidences(completion.text, tokens, key, question, span=span)
                 out[key] = answer.model_copy(update={"fields": fields})
                 continue
             literals = literals_for(question)
+            chosen = answer.level if isinstance(question, Score) else answer.value
+            if isinstance(question, YesNo):
+                chosen = "yes" if answer.value else "no"
             probs = (
-                option_probabilities(completion.text, tokens, key, literals) if literals else None
+                option_probabilities(
+                    completion.text, tokens, key, literals, span=span, chosen=chosen
+                )
+                if literals
+                else None
             )
             if probs is None:
                 out[key] = answer
@@ -383,16 +352,20 @@ class LLMDecider(DecisionProvider):
         *,
         context: Mapping[str, tuple[Question, Decision]] | None = None,
     ) -> ProviderResult:
-        prompt = build_prompt(state, questions, context)
-        budget = self._max_tokens + 48 * len(questions)
-        messages = [{"role": "user", "content": prompt}]
-        completion = self._complete(messages, budget)
-        answers = parse_reply(completion.text, questions)
+        text, shortened = _shorten(render_state(state), self.max_input_chars)
+
+        def ask(asked: Mapping[str, Question], scale: int = 1) -> tuple[str, int, Completion]:
+            prompt = build_prompt(text, asked, context, questions_first=self.questions_first)
+            budget = (self._max_tokens + 48 * len(asked)) * scale
+            return prompt, budget, self._complete([{"role": "user", "content": prompt}], budget)
+
+        prompt, budget, completion = ask(questions)
+        answers = self._read(completion, questions)
         invalid = [key for key, answer in answers.items() if answer is None]
         usage = completion.usage
         cost = completion.cost_usd
         truncated = completion.stop_reason in TRUNCATED and bool(invalid)
-        retried = False
+        calls = 1
         retry_skip = None
         if truncated:
             logger.warning(
@@ -407,28 +380,37 @@ class LLMDecider(DecisionProvider):
             if self._retry_on_truncation and meter is not None:
                 retry_skip = meter.retry_reason()
             if self._retry_on_truncation and retry_skip is None:
-                retried = True
-                completion = self._complete(messages, budget * 3)
-                answers = parse_reply(completion.text, questions)
-                invalid = [key for key, answer in answers.items() if answer is None]
-                usage = usage + completion.usage
-                if cost is not None and completion.cost_usd is not None:
-                    cost += completion.cost_usd
+                calls = 2
+                missing = {key: questions[key] for key in invalid}
+                try:
+                    _, _, again = ask(missing, scale=3)
+                except Exception as exc:
+                    if len(invalid) == len(questions):
+                        raise
+                    # The answers that were complete before the cut still count.
+                    logger.warning("%s: the retry failed: %s", completion.model, type(exc).__name__)
+                    retry_skip = f"error: {type(exc).__name__}"
                 else:
-                    cost = None
-        if self.logprobs is not None:
-            answers = self._with_probabilities(completion, questions, answers)
+                    completion = again
+                    answers.update(self._read(completion, missing))
+                    invalid = [key for key, answer in answers.items() if answer is None]
+                    usage = usage + completion.usage
+                    if cost is not None and completion.cost_usd is not None:
+                        cost += completion.cost_usd
+                    else:
+                        cost = None
         return ProviderResult(
             answers=answers,
             model=completion.model,
             usage=usage,
             cost_usd=cost,
-            call_count=2 if retried else 1,
+            call_count=calls,
+            input_truncated=shortened,
             meta={
                 "invalid": invalid,
                 "stop_reason": completion.stop_reason,
                 "truncated": truncated,
-                "retried": retried,
+                "retried": calls > 1,
                 **({"retry_skipped": retry_skip} if retry_skip else {}),
             },
             content={"system": SYSTEM_PROMPT, "prompt": prompt, "completion": completion.text},
