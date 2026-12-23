@@ -52,7 +52,7 @@ A name separates callers within the same API, model, output contract and convers
 
 A Responses API answer that ThinkLess gives is not stored by the provider. When a later call continues it with `previous_response_id`, ThinkLess sends that call on with the earlier input and answer written out in `input` instead, so the chain keeps working.
 
-It keeps the most recent local answers in memory, and all of them for 30 days in the `chains/` folder of the Habits directory, so another worker that shares the directory can continue them too, also after a restart. With `store=False` nothing is kept. Fetching a local answer from the provider by id (`client.responses.retrieve`) does not work.
+It keeps the most recent local answers in memory, and all of them in the `chains/` folder of the Habits directory, for 30 days or until the folder holds about 1 GB, so another worker that shares the directory can continue them too, also after a restart. With `store=False` nothing is kept. Fetching a local answer from the provider by id (`client.responses.retrieve`) does not work.
 
 ## Streams
 
