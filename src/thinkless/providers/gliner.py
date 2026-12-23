@@ -12,7 +12,7 @@ from .._hub import ensure_downloaded
 from ..confidence import normalize_distribution
 from ..decision import Answer, Plane
 from ..logs import get_logger
-from ..questions import Choice, Extract, Kind, Question
+from ..questions import Choice, Extract, Kind, MultiChoice, Question
 from ..settings import resolve_device
 from .base import (
     BatchItem,
@@ -75,7 +75,7 @@ class GLiNER(DecisionProvider):
     """
 
     plane: ClassVar[Plane] = Plane.MODEL
-    kinds: ClassVar[frozenset[Kind]] = frozenset({Kind.CHOICE, Kind.EXTRACT})
+    kinds: ClassVar[frozenset[Kind]] = frozenset({Kind.CHOICE, Kind.MULTI_CHOICE, Kind.EXTRACT})
 
     def __init__(
         self,
@@ -216,7 +216,7 @@ class GLiNER(DecisionProvider):
         answers: list[dict[str, Answer | None]] = [{} for _ in texts]
         single = len(texts) == 1
 
-        choices = {k: q for k, q in questions.items() if isinstance(q, Choice)}
+        choices = {k: q for k, q in questions.items() if isinstance(q, (Choice, MultiChoice))}
         extracts = {k: q for k, q in questions.items() if isinstance(q, Extract)}
 
         if choices:
@@ -266,7 +266,7 @@ class GLiNER(DecisionProvider):
         return [{k: a.get(k) for k in questions} for a in answers]
 
     @staticmethod
-    def _choice_answer(raw: Any, question: Choice) -> Answer | None:
+    def _choice_answer(raw: Any, question: Choice | MultiChoice) -> Answer | None:
         if not raw:
             return None
         items = raw if isinstance(raw, list) else [raw]
@@ -277,6 +277,10 @@ class GLiNER(DecisionProvider):
                 scores[label] = float(item.get("confidence") or 0.0)
         if not any(scores.values()):
             return None
+        if isinstance(question, MultiChoice):
+            # The scores already are one probability per label.
+            value = [label for label, score in scores.items() if score >= 0.5]
+            return Answer(value=value, probabilities=scores, raw={"scores": scores})
         probabilities = normalize_distribution(scores)
         best = max(probabilities, key=probabilities.__getitem__)
         return Answer(value=best, probabilities=probabilities, raw={"scores": scores})

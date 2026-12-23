@@ -1,0 +1,80 @@
+{
+  "gliner": {
+    "multi_choice": {
+      "messages": 42,
+      "all_labels_right": 29,
+      "requests": 55,
+      "requests_found": 45,
+      "wrong_labels": 3,
+      "cost_usd": 0.0,
+      "at_0.8": {
+        "answered": 21,
+        "right": 18
+      }
+    }
+  },
+  "laya": {
+    "multi_choice": {
+      "messages": 42,
+      "all_labels_right": 25,
+      "requests": 55,
+      "requests_found": 40,
+      "wrong_labels": 9,
+      "cost_usd": 0.0,
+      "at_0.8": {
+        "answered": 3,
+        "right": 3
+      }
+    }
+  },
+  "deberta-v3-base-zeroshot-v2.0": {
+    "multi_choice": {
+      "messages": 42,
+      "all_labels_right": 30,
+      "requests": 55,
+      "requests_found": 45,
+      "wrong_labels": 6,
+      "cost_usd": 0.0,
+      "at_0.8": {
+        "answered": 28,
+        "right": 25
+      }
+    }
+  },
+  "openrouter:qwen/qwen3.7-flash": {
+    "choice": {
+      "messages": 42,
+      "all_labels_right": 24,
+      "requests": 55,
+      "requests_found": 33,
+      "wrong_labels": 0,
+      "cost_usd": 0.000276
+    },
+    "multi_choice": {
+      "messages": 42,
+      "all_labels_right": 41,
+      "requests": 55,
+      "requests_found": 54,
+      "wrong_labels": 0,
+      "cost_usd": 0.000311
+    }
+  },
+  "openrouter:google/gemini-2.5-flash-lite": {
+    "choice": {
+      "messages": 42,
+      "all_labels_right": 24,
+      "requests": 55,
+      "requests_found": 34,
+      "wrong_labels": 0,
+      "cost_usd": 0.000862
+    },
+    "multi_choice": {
+      "messages": 42,
+      "all_labels_right": 39,
+      "requests": 55,
+      "requests_found": 52,
+      "wrong_labels": 0,
+      "cost_usd": 0.000953
+    }
+  }
+}

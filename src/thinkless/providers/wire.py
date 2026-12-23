@@ -11,7 +11,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from ..decision import Answer, Decision, Status
-from ..questions import Choice, Question, Score, YesNo
+from ..questions import Choice, MultiChoice, Question, Score, YesNo
 
 __all__ = ["decisions_to_wire", "from_wire", "questions_from_wire", "to_wire"]
 
@@ -32,6 +32,14 @@ def to_wire(questions: Mapping[str, Question]) -> dict[str, dict[str, Any]]:
                 "instructions": question.instructions,
                 "criteria": list(question.levels),
             }
+        elif isinstance(question, MultiChoice):
+            # The format has no such type: ask about each option on its own.
+            for number, (label, description) in enumerate(question.options.items()):
+                about = f"{label}: {description}" if description else label
+                wire[_part(key, number)] = {
+                    "type": "noul",
+                    "instructions": f"{question.instructions} Does this apply? {about}",
+                }
         elif isinstance(question, YesNo):
             item: dict[str, Any] = {"type": "noul", "instructions": question.instructions}
             if question.yes_means or question.no_means:
@@ -40,6 +48,10 @@ def to_wire(questions: Mapping[str, Question]) -> dict[str, dict[str, Any]]:
         else:
             raise TypeError(f"System One cannot encode {type(question).__name__}")
     return wire
+
+
+def _part(key: str, number: int) -> str:
+    return f"{key}#{number}"
 
 
 def _score_probabilities(raw: Mapping[str, Any], levels: list[str]) -> dict[str, float] | None:
@@ -65,11 +77,26 @@ def from_wire(
     decoded: dict[str, Answer | None] = {}
     for key, question in questions.items():
         raw = answers.get(key)
+        if isinstance(question, MultiChoice):
+            decoded[key] = _parts_from_wire(answers, key, question)
+            continue
         try:
             decoded[key] = _answer_from_wire(raw, question) if isinstance(raw, Mapping) else None
         except (TypeError, ValueError, OverflowError):
             decoded[key] = None
     return decoded
+
+
+def _parts_from_wire(answers: Mapping[str, Any], key: str, question: MultiChoice) -> Answer | None:
+    """The answers about each option, joined. One that is missing spoils the whole."""
+    each: dict[str, float] = {}
+    for number, label in enumerate(question.options):
+        raw = answers.get(_part(key, number))
+        try:
+            each[label] = float(raw["noul"])  # type: ignore[index]
+        except (KeyError, TypeError, ValueError, OverflowError):
+            return None
+    return Answer(value=[label for label, p in each.items() if p >= 0.5], probabilities=each)
 
 
 def _answer_from_wire(raw: Mapping[str, Any], question: Question) -> Answer | None:

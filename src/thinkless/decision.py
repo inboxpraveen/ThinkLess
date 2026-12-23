@@ -109,14 +109,16 @@ class Decision(BaseModel):
     Attributes:
         name: The question key.
         kind: The question kind.
-        value: The answer. A label for ``Choice``, a float for ``Score``, a bool
-            for ``YesNo`` and a dict of field values for ``Extract``. ``None``
-            when the decision abstained.
+        value: The answer. A label for ``Choice``, a list of labels for
+            ``MultiChoice``, a float for ``Score``, a bool for ``YesNo`` and a
+            dict of field values for ``Extract``. ``None`` when the decision
+            abstained.
         status: ``accepted``, ``uncertain`` or ``abstained``.
         confidence: Normalized confidence in [0, 1]. ``None`` when the
             answering provider is not calibrated (a prompted LLM, for example).
         probability: Probability of the chosen answer, when known.
-        probabilities: Full distribution over answers, when known.
+        probabilities: Full distribution over answers, when known. For a
+            ``MultiChoice``, the probability of each label on its own.
         level: For ``Score`` questions, the selected level, or the most likely
             level for providers that return an expected index.
         threshold: The threshold that was applied.
@@ -179,9 +181,16 @@ class Decision(BaseModel):
         """True when the decision was accepted and equals ``value``.
 
         Convenient for routing code: ``if intent.is_("refund"): ...`` never
-        fires on an uncertain answer.
+        fires on an uncertain answer. For a ``MultiChoice``, ``value`` is the
+        whole list of labels, in any order; see :meth:`has` for one of them.
         """
+        if self.kind is Kind.MULTI_CHOICE and isinstance(value, (list, tuple, set, frozenset)):
+            return self.accepted and set(self.value or ()) == set(value)
         return self.accepted and self.value == value
+
+    def has(self, label: str) -> bool:
+        """True when a ``MultiChoice`` decision was accepted and includes ``label``."""
+        return self.accepted and isinstance(self.value, list) and label in self.value
 
     def summary(self) -> dict[str, Any]:
         """Compact form used in trace attributes."""

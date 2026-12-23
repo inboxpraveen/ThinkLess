@@ -1,0 +1,42 @@
+{"message":"Where is order 4471?","labels":["order_status"]}
+{"message":"Has my parcel shipped yet? Ordered on Friday.","labels":["order_status"]}
+{"message":"I want my money back for the broken kettle.","labels":["refund"]}
+{"message":"Please refund me, the shoes never fit.","labels":["refund"]}
+{"message":"Cancel my subscription.","labels":["cancel"]}
+{"message":"I no longer need order 5520, please stop it before it ships.","labels":["cancel"]}
+{"message":"I cannot log in to my account.","labels":["account_access"]}
+{"message":"The password reset email never arrives.","labels":["account_access"]}
+{"message":"Can I change the delivery address on order 8812?","labels":["change_address"]}
+{"message":"I moved house, please send it to 12 Hill Road instead.","labels":["change_address"]}
+{"message":"Do you have this jacket in green?","labels":["product_question"]}
+{"message":"Is the blender dishwasher safe?","labels":["product_question"]}
+{"message":"You charged my card twice this month.","labels":["refund"]}
+{"message":"tracking says delivered but nothing here","labels":["order_status"]}
+{"message":"my acount is locked pls help","labels":["account_access"]}
+{"message":"does the lamp come with a bulb","labels":["product_question"]}
+{"message":"Where is order 4471? Also cancel my subscription please.","labels":["order_status","cancel"]}
+{"message":"I want a refund for the kettle and I also cannot sign in to my account.","labels":["refund","account_access"]}
+{"message":"Please refund order 4471, tell me where order 5520 is, and reset my password, I am locked out.","labels":["refund","order_status","account_access"]}
+{"message":"Cancel order 77 and give me my money back.","labels":["refund","cancel"]}
+{"message":"My parcel is late. If it has not left yet, send it to my new address: 4 Mill Lane.","labels":["order_status","change_address"]}
+{"message":"Does the tent fit four people? And when will my sleeping bag arrive?","labels":["product_question","order_status"]}
+{"message":"I need to change where order 9 goes, and I forgot my password.","labels":["change_address","account_access"]}
+{"message":"Stop my membership and return the fee for last month.","labels":["refund","cancel"]}
+{"message":"Two things: the chair came broken so I want my money back, and is the oak table back in stock?","labels":["refund","product_question"]}
+{"message":"hi, 1) wheres my order 2) how do i get into my account 3) is the red one waterproof","labels":["order_status","account_access","product_question"]}
+{"message":"Cancel the lamp from my order and ship the rest to my office at 9 King Street.","labels":["cancel","change_address"]}
+{"message":"I was billed after I cancelled. Refund that, and tell me if my last order has shipped.","labels":["refund","order_status"]}
+{"message":"The app logs me out every time, and I would like to end my plan.","labels":["account_access","cancel"]}
+{"message":"wer is my packge n i want 2 cancel the other 1","labels":["order_status","cancel"]}
+{"message":"Is the phone case for the mini or the max? Also update my address to 2 Rose Court.","labels":["product_question","change_address"]}
+{"message":"Refund the headphones. While you are at it, does the speaker support Bluetooth 5?","labels":["refund","product_question"]}
+{"message":"Order 31 has not come. Order 32 came broken and I want the money for it back. Order 33 should be cancelled.","labels":["order_status","refund","cancel"]}
+{"message":"Please close my subscription, change nothing else. Oh, and where is the parcel from Monday?","labels":["cancel","order_status"]}
+{"message":"Thanks, that solved it!","labels":[]}
+{"message":"ok","labels":[]}
+{"message":"asdf qwer zxcv","labels":[]}
+{"message":"You people are wonderful, have a nice day.","labels":[]}
+{"message":"...","labels":[]}
+{"message":"I am writing to say hello.","labels":[]}
+{"message":"lol","labels":[]}
+{"message":"Good morning","labels":[]}

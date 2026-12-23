@@ -32,7 +32,7 @@ from .engine import Engine, Run
 from .errors import ConfigurationError, ThinkLessError
 from .limits import SpendLimit, SpendLimitError
 from .logs import configure_logging
-from .questions import Choice, Extract, Kind, Question, Score, YesNo
+from .questions import Choice, Extract, Kind, MultiChoice, Question, Score, YesNo
 from .settings import load_env
 from .tracing import (
     ConsoleSink,
@@ -59,6 +59,7 @@ __all__ = [
     "JSONLSink",
     "Kind",
     "MemorySink",
+    "MultiChoice",
     "Plane",
     "Question",
     "RollingJSONLSink",
