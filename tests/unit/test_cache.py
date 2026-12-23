@@ -22,6 +22,7 @@ from thinkless import (
     Status,
     Tracer,
     YesNo,
+    summarize,
 )
 from thinkless.cache import cache_key
 from thinkless.llm import LLM, Completion
@@ -79,6 +80,9 @@ def test_the_second_ask_is_free_and_says_so() -> None:
     assert calls[0].attributes["cached"] == 1
     assert engine.cache is not None
     assert engine.cache.stats() == {"entries": 1, "hits": 1, "misses": 1}
+    traces = [s.to_dict() if hasattr(s, "to_dict") else s for s in memory.spans]
+    assert summarize(traces).cached == 1
+    assert summarize(traces).llm_calls == 1
 
 
 @pytest.mark.parametrize(

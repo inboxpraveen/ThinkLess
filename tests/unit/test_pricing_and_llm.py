@@ -6,7 +6,8 @@ import pytest
 
 from thinkless import Usage
 from thinkless.llm import AnthropicLLM, ScriptedLLM
-from thinkless.pricing import PriceTable
+from thinkless.llm.openai_compat import _cached_tokens
+from thinkless.pricing import Price, PriceTable
 
 
 def test_bundled_table_has_sources() -> None:
@@ -29,6 +30,31 @@ def test_cost_lookup() -> None:
     assert (free, known) == (0.0, True)
     unknown, known = table.cost("acme", "mystery", Usage(input_tokens=5))
     assert (unknown, known) == (0.0, False)
+
+
+def test_tokens_from_the_prompt_cache_cost_less() -> None:
+    table = PriceTable.load()
+    usage = Usage(input_tokens=1_000_000, cached_input_tokens=900_000)
+    dollars, known = table.cost("anthropic", "claude-haiku-4-5", usage)
+    assert known
+    assert dollars == pytest.approx(0.1 * 1.00 + 0.9 * 0.10)
+    assert (usage + usage).cached_input_tokens == 1_800_000
+    # Without a price for them, they are counted in full.
+    plain = PriceTable([Price(provider="p", model="m", input=1.0, output=0.0)])
+    assert plain.cost("p", "m", usage)[0] == pytest.approx(1.0)
+
+
+def test_cached_tokens_are_read_from_both_sdks() -> None:
+    details = SimpleNamespace(cached_tokens=80)
+    counted = SimpleNamespace(prompt_tokens=100, completion_tokens=5, prompt_tokens_details=details)
+    assert _cached_tokens(counted) == 80
+    assert _cached_tokens(SimpleNamespace(prompt_tokens=100)) == 0
+    client = _FakeAnthropic()
+    client.response.usage = SimpleNamespace(
+        input_tokens=10, cache_read_input_tokens=80, cache_creation_input_tokens=5, output_tokens=3
+    )
+    usage = AnthropicLLM(client=client).complete([{"role": "user", "content": "hi"}]).usage
+    assert (usage.input_tokens, usage.cached_input_tokens) == (95, 80)
 
 
 def test_override_table(tmp_path, monkeypatch) -> None:
@@ -64,6 +90,7 @@ class _FakeAnthropic:
             model="claude-opus-5",
             _request_id="req_1",
         )
+        self.response = response
 
         def create(path: str):
             def inner(**kwargs):

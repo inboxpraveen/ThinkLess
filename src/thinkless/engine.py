@@ -1040,12 +1040,7 @@ class Engine:
                 sources = [call.source for call in calls if call.result is not None]
                 results = [call.result for call in calls if call.result is not None]
                 if results:
-                    usage = results[0].usage
-                    if len(results) > 1:
-                        usage = Usage(
-                            input_tokens=sum(r.usage.input_tokens for r in results),
-                            output_tokens=sum(r.usage.output_tokens for r in results),
-                        )
+                    usage = sum((r.usage for r in results), Usage())
                     span.set(
                         model=results[0].model,
                         usage=usage.model_dump(),

@@ -41,6 +41,7 @@ class Price(BaseModel):
     model: str
     input: float = Field(ge=0, allow_inf_nan=False)
     output: float = Field(ge=0, allow_inf_nan=False)
+    cached_input: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     match: str = "exact"
     source: str | None = None
 
@@ -98,8 +99,10 @@ class PriceTable:
         price = self.find(provider, model or "")
         if price is None:
             return 0.0, False
-        dollars = (usage.input_tokens * price.input + usage.output_tokens * price.output) / 1e6
-        return dollars, True
+        cached = min(usage.cached_input_tokens, usage.input_tokens)
+        rate = price.input if price.cached_input is None else price.cached_input
+        dollars = (usage.input_tokens - cached) * price.input + cached * rate
+        return (dollars + usage.output_tokens * price.output) / 1e6, True
 
 
 @lru_cache(maxsize=1)

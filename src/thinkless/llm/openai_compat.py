@@ -189,6 +189,7 @@ class OpenAICompatibleLLM(LLM):
             usage=Usage(
                 input_tokens=getattr(usage, "prompt_tokens", 0) or 0,
                 output_tokens=getattr(usage, "completion_tokens", 0) or 0,
+                cached_input_tokens=_cached_tokens(usage),
             ),
             latency_ms=latency,
             stop_reason=choice.finish_reason,
@@ -206,6 +207,13 @@ class OpenAICompatibleLLM(LLM):
         if self._owns_client:
             old, self._client = self._client, self._new_client()
             old.close()
+
+
+def _cached_tokens(usage: Any) -> int:
+    """Prompt tokens read from the provider's cache, where it reports them."""
+    details = getattr(usage, "prompt_tokens_details", None)
+    cached = getattr(details, "cached_tokens", None)
+    return cached if isinstance(cached, int) else 0
 
 
 def _token_logprobs(choice: Any) -> list[dict[str, Any]] | None:

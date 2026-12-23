@@ -23,8 +23,8 @@ class AnthropicLLM(LLM):
 
     Args:
         model: Claude model id. Defaults to ``claude-opus-5``. For
-            high-volume reply generation, ``claude-sonnet-5`` or
-            ``claude-haiku-4-5`` are the cheaper options.
+            high-volume work, ``claude-sonnet-5-6`` and ``claude-haiku-5-5``
+            are the cheaper options.
         api_key: Defaults to the SDK's credential resolution
             (``ANTHROPIC_API_KEY``, ``ANTHROPIC_AUTH_TOKEN`` or an
             ``ant auth login`` profile).
@@ -129,12 +129,16 @@ class AnthropicLLM(LLM):
                 block.text for block in response.content if getattr(block, "type", None) == "text"
             )
         usage = response.usage
+        read = getattr(usage, "cache_read_input_tokens", 0) or 0
+        written = getattr(usage, "cache_creation_input_tokens", 0) or 0
         return Completion(
             text=text,
             model=getattr(response, "model", None) or self.model,
             usage=Usage(
-                input_tokens=getattr(usage, "input_tokens", 0) or 0,
+                # Anthropic counts cached tokens apart from the others.
+                input_tokens=(getattr(usage, "input_tokens", 0) or 0) + read + written,
                 output_tokens=getattr(usage, "output_tokens", 0) or 0,
+                cached_input_tokens=read,
             ),
             latency_ms=latency,
             stop_reason=response.stop_reason,
