@@ -704,19 +704,29 @@ def test_a_kept_student_writes_its_answers_as_before(tmp_path: Path) -> None:
     assert answer.json()["choices"][0]["message"]["content"] == "Refund"
 
 
-def test_a_conversation_is_kept_once_and_not_once_per_turn(tmp_path: Path) -> None:
+def _full_disk(*_: Any) -> None:
+    raise OSError("No space left on device")
+
+
+def test_a_conversation_is_kept_once_and_not_once_per_turn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     habits, turns = _habits(tmp_path), 40
     body: dict[str, Any] = {"model": "m", "input": "x" * 2000}
-    for _ in range(turns):
+    for turn in range(turns):
+        if turn == 9:
+            monkeypatch.setattr(DailyLog, "append", _full_disk)
         ticket_ = habits.begin(body, {}, "x", RESPONSES)
         assert ticket_ is not None
         ticket_.response = RESPONSES.build_response(ticket_.call, {"$text": '"ok"'}, {})
         habits.served(ticket_)
+        if turn == 9:
+            monkeypatch.undo()  # one lost line costs no conversation
         follow_up = {"model": "m", "input": "y" * 2000}
         body = {**follow_up, "previous_response_id": ticket_.response["id"]}
         body = habits.continue_chain(body) or {}
     (log,) = (tmp_path / "chains").glob("*.jsonl")
-    assert log.stat().st_size < turns * 2600
+    assert log.stat().st_size < turns * 6500  # every turn in full would take 80 KB of them
     # Another worker puts the whole conversation together again.
     last = ticket_.response["id"]
     other = _habits(tmp_path).continue_chain({"input": "z", "previous_response_id": last})
@@ -734,14 +744,103 @@ def test_a_log_with_a_limit_deletes_its_oldest_parts(tmp_path: Path) -> None:
     assert log.follow("r0") is None
 
 
+def test_a_conversation_outlives_the_day_it_began(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    habits, body = _habits(tmp_path, retention_days=1), {"model": "m", "input": "turn 0"}
+    for day in range(1, 6):
+        stamp = f"2026-12-{day:02d}T08:00:00.000+00:00"
+        monkeypatch.setattr("thinkless.habits.runtime._now", lambda stamp=stamp: stamp)
+        monkeypatch.setattr("thinkless.habits.calls._now", lambda stamp=stamp: stamp)
+        ticket_ = habits.begin(body, {}, "x", RESPONSES)
+        assert ticket_ is not None
+        ticket_.response = RESPONSES.build_response(ticket_.call, {"$text": '"ok"'}, {})
+        habits.served(ticket_)
+        body = {"model": "m", "input": f"turn {day}"}
+        body["previous_response_id"] = ticket_.response["id"]
+        # Another worker each time, so that only the files count.
+        habits = _habits(tmp_path, retention_days=1)
+        found = habits.continue_chain(body)
+        assert found is not None
+        assert len(found["input"]) == 2 * day + 1
+        body = found
+
+
+def test_the_environment_can_always_switch_habits_off(
+    directory: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("THINKLESS_HABITS_MODE", "off")
+    with client_for(_habits(directory, mode="auto"), FakeLLM()) as client:
+        assert not _local(client, request_body(KNOWN))
+    monkeypatch.setenv("THINKLESS_HABITS_MODE", "auto")
+    assert _habits(directory, mode="shadow").mode == "shadow"  # it never makes one bolder
+    monkeypatch.setenv("THINKLESS_HABITS_MODE", "of")
+    with pytest.raises(ValueError, match="THINKLESS_HABITS_MODE"):
+        _habits(directory)
+
+
+@pytest.mark.parametrize("api", sorted(APIS))
+def test_a_call_and_its_record_belong_to_the_same_site(api: str) -> None:
+    """Whatever is left out of the log must not make the site look like another."""
+    fields = {
+        "headers": {"type": "string", "description": "see https://x.test/a?b=c"},
+        "url": {"type": "string"},
+        "api_key": {"type": "string"},
+    }
+    schema = {"type": "object", "properties": fields}
+    body = json.loads(json.dumps(BASIC[api] if api != "chat" else request_body("hello")))
+    body.pop("response_format", None)
+    if api == "gemini":
+        declared = {"name": "f", "parameters": schema}
+        body["tools"] = [{"functionDeclarations": [declared]}]
+        body["toolConfig"] = {"functionCallingConfig": {"mode": "ANY"}}
+    elif api == "converse":
+        spec = {"name": "f", "inputSchema": {"json": schema}}
+        body["toolConfig"] = {"tools": [{"toolSpec": spec}], "toolChoice": {"tool": {"name": "f"}}}
+        body["additionalModelRequestFields"] = {"api_key": "SECRET"}
+    elif api == "messages":
+        body["tools"] = [{"name": "f", "input_schema": schema}]
+        body["tool_choice"] = {"type": "tool", "name": "f"}
+    else:
+        flat = {"name": "f", "parameters": schema}
+        nested = {"type": "function", "function": flat}
+        body["tools"] = [nested if api == "chat" else {"type": "function", **flat}]
+        body["tool_choice"] = {
+            "type": "function",
+            **({"function": {"name": "f"}} if api == "chat" else {"name": "f"}),
+        }
+    body["api_key"] = "SECRET"
+    record = loggable(body, media=False)
+    assert "SECRET" not in json.dumps(record)
+    live, logged = APIS[api].parse_request(body), APIS[api].parse_request(record)
+    assert live is not None
+    assert logged is not None
+    assert live.settings == logged.settings
+    assert live.contract_id == logged.contract_id
+    assert live.answerable == logged.answerable
+
+
 def test_search_keys_and_addresses_with_tokens_are_not_recorded(tmp_path: Path) -> None:
     search = {"type": "azure_search", "parameters": {"endpoint": "https://s", "key": "SECRET-1"}}
     server = {"type": "mcp", "server_url": "https://user:SECRET-2@h.test/SECRET-3?t=SECRET-4"}
     schema = {"type": "object", "properties": {"headers": {"type": "string"}}}
     own = {"type": "function", "function": {"name": "f", "parameters": schema}}
-    kept = loggable({"data_sources": [search], "tools": [server, own]}, media=False)
+    shell = {"type": "shell", "domain_secrets": [{"name": "a", "value": "SECRET-5"}]}
+    maps = {"googleMaps": {"apiKeyConfig": {"apiKeyString": "SECRET-6"}}}
+    more = {"mcp_servers": [{"url": "https://h.test", "authorization_token": "SECRET-7"}]}
+    kept = loggable(
+        {
+            "data_sources": [search, {"url": "https://h.test/x?sig=SECRET-8"}],
+            "tools": [server, own, shell, maps],
+            "additionalModelRequestFields": more,
+            "extra_headers": {"x-key": "SECRET-9"},
+            "max_tokens": 5,
+        },
+        media=False,
+    )
     assert "SECRET" not in json.dumps(kept)
-    assert kept["tools"] == [{"type": "mcp", "server_url": "https://h.test"}, own]
+    assert kept["max_tokens"] == 5
+    assert kept["tools"][:2] == [{"type": "mcp", "server_url": "https://h.test"}, own]
     call = parse_request({**request_body(KNOWN), "data_sources": [search]})
     assert call is not None
     assert not call.answerable

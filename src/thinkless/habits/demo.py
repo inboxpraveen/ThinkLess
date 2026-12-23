@@ -114,6 +114,7 @@ def run_demo(
     root = Path(directory) if directory is not None else Path(tempfile.mkdtemp(prefix="habits-"))
     llm = _StandIn()
     habits = Habits(root, learn_every=None, seed=0)
+    habits.mode = "auto"  # nothing here is a real call
     sync, _ = transport_classes("httpx")
     client = httpx.Client(
         base_url="https://llm.example/v1",

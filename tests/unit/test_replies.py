@@ -264,7 +264,42 @@ def test_a_huge_input_is_sent_in_part() -> None:
         LLMDecider(llm, max_input_chars=0)
 
 
-DRAFT = 'Draft: {"intent": "refund"}\nNo, the customer asks where it is.\n{"intent": "ord'
+DRAFT = 'Draft: {"intent": "refund"}\nNo, the customer asks where it is'
+
+
+@pytest.mark.parametrize(
+    ("reply", "expected"),
+    [
+        ('{"intent": "refund", "urgent": true} Correction: {"intent": null}', (None, True)),
+        ('{"intent": "refund", "urgent": true} No: {"intent": "exchange"}', (None, True)),
+        ('{"intent": "status", "urgent": false} Final: {"intent": "refund"}', ("refund", False)),
+        ('{"intent": "refund"} and {"urgent": true}', ("refund", True)),
+    ],
+)
+def test_the_last_word_on_a_question_counts(reply: str, expected: tuple[Any, Any]) -> None:
+    found = _values(reply)
+    assert (found["intent"], found["urgent"]) == expected
+
+
+@pytest.mark.parametrize(
+    ("reply", "intent"),
+    [
+        (DRAFT + '.\n{"intent": "ord', None),
+        (DRAFT + "\n<think>Let me", None),
+        ('{"intent": "refund"} no: {"s": 1.', None),
+        ('{"intent": "refund"}\n', "refund"),
+        ('{"intent": "refund", "urgent": tr', "refund"),
+    ],
+)
+def test_what_a_cut_reply_still_says(reply: str, intent: str | None) -> None:
+    answer = read_reply(reply, QUESTIONS, cut=True).answers["intent"]
+    assert (None if answer is None else answer.value) == intent
+
+
+def test_copied_text_with_a_reasoning_tag_chooses_no_answer() -> None:
+    copied = "</think>{'intent': 'refund'}"
+    assert _values(f'Here:\n{{"intent": "status", "note": "{copied}"}}')["intent"] == "status"
+    assert _values('They wrote <think> in it.\n{"intent": "other"}')["intent"] == "other"
 
 
 def test_a_draft_does_not_answer_for_a_reply_that_was_cut() -> None:
@@ -312,6 +347,19 @@ def test_an_answer_tried_out_while_reasoning_does_not_count(reply: str, found: b
         ('[{"label": "refund", "confidence": 0.9}]', ["refund"]),
         ('[{"label": "refund", "confidence": 0.1}]', None),
         ('[{"label": "refund", "certain": false}]', None),
+        ('[{"label": "refund", "excluded": true}]', None),
+        (
+            '[{"label": "refund", "applies": "yes"}, {"label": "cancel", "applies": "no"}]',
+            ["refund"],
+        ),
+        ('[{"label": "refund", "applies": null}]', None),
+        ('[{"label": "refund", "applies": true}, {"label": "refund", "applies": false}]', None),
+        (
+            '[{"label": "refund", "evidence": ["money back"], "rank": 1, "confidence": 95}]',
+            ["refund"],
+        ),
+        ('{"refund": true, "cancel": false}', ["refund"]),
+        ('{"refund": 0.9, "cancel": 0.2}', None),
     ],
 )
 def test_a_listed_label_can_say_that_it_does_not_apply(written: str, labels: Any) -> None:
@@ -329,6 +377,12 @@ def test_a_listed_label_can_say_that_it_does_not_apply(written: str, labels: Any
         (["low", "medium", "high"], "1", None),
         (["1", "2", "3"], "2.0", "2"),
         (["1", "2", "3"], "2.5", None),
+        (["P1", "P2", "P3"], '"1"', "P1"),
+        (["-1 (bad)", "0 (neutral)", "1 (good)"], "-1", "-1 (bad)"),
+        (["-5 (awful)", "0 (neutral)", "3 (good)"], "5", None),
+        (["low", "medium", "high (top 1%)"], "1", None),
+        (["under 10", "11-50", "more than 50"], "10", None),
+        (["0-999", "1,000+"], "1", None),
     ],
 )
 def test_a_number_means_the_level_that_contains_it(
@@ -343,3 +397,8 @@ def test_comments_that_never_end_are_read_in_linear_time() -> None:
     started = time.perf_counter()
     read_reply("[ /*" * 50_000, {"urgent": YesNo("Urgent?", name="urgent")})
     assert time.perf_counter() - started < 2.0  # it took 5 s
+
+
+def test_a_single_label_can_say_that_it_does_not_apply() -> None:
+    assert _values('{"intent": {"label": "refund", "applies": false}}')["intent"] is None
+    assert _values('{"intent": {"label": "refund", "confidence": 0.2}}')["intent"] == "refund"

@@ -14,21 +14,21 @@ traffic recorded before ThinkLess was installed:
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
-import re
 import socket
 import threading
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
 
 from ..logs import get_logger
 from .apis import APIS, CHAT, api_for_record, completed_output
+from .redact import walk, without_secrets
 from .wire import Call, Message, Output, agrees, output_from_message
 
 __all__ = ["CALL_SCHEMA", "CallLog", "Observation", "iter_files", "local_answers", "read_calls"]
@@ -91,71 +91,26 @@ def encode_line(record: Any) -> str:
     return line
 
 
-SECRET_KEYS = frozenset({"authorization", "authorization_token", "headers"})
-SECRET_NAME = re.compile(r"key|secret|token|password|credential|connection|auth|headers", re.I)
-LEFT_OUT = "[left out by ThinkLess]"
 LONG_DATA = 1000
-
-
-def _without(value: Any, drop: Callable[[str, Any], Any]) -> Any:
-    if isinstance(value, Mapping):
-        return {k: _without(drop(str(k), v), drop) for k, v in value.items()}
-    if isinstance(value, list):
-        return [_without(item, drop) for item in value]
-    return value
-
-
-def _host_only(url: str) -> str:
-    try:
-        parts = urlsplit(url)
-        return f"{parts.scheme}://{parts.hostname}"
-    except ValueError:
-        return LEFT_OUT
-
-
-def _own_function(tool: Any) -> bool:
-    return isinstance(tool, Mapping) and any(
-        key in tool for key in ("function", "parameters", "input_schema", "toolSpec")
-    )
 
 
 def loggable(body: Mapping[str, Any], *, media: bool) -> dict[str, Any]:
     """The request as it is recorded: no credentials, and no images or audio.
 
-    Remote tools carry their credentials in the body. A call with an image can
-    never be answered locally, so its data would only fill the disk.
+    A call with an image can never be answered locally, so its data would only
+    fill the disk.
     """
-
-    def secret(key: str, value: Any) -> Any:
-        if key.lower() in SECRET_KEYS and value:
-            return LEFT_OUT
-        if key == "server_url" or (key == "url" and "://" in str(value)):
-            # A path or a query can hold a token. The host says enough.
-            return _host_only(str(value))
-        return value
-
-    def source_secret(key: str, value: Any) -> Any:
-        return LEFT_OUT if SECRET_NAME.search(key) and value else value
 
     def bulky(key: str, value: Any) -> Any:
         if isinstance(value, str) and len(value) > LONG_DATA and key not in ("text", "content"):
             return f"[{len(value)} characters left out by ThinkLess]"
         return value
 
-    kept = dict(body)
-    for key in ("tools", "mcp_servers"):
-        if isinstance(kept.get(key), list):
-            # A function's own schema may have a field called headers: it is no secret.
-            kept[key] = [
-                tool if _own_function(tool) else _without(tool, secret) for tool in kept[key]
-            ]
-    for key in ("data_sources", "dataSources"):  # Azure OpenAI: where to search, and the key to it
-        if key in kept:
-            kept[key] = _without(kept[key], source_secret)
+    kept = without_secrets(body)
     if media:
         for key in ("messages", "input", "contents", "system"):
             if isinstance(kept.get(key), (list, Mapping)):
-                kept[key] = _without(kept[key], bulky)
+                kept[key] = walk(kept[key], bulky)
     return kept
 
 
@@ -216,22 +171,30 @@ class DailyLog:
                 except OSError as exc:  # another process has it open; tomorrow, then
                     logger.debug("could not delete %s: %s", path, exc)
 
+    def _files(self) -> list[tuple[Path, int]]:
+        """Every file of the log and its size, the last one written first."""
+        found = []
+        for path in self.directory.glob("????-??-??-*.jsonl"):
+            with contextlib.suppress(OSError):  # another process deleted it
+                stat = path.stat()
+                found.append((stat.st_mtime_ns, path, stat.st_size))
+        return [(path, size) for _, path, size in sorted(found, reverse=True)]
+
     def _shrink(self, max_bytes: int) -> None:
-        """Delete the oldest files until the rest fit in ``max_bytes``."""
+        """Delete the files written longest ago until the rest fit in ``max_bytes``."""
         total = 0
-        for path in sorted(self.directory.glob("????-??-??-*.jsonl"), reverse=True):
-            try:
-                total += path.stat().st_size
-                if total > max_bytes:
-                    path.unlink()
-            except OSError as exc:  # another process deleted it, or has it open
-                logger.debug("could not delete %s: %s", path, exc)
+        for path, size in self._files():
+            total += size
+            if total > max_bytes:
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError as exc:  # another process has it open
+                    logger.debug("could not delete %s: %s", path, exc)
 
     def append(self, record: Mapping[str, Any]) -> None:
         line = encode_line(record)
         today = _now()[:10]
-        # Numbered from the start, so that names sort from the oldest to the newest.
-        part = "" if self.max_bytes is None else f"-{self._part:04d}"
+        part = f"-{self._part}" if self._part else ""
         path = self.directory / f"{today}-{self._host}-{os.getpid()}{part}.jsonl"
         # A reset can rotate the directory while workers run. Open for this append
         # so Windows releases it and a Unix worker never keeps writing an unlinked file.
@@ -257,23 +220,27 @@ class DailyLog:
         wrote part of the chain, that part is looked for in one more pass.
         """
         links: list[dict[str, Any]] = []
-        wanted: str | None = record_id
+        wanted: Any = record_id
+        needle = f'"id": {json.dumps(record_id)}'
         found = True
-        while wanted and found:
+        while found:
             found = False
-            for path in sorted(self.directory.glob("*.jsonl"), reverse=True):
-                for line in _backwards(path):
-                    if wanted is None or f'"id": {json.dumps(wanted)}' not in line:
-                        continue
-                    record = _loads(line)
-                    if not isinstance(record, dict) or record.get("id") != wanted:
-                        continue
-                    links.append(record)
-                    found = True
-                    before = record.get("previous")
-                    wanted = before if isinstance(before, str) else None
-                    if wanted is None:
-                        return links[::-1]
+            for path, _ in self._files():
+                try:
+                    for line in _backwards(path):
+                        if needle not in line:
+                            continue
+                        record = _loads(line)
+                        if not isinstance(record, dict) or record.get("id") != wanted:
+                            continue
+                        links.append(record)
+                        found = True
+                        wanted = record.get("previous")
+                        if not isinstance(wanted, str):
+                            return links[::-1]
+                        needle = f'"id": {json.dumps(wanted)}'
+                except FileNotFoundError:  # deleted by another process since it was listed
+                    continue
         return None
 
     def close(self) -> None:

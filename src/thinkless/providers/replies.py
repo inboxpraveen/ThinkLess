@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from json.decoder import scanstring  # type: ignore[attr-defined]
 from typing import Any
@@ -24,18 +24,26 @@ __all__ = ["Reply", "read_reply"]
 # Levels of nesting read. Answers need three; past this the text is not one.
 MAX_DEPTH = 32
 # Places in a reply where a value is tried. Text full of braces is not an answer.
-MAX_STARTS = 1000
+MAX_STARTS = 3000
 
 _YES = {"yes", "true", "y", "1"}
 _NO = {"no", "false", "n", "0"}
 
-_OPEN = re.compile(r"<(think|thinking|reasoning)>", re.IGNORECASE)
-_CLOSE = re.compile(r"</(think|thinking|reasoning)>", re.IGNORECASE)
-_START = re.compile(r"[{\[]")
-_LEAD = re.compile(r"\s*(?:`{3}\w*\s*)?(?=[{\[])")
+_CLOSE = re.compile(r"</(?:think|thinking|reasoning)>", re.IGNORECASE)
+# A value, the end of reasoning, or its start: a tag in the middle of a sentence is a word.
+_MARK = re.compile(
+    r"[{\[]|(?P<close></(?:think|thinking|reasoning)>)(?:\s*<(?:think|thinking|reasoning)>)?"
+    r"|(?P<open>(?:^|(?<=\n))[ \t]*<(?:think|thinking|reasoning)>)",
+    re.IGNORECASE,
+)
+_REST = re.compile(r"\s*(?:`{3}\s*)?")
 _SKIP = re.compile(r"(?:\s+|//[^\n]*)*")
 _NUMBER = re.compile(r"-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?(?![\w.])")
-_DIGITS = re.compile(r"\d{1,15}(?:\.\d{1,15})?")
+# A level with one number in it, after the same word or none: "4 stars", "P1", "-1 (bad)".
+_NUMBERED = re.compile(
+    r"(?P<before>(?:[^\W\d_]+[\s_#:.-]*)?)"
+    r"(?P<number>-?(?:\d{1,3}(?:,\d{3})+|\d{1,15})(?:\.\d{1,15})?)(?P<after>\D*)"
+)
 _WORD = re.compile(r"[^\W\d][\w \-]*")
 _LITERALS: dict[str, Any] = {
     "true": True,
@@ -52,6 +60,7 @@ _ESCAPES = {"n": "\n", "t": "\t", "r": "\r"}
 _VALUE_KEYS = ("label", "answer", "value", "choice", "level")
 # Keys that say whether a listed label applies: {"label": "refund", "applies": false}.
 _APPLIES = {"applies", "applicable", "selected", "present", "included", "match", "matches"}
+_CONFIDENCE = {"confidence", "probability", "likelihood", "certainty", "score"}
 
 
 @dataclass
@@ -70,6 +79,8 @@ class Reply:
 
     answers: dict[str, Answer | None]
     spans: dict[str, tuple[int, int]] = field(default_factory=dict)
+    # The questions the reply speaks of, also where it gives no usable answer.
+    named: set[str] = field(default_factory=set)
 
 
 class _NotAValueError(Exception):
@@ -191,54 +202,41 @@ def _list(text: str, start: int, depth: int) -> _Node:
     return _Node(items, start, len(text), closed=False)
 
 
-def _after_reasoning(text: str) -> int | None:
-    """Where the answer starts, or None when the reply ends inside its reasoning.
+def _values(text: str) -> list[_Node]:
+    """The objects and lists a reply gives as its answer, outermost ones, in order.
 
-    Reasoning often tries out answers in the same JSON shape. Some servers drop
-    the opening tag, so a closing tag alone ends reasoning too, unless it is
-    part of the answer: text copied from the input can contain one.
+    Reasoning often tries out answers in the same JSON shape, so what stands
+    between reasoning tags is passed over. Some servers drop the opening tag: a
+    closing tag alone makes everything before it reasoning. A tag inside a
+    value is text the model copied from the input, and ends nothing.
     """
-    lead = len(text) - len(text.lstrip())
-    opened = _OPEN.match(text, lead)
-    if opened:
-        closed = _CLOSE.search(text, opened.end())
-        return closed.end() if closed else None
-    begin = 0
-    first = _LEAD.match(text)
-    if first:
-        try:
-            begin = _value(text, first.end()).end
-        except _NotAValueError:
-            begin = 0
-    closed = _CLOSE.search(text, begin)
-    return closed.end() if closed else 0
-
-
-def _values(text: str, index: int) -> Iterator[_Node]:
-    """The objects and lists written in the text, outermost ones, in order.
-
-    What stands between reasoning tags is passed over. A tag inside a value is
-    text the model copied, and ends nothing.
-    """
-    opened = _OPEN.search(text, index)
-    for _ in range(MAX_STARTS):
-        match = _START.search(text, index, opened.start() if opened else len(text))
-        if match is None:
-            closed = _CLOSE.search(text, opened.end()) if opened else None
-            if closed is None:  # the end, or a reply that was cut while it reasoned
-                return
-            index = closed.end()
-            opened = _OPEN.search(text, index)
-            continue
-        try:
-            node = _value(text, match.start())
-        except _NotAValueError:
-            index = match.start() + 1
-            continue
-        yield node
-        index = node.end
-        if opened and opened.start() < index:
-            opened = _OPEN.search(text, index)
+    found: list[_Node] = []
+    index = starts = 0
+    while mark := _MARK.search(text, index):
+        index = mark.end()
+        if mark["open"]:
+            closed = _CLOSE.search(text, index)
+            if closed is None:  # it was still thinking when the reply ended
+                break
+            index = closed.start()
+        elif mark["close"]:
+            found = []
+            if index > mark.end("close"):  # and another block of it begins
+                closed = _CLOSE.search(text, index)
+                if closed is None:
+                    break
+                index = closed.start()
+        else:
+            starts += 1
+            if starts > MAX_STARTS:
+                return []
+            try:
+                node = _value(text, mark.start())
+            except _NotAValueError:
+                continue
+            found.append(node)
+            index = node.end
+    return found
 
 
 # ---------------------------------------------------------- matching answers
@@ -284,13 +282,48 @@ def _written(text: str, node: _Node) -> str:
     return node.value if isinstance(node.value, str) else text[node.start : node.end]
 
 
-def _unwrap(node: _Node) -> _Node | None:
+def _truth(text: str, node: _Node) -> bool | None:
+    if isinstance(node.value, (list, dict)):
+        return None
+    word = _written(text, node).strip().strip("\"'` .,;:!").lower()
+    return True if word in _YES else False if word in _NO else None
+
+
+def _applies(text: str, node: _Node, *, listed: bool = False) -> bool | None:
+    """Whether an object with a label in it says that the label applies. None when unclear.
+
+    Models add notes to a label: a reason, a quote, a rank. Those say nothing.
+    A yes or no does, and one whose meaning is not known could be "excluded".
+    """
+    if not isinstance(node.value, dict):
+        return True
+    applies = True
+    for name, item in node.value.items():
+        key = _normalize(name)
+        if name in _VALUE_KEYS:
+            continue
+        truth = _truth(text, item)
+        if key in _APPLIES:
+            if truth is None:
+                return None
+            applies = applies and truth
+        elif isinstance(item.value, (int, float)) and not isinstance(item.value, bool):
+            # Of a list, an unlikely label is a mention. A single one is the answer.
+            sure = item.value / 100 if item.value > 1 and key != "score" else item.value
+            if listed and key in _CONFIDENCE and not sure >= 0.5:
+                return None
+        elif truth is not None:
+            return None
+    return applies
+
+
+def _unwrap(text: str, node: _Node) -> _Node | None:
     """The scalar inside a list of one item or an object such as {"label": ...}."""
     if isinstance(node.value, list):
         node = node.value[0] if len(node.value) == 1 else _Node([], 0, 0)
     elif isinstance(node.value, dict):
         inner = [node.value[key] for key in _VALUE_KEYS if key in node.value]
-        node = inner[0] if len(inner) == 1 else _Node([], 0, 0)
+        node = inner[0] if len(inner) == 1 and _applies(text, node) else _Node([], 0, 0)
     return None if isinstance(node.value, (list, dict)) or not node.closed else node
 
 
@@ -299,65 +332,62 @@ def _choice(question: Choice, text: str, node: _Node) -> Answer | None:
     return None if label is None else Answer(value=label)
 
 
-def _applies(item: _Node) -> bool | None:
-    """Whether an item of a list of labels says that its label applies. None when unclear."""
-    if not isinstance(item.value, dict):
-        return True
-    for key, node in item.value.items():
-        if key in _VALUE_KEYS or isinstance(node.value, str) or node.value in (None, True):
-            continue
-        if node.value is False and _normalize(key) in _APPLIES:
-            return False
-        if node.value is False or not isinstance(node.value, float) or node.value < 0.5:
-            return None
-    return True
-
-
 def _multi_choice(question: MultiChoice, text: str, node: _Node) -> Answer | None:
     """Every label of the list. One that is not an option spoils the answer, not just itself."""
-    items = node.value if isinstance(node.value, list) else [node]
-    found: set[str] = set()
-    for item in items:
-        applies = _applies(item)
-        if applies is None:
-            return None
-        if not applies:
-            continue
-        scalar = _unwrap(item)
-        if scalar is None or scalar.value is None:
-            return None
-        label = _match_option(question.options, _written(text, scalar))
-        if label is None:
-            return None
-        found.add(label)
-    return Answer(value=[label for label in question.options if label in found])
+    said: dict[str, set[bool]] = {}
+    marks = node.value if isinstance(node.value, dict) else {}
+    names = {name: _match_option(question.options, name) for name in marks}
+    if marks and None not in names.values():  # {"refund": true, "cancel": false}
+        for name, item in marks.items():
+            truth = _truth(text, item)
+            if truth is None:
+                return None
+            said.setdefault(str(names[name]), set()).add(truth)
+    else:
+        for item in node.value if isinstance(node.value, list) else [node]:
+            applies = _applies(text, item, listed=True)
+            if isinstance(item.value, dict):
+                inner = [item.value[key] for key in _VALUE_KEYS if key in item.value]
+                item = inner[0] if len(inner) == 1 else _Node([], 0, 0)
+            if applies is None or item.value is None or isinstance(item.value, (list, dict)):
+                return None
+            label = _match_option(question.options, _written(text, item))
+            if label is None:
+                return None
+            said.setdefault(label, set()).add(applies)
+    if any(len(answers) > 1 for answers in said.values()):
+        return None
+    return Answer(value=[label for label in question.options if said.get(label) == {True}])
+
+
+def _numbered(levels: Sequence[str]) -> list[float] | None:
+    """The number in each level's name, when all levels are named alike."""
+    found = [_NUMBERED.fullmatch(level.strip()) for level in levels]
+    if len({None if m is None else m["before"].strip().lower() for m in found}) != 1:
+        return None
+    return [float(m["number"].replace(",", "")) for m in found if m is not None] or None
 
 
 def _score(question: Score, text: str, node: _Node) -> Answer | None:
     levels = list(question.levels)
-    level = _match_option(dict.fromkeys(levels), _written(text, node))
+    written = _written(text, node).strip()
+    level = _match_option(dict.fromkeys(levels), written)
     if level is None and isinstance(node.value, float) and node.value.is_integer():
         level = _match_option(dict.fromkeys(levels), str(int(node.value)))
-    if level is not None:
-        return Answer(value=float(levels.index(level)), level=level, raw={"level": level})
-    # 4 means "4 stars". On a scale of words a number is a guess, since some
-    # models count from zero and others from one.
-    number = node.value
-    if isinstance(number, bool) or not isinstance(number, (int, float)):
+    if level is None and _NUMBER.fullmatch(written):
+        # 4 means "4 stars". On a scale of words a number is a guess, since
+        # some models count from zero and others from one.
+        numbers = _numbered(levels) or []
+        if numbers.count(float(written)) == 1:
+            level = levels[numbers.index(float(written))]
+    if level is None:
         return None
-    named = [name for name in levels if number in map(float, _DIGITS.findall(name))]
-    if len(named) != 1:
-        return None
-    return Answer(value=float(levels.index(named[0])), level=named[0], raw={"level": named[0]})
+    return Answer(value=float(levels.index(level)), level=level, raw={"level": level})
 
 
 def _yes_no(question: YesNo, text: str, node: _Node) -> Answer | None:
-    if isinstance(node.value, bool):
-        return Answer(value=node.value)
-    word = _written(text, node).strip().strip("\"'` .,;:!").lower()
-    if word in _YES:
-        return Answer(value=True)
-    return Answer(value=False) if word in _NO else None
+    truth = _truth(text, node)
+    return None if truth is None else Answer(value=truth)
 
 
 def _field_text(text: str, node: _Node | None) -> str | None:
@@ -400,7 +430,7 @@ def _answer(question: Question, text: str, node: _Node) -> Answer | None:
         return _extract(question, text, node)
     if isinstance(question, MultiChoice):
         return _multi_choice(question, text, node)
-    scalar = _unwrap(node)
+    scalar = _unwrap(text, node)
     if scalar is None or scalar.value is None:
         return None
     return _READERS[type(question)](question, text, scalar)
@@ -428,6 +458,7 @@ def _from_object(node: _Node, text: str, questions: Mapping[str, Question]) -> R
     for key, name in names.items():
         if name is None:
             continue
+        reply.named.add(key)
         reply.answers[key] = _answer(questions[key], text, members[name])
         if reply.answers[key] is not None:
             reply.spans[key] = (members[name].start, members[name].end)
@@ -437,7 +468,7 @@ def _from_object(node: _Node, text: str, questions: Mapping[str, Question]) -> R
 def _from_list(node: _Node, text: str, questions: Mapping[str, Question]) -> Reply:
     """The answers of a list of objects, where they do not contradict each other."""
     parts = [_from_object(i, text, questions) for i in node.value if isinstance(i.value, dict)]
-    reply = Reply(dict.fromkeys(questions))
+    reply = Reply(dict.fromkeys(questions), named={key for part in parts for key in part.named})
     for key in questions:
         given = [part for part in parts if part.answers[key] is not None]
         if given and all(part.answers[key] == given[0].answers[key] for part in given):
@@ -449,20 +480,26 @@ def _from_list(node: _Node, text: str, questions: Mapping[str, Question]) -> Rep
 def read_reply(text: str, questions: Mapping[str, Question], *, cut: bool = False) -> Reply:
     """Map a model's reply onto the questions. What it does not answer is None.
 
-    When the reply holds several objects, the one that answers the most
-    questions counts, and the last of those: models state their answer after
-    their drafts. A reply cut off at the token limit (``cut``) gives the answers
-    of its last object that were finished before the cut, and no earlier draft.
+    When the reply speaks of a question more than once, the last time counts:
+    models state their answer after their drafts, and may take one back.
+
+    In a reply cut off at the token limit (``cut``), more was to come. An
+    object that was finished may have been a draft, unless nothing followed it.
+    Of an object that was not, the answers finished before the cut count.
     """
-    best = Reply(dict.fromkeys(questions))
-    begin = _after_reasoning(text)
-    if begin is None:
-        return best
-    for node in _values(text, begin):
+    result = Reply(dict.fromkeys(questions))
+    nodes = _values(text)
+    if nodes and not nodes[-1].closed:
+        nodes = nodes[-1:]
+    elif nodes and cut and not _REST.fullmatch(text, nodes[-1].end):
+        nodes = []
+    for node in nodes:
         read = _from_object if isinstance(node.value, dict) else _from_list
         reply = read(node, text, questions)
-        # An answer the cut interrupted still replaces the draft before it.
-        interrupted = not node.closed and (cut or bool(reply.spans))
-        if interrupted or (reply.spans and len(reply.spans) >= len(best.spans)):
-            best = reply
-    return best
+        for key in reply.named:
+            result.named.add(key)
+            result.answers[key] = reply.answers[key]
+            result.spans.pop(key, None)
+            if key in reply.spans:
+                result.spans[key] = reply.spans[key]
+    return result

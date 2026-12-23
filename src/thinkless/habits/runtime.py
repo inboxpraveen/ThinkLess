@@ -52,7 +52,7 @@ __all__ = ["MODES", "Habits", "Ticket", "default_habits"]
 
 logger = get_logger("habits")
 
-MODES = ("auto", "shadow", "record", "off")
+MODES = ("auto", "shadow", "record", "off")  # from the boldest to the most careful
 AUDIT_WINDOW = 200
 MIN_AUDITS = 20
 PLAN_CHECK_S = 2.0
@@ -67,6 +67,9 @@ COMPLAIN_EVERY_S = 60.0
 # Responses answer. OpenAI keeps stored responses as long.
 CHAIN_DAYS = 30
 CHAIN_DISK_BYTES = 1024 * 1024 * 1024
+CHAIN_LINKS = 16
+"""Turns written as what they add. Then the whole conversation once more, so that a
+lost line costs a few turns, and none depends on a file of another day."""
 CHAINS_KEPT = 2048
 CHAIN_BYTES_KEPT = 64 * 1024 * 1024
 
@@ -75,11 +78,21 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
 
 
+@dataclass(frozen=True)
+class _Chain:
+    """What a local Responses answer saw and said, and how it is written on disk."""
+
+    history: list[Any]
+    size: int
+    links: int  # lines needed to put it together
+    day: str  # when the first of those was written
+
+
 class _Continued(dict[str, Any]):
     """A request whose first ``earlier`` input items come from the chain of ``previous``."""
 
     previous: str
-    earlier: int
+    earlier: _Chain
 
 
 @dataclass
@@ -126,6 +139,8 @@ class Habits:
         mode: ``auto`` answers active sites locally; ``shadow`` computes
             local answers and logs agreement but always uses the LLM;
             ``record`` only records calls; ``off`` passes everything through.
+            When ``THINKLESS_HABITS_MODE`` is set, the more careful of the two
+            counts, so an operator can always switch Habits off.
         target: Agreement with the LLM a site needs before it is answered
             locally, as a lower confidence bound.
         confidence: Level of that bound.
@@ -172,8 +187,14 @@ class Habits:
             raise ValueError(f"unknown mode {mode!r}; choose one of {', '.join(MODES)}")
         if not 0.0 <= audit <= 1.0:
             raise ValueError("audit must be between 0 and 1")
+        # The environment can make it more careful than the code says, never bolder.
+        asked = os.environ.get("THINKLESS_HABITS_MODE") or mode
+        if asked not in MODES:
+            raise ValueError(
+                f"unknown THINKLESS_HABITS_MODE {asked!r}; choose one of {', '.join(MODES)}"
+            )
         self.directory = Path(directory)
-        self.mode = mode
+        self.mode = max(mode, asked, key=MODES.index)
         self.options = LearnOptions(
             target=target, confidence=confidence, min_calls=min_calls, confirm_calls=confirm_calls
         )
@@ -205,8 +226,7 @@ class Habits:
         self._suspended: dict[str, str] = {}
         self._suspended_student: dict[str, Any] = {}
         self._serving: dict[str, Any] = {}
-        # Response id -> (history, its size in bytes), oldest first.
-        self._chains: OrderedDict[str, tuple[list[Any], int]] = OrderedDict()
+        self._chains: OrderedDict[str, _Chain] = OrderedDict()  # by response id, oldest first
         self._chain_bytes = 0
         self._since_learn = 0
         self._learning: threading.Thread | None = None
@@ -497,43 +517,48 @@ class Habits:
             if isinstance(item, Mapping)
         ]
         history = [*list(items or []), *output]
-        size = len(encode_line(history))
         key = str(ticket.response["id"])
+        # On disk too: the follow-up may reach another worker, or this one restarted.
+        # Only what is new, or every turn would write the conversation once more.
+        today, links = _now()[:10], 1
+        record: dict[str, Any] = {"id": key, "ts": _now(), "items": history}
+        if isinstance(ticket.body, _Continued):
+            earlier = ticket.body.earlier
+            if earlier.day == today and earlier.links < CHAIN_LINKS:
+                links = earlier.links + 1
+                record["items"] = history[len(earlier.history) :]
+                record["previous"] = ticket.body.previous
+        try:
+            self._chain_log.append(record)
+        except Exception as exc:
+            links = CHAIN_LINKS  # nothing to build on: the next turn writes it all
+            self._complain(f"keep local responses in {self.directory}", exc)
+        self._keep_chain(key, _Chain(history, len(encode_line(history)), links, today))
+
+    def _keep_chain(self, key: str, chain: _Chain) -> None:
         with self._lock:
             if key in self._chains:
-                self._chain_bytes -= self._chains.pop(key)[1]
-            self._chains[key] = (history, size)
-            self._chain_bytes += size
+                self._chain_bytes -= self._chains.pop(key).size
+            self._chains[key] = chain
+            self._chain_bytes += chain.size
             # Bounded by count and by size: one long conversation repeats its
             # whole history in every link of its chain.
             while self._chains and (
                 len(self._chains) > CHAINS_KEPT or self._chain_bytes > CHAIN_BYTES_KEPT
             ):
-                self._chain_bytes -= self._chains.popitem(last=False)[1][1]
-        # And on disk: the follow-up may reach another worker, or this one restarted.
-        # Only what is new, or every turn would write the conversation once more.
-        record: dict[str, Any] = {"id": key, "items": history}
-        if isinstance(ticket.body, _Continued):
-            record = {
-                "id": key,
-                "previous": ticket.body.previous,
-                "items": history[ticket.body.earlier :],
-            }
-        try:
-            self._chain_log.append(record)
-        except Exception as exc:
-            self._complain(f"keep local responses in {self.directory}", exc)
+                self._chain_bytes -= self._chains.popitem(last=False)[1].size
 
-    def _find_chain(self, response_id: str) -> list[Any] | None:
+    def _find_chain(self, response_id: str) -> _Chain | None:
         with self._lock:
             kept = self._chains.get(response_id)
         if kept is not None:
-            return kept[0]
+            return kept
         if not response_id.startswith(LOCAL_RESPONSE):
             return None
         links = self._chain_log.follow(response_id)
         if links is not None:
-            return [item for link in links for item in link.get("items") or []]
+            history = [item for link in links for item in link.get("items") or []]
+            return _Chain(history, 0, len(links), str(links[0].get("ts"))[:10])
         logger.warning(
             "a call continues the local response %s, which is not in %s; the provider "
             "will reject it. Give every worker the same Habits directory.",
@@ -562,8 +587,8 @@ class Habits:
         if isinstance(items, str):
             items = [{"role": "user", "content": items}]
         rewritten = _Continued({k: v for k, v in body.items() if k != "previous_response_id"})
-        rewritten["input"] = [*earlier, *list(items or [])]
-        rewritten.previous, rewritten.earlier = previous, len(earlier)
+        rewritten["input"] = [*earlier.history, *list(items or [])]
+        rewritten.previous, rewritten.earlier = previous, earlier
         return rewritten
 
     # Audits and suspension
@@ -756,13 +781,10 @@ def default_habits() -> Habits:
 
     ``THINKLESS_HABITS_DIR`` sets the directory (default
     ``.thinkless/habits``) and ``THINKLESS_HABITS_MODE`` the mode
-    (default ``auto``).
+    (default ``auto``), here and in any other :class:`Habits`.
     """
     global _default
     with _default_lock:
         if _default is None:
-            _default = Habits(
-                os.environ.get("THINKLESS_HABITS_DIR", ".thinkless/habits"),
-                mode=os.environ.get("THINKLESS_HABITS_MODE", "auto"),
-            )
+            _default = Habits(os.environ.get("THINKLESS_HABITS_DIR", ".thinkless/habits"))
         return _default

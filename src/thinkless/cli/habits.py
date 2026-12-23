@@ -478,7 +478,7 @@ def proxy(
         retention_days=retention_days,
     )
     console.print(
-        f"Habits proxy on http://{host}:{port}/v1 in front of {upstream} ({mode} mode).\n"
+        f"Habits proxy on http://{host}:{port}/v1 in front of {upstream} ({habits.mode} mode).\n"
         f"Point clients at it: OPENAI_BASE_URL=http://{host}:{port}/v1"
     )
     # Ctrl+C or SIGTERM: running requests get 10 s to finish (an upstream call

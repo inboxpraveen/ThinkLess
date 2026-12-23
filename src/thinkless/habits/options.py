@@ -18,6 +18,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from typing import Any
 
+from .redact import without_secrets
 from .wire import fingerprint
 
 __all__ = ["SHORT_LIMIT", "read_options"]
@@ -305,7 +306,7 @@ def read_options(api: str, body: Mapping[str, Any]) -> tuple[str, str]:
     there are none.
     """
     settings: dict[str, Any] = {}
-    reason = _READERS[api](body, settings)
+    reason = _READERS[api](without_secrets(body), settings)  # as the call log has it
     if not settings:
         return reason, ""
     return reason, f"{','.join(sorted(settings))}:{fingerprint(settings)}"
