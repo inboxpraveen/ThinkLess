@@ -323,7 +323,8 @@ class LLMDecider(DecisionProvider):
     def _read(
         self, completion: Completion, questions: Mapping[str, Question]
     ) -> dict[str, Answer | None]:
-        reply = read_reply(completion.text, questions)
+        cut = completion.stop_reason in TRUNCATED
+        reply = read_reply(completion.text, questions, cut=cut)
         if self.logprobs is None:
             return reply.answers
         return self._with_probabilities(completion, questions, reply)

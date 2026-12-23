@@ -285,3 +285,24 @@ def test_settings_are_validated() -> None:
     with pytest.raises(ValueError, match="ttl_s"):
         DecisionCache(ttl_s=0)
     assert repr(DecisionCache(5, ttl_s=60)) == "DecisionCache(0 of 5 entries, ttl_s=60)"
+
+
+def test_what_a_settled_question_asked_is_part_of_the_key() -> None:
+    rules = Rules()
+    rules.match("flag", ".", True)
+    llm = CountingLLM('{"urgent": true}', '{"urgent": false}')
+    engine = Engine([rules, LLMDecider(llm)], cache=DecisionCache())
+    for asked, urgent in (("Money back?", True), ("Angry?", False)):
+        flag = YesNo(asked, name="flag")
+        assert engine.decide_many("x", [flag, URGENT])["urgent"].value is urgent
+
+
+def test_an_answer_that_cannot_be_copied_is_used_and_not_kept() -> None:
+    locked = FakeProvider("sdk", {"urgent": Answer(value=True, raw={"response": threading.Lock()})})
+    engine = Engine([locked], cache=DecisionCache(), trust_uncalibrated=True)
+    with ThreadPoolExecutor(4) as pool:
+        waiting = [pool.submit(engine.decide, "x", URGENT) for _ in range(4)]
+        assert [w.result(timeout=20).value for w in waiting] == [True] * 4
+    assert [d["urgent"].value for d in engine.decide_batch(["x", "y"], [URGENT])] == [True] * 2
+    assert engine.cache is not None
+    assert engine.cache.stats()["entries"] == 0

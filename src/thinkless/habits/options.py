@@ -30,6 +30,8 @@ _ALWAYS = {"model", "stream", "temperature", "top_p", "metadata", "service_tier"
 CHAT = _ALWAYS | {
     "audio",
     "cache_prompt",
+    "dataSources",
+    "data_sources",
     "frequency_penalty",
     "function_call",
     "functions",
@@ -192,6 +194,8 @@ def _chat(body: Mapping[str, Any], settings: dict[str, Any]) -> str:
         return "an answer other than text was requested"
     if body.get("web_search_options") is not None:
         return "the model may search the web"
+    if body.get("data_sources") or body.get("dataSources"):
+        return "the answer draws on documents that are not in the request"
     if body.get("store") is True:
         return "the provider was asked to store the completion"
     return ""

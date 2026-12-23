@@ -392,6 +392,20 @@ def _evidence(
     return found
 
 
+def _keep_response(entry: dict[str, Any], before: Mapping[str, Any]) -> None:
+    """How a kept student's answers are written, also for those no longer in the log.
+
+    The calls that showed that ``refund`` is written ``Refund`` may have been
+    deleted since the student learned from them.
+    """
+    now, then = entry.get("response") or {}, before.get("response") or {}
+    entry["response"] = {
+        "key_order": now.get("key_order") or then.get("key_order") or [],
+        "finish_reason": now.get("finish_reason") or then.get("finish_reason"),
+        "texts": {**(then.get("texts") or {}), **(now.get("texts") or {})},
+    }
+
+
 def _serving(entry: Mapping[str, Any]) -> bool:
     """Whether a plan entry is an active site with a student on disk."""
     return (
@@ -540,6 +554,7 @@ def _confirm(
     if len(outcomes) < needed:
         for key in kept:
             entry[key] = before.get(key)
+        _keep_response(entry, before)
         entry["status"] = "probation"
         entry["reason"] = (
             f"checking the student in shadow on new calls: {len(outcomes)} of {needed} "
@@ -554,6 +569,7 @@ def _confirm(
         return False
     for key in kept:
         entry[key] = before.get(key)
+    _keep_response(entry, before)
     entry["evidence"] = {**dict(before.get("evidence") or {}), "confirmation": confirmation}
     entry["status"] = "active"
     entry["activated_at"] = _now()
@@ -660,6 +676,7 @@ def learn_sites(
             for key in ("status", "threshold", "student", "evidence", "activated_at"):
                 entry[key] = before.get(key)
             entry["seen"] = before.get("seen") or entry["seen"]
+            _keep_response(entry, before)
             entry["reason"] = before.get("reason")
             entry["candidate"] = waiting
     return {

@@ -144,3 +144,13 @@ def test_anthropic_fallbacks_follow_the_model_family() -> None:
         [{"role": "user", "content": "hi"}]
     )
     assert forced.calls[0][0] == "beta"
+
+
+def test_a_long_prompt_can_cost_more() -> None:
+    table = PriceTable.load()
+    short = table.cost("anthropic", "claude-haiku-5-5", Usage(input_tokens=100_000))
+    long = table.cost(
+        "anthropic", "claude-haiku-5-5", Usage(input_tokens=200_000, output_tokens=1000)
+    )
+    assert short == (pytest.approx(0.01), True)
+    assert long == (pytest.approx(0.1025), True)

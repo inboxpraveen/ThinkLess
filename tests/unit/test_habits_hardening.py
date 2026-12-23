@@ -29,8 +29,8 @@ from tests.unit.test_habits import (
     ticket,
 )
 from thinkless.habits import Habits, discover
-from thinkless.habits.apis import APIS, CHAT, GEMINI
-from thinkless.habits.calls import DailyLog, observation_from, read_calls
+from thinkless.habits.apis import APIS, CHAT, GEMINI, RESPONSES
+from thinkless.habits.calls import DailyLog, loggable, observation_from, read_calls
 from thinkless.habits.eject import _source
 from thinkless.habits.learn import LearnOptions, learn, load_plan, read_window, save_plan
 from thinkless.habits.sites import MAX_OPTIONS, profile_field
@@ -673,3 +673,75 @@ def test_the_named_route_still_works_with_a_schema(tmp_path: Path) -> None:
     assert call is not None
     assert identified(call, ())
     assert SYSTEM
+
+
+def test_a_kept_student_writes_its_answers_as_before(tmp_path: Path) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        text = json.loads(request.content)["messages"][-1]["content"]
+        return httpx.Response(200, json=completion("Refund" if "money" in text else "Status"))
+
+    def body(text: str) -> dict[str, Any]:
+        system = {"role": "system", "content": "Which team? One word."}
+        return {"model": "m", "messages": [system, {"role": "user", "content": text}]}
+
+    def ask(client: httpx.Client, number: int, what: str) -> httpx.Response:
+        return client.post("/chat/completions", json=body(f"I ask about {what}, order {number}"))
+
+    habits = _habits(tmp_path)
+    with _raw_client(habits, handler) as client:
+        for number in range(400):
+            ask(client, number, "my money back" if number % 2 else "a late parcel")
+        habits.learn()
+        for path in (tmp_path / "calls").glob("*.jsonl"):
+            path.unlink()  # the days in which it learned are over
+        habits.mode = "record"
+        for number in range(30):
+            ask(client, number, "a late parcel")
+        habits.learn()
+        habits.mode = "auto"
+        answer = ask(client, 7, "my money back")
+    assert answer.headers.get(LOCAL) == "local"
+    assert answer.json()["choices"][0]["message"]["content"] == "Refund"
+
+
+def test_a_conversation_is_kept_once_and_not_once_per_turn(tmp_path: Path) -> None:
+    habits, turns = _habits(tmp_path), 40
+    body: dict[str, Any] = {"model": "m", "input": "x" * 2000}
+    for _ in range(turns):
+        ticket_ = habits.begin(body, {}, "x", RESPONSES)
+        assert ticket_ is not None
+        ticket_.response = RESPONSES.build_response(ticket_.call, {"$text": '"ok"'}, {})
+        habits.served(ticket_)
+        follow_up = {"model": "m", "input": "y" * 2000}
+        body = {**follow_up, "previous_response_id": ticket_.response["id"]}
+        body = habits.continue_chain(body) or {}
+    (log,) = (tmp_path / "chains").glob("*.jsonl")
+    assert log.stat().st_size < turns * 2600
+    # Another worker puts the whole conversation together again.
+    last = ticket_.response["id"]
+    other = _habits(tmp_path).continue_chain({"input": "z", "previous_response_id": last})
+    assert other is not None
+    assert len(other["input"]) == 2 * turns + 1
+    assert other["input"] == [*body["input"][:-1], {"role": "user", "content": "z"}]
+
+
+def test_a_log_with_a_limit_deletes_its_oldest_parts(tmp_path: Path) -> None:
+    log = DailyLog(tmp_path, max_bytes=10_000)
+    for number in range(200):
+        log.append({"id": f"r{number}", "text": "x" * 200})
+    assert sum(path.stat().st_size for path in tmp_path.glob("*.jsonl")) <= 13_000
+    assert log.follow("r199") is not None
+    assert log.follow("r0") is None
+
+
+def test_search_keys_and_addresses_with_tokens_are_not_recorded(tmp_path: Path) -> None:
+    search = {"type": "azure_search", "parameters": {"endpoint": "https://s", "key": "SECRET-1"}}
+    server = {"type": "mcp", "server_url": "https://user:SECRET-2@h.test/SECRET-3?t=SECRET-4"}
+    schema = {"type": "object", "properties": {"headers": {"type": "string"}}}
+    own = {"type": "function", "function": {"name": "f", "parameters": schema}}
+    kept = loggable({"data_sources": [search], "tools": [server, own]}, media=False)
+    assert "SECRET" not in json.dumps(kept)
+    assert kept["tools"] == [{"type": "mcp", "server_url": "https://h.test"}, own]
+    call = parse_request({**request_body(KNOWN), "data_sources": [search]})
+    assert call is not None
+    assert not call.answerable

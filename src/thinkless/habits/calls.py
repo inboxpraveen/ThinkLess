@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import socket
 import threading
 from collections.abc import Callable, Iterable, Iterator, Mapping
@@ -24,6 +25,7 @@ from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from ..logs import get_logger
 from .apis import APIS, CHAT, api_for_record, completed_output
@@ -90,6 +92,7 @@ def encode_line(record: Any) -> str:
 
 
 SECRET_KEYS = frozenset({"authorization", "authorization_token", "headers"})
+SECRET_NAME = re.compile(r"key|secret|token|password|credential|connection|auth|headers", re.I)
 LEFT_OUT = "[left out by ThinkLess]"
 LONG_DATA = 1000
 
@@ -102,6 +105,20 @@ def _without(value: Any, drop: Callable[[str, Any], Any]) -> Any:
     return value
 
 
+def _host_only(url: str) -> str:
+    try:
+        parts = urlsplit(url)
+        return f"{parts.scheme}://{parts.hostname}"
+    except ValueError:
+        return LEFT_OUT
+
+
+def _own_function(tool: Any) -> bool:
+    return isinstance(tool, Mapping) and any(
+        key in tool for key in ("function", "parameters", "input_schema", "toolSpec")
+    )
+
+
 def loggable(body: Mapping[str, Any], *, media: bool) -> dict[str, Any]:
     """The request as it is recorded: no credentials, and no images or audio.
 
@@ -110,7 +127,15 @@ def loggable(body: Mapping[str, Any], *, media: bool) -> dict[str, Any]:
     """
 
     def secret(key: str, value: Any) -> Any:
-        return LEFT_OUT if key.lower() in SECRET_KEYS and value else value
+        if key.lower() in SECRET_KEYS and value:
+            return LEFT_OUT
+        if key == "server_url" or (key == "url" and "://" in str(value)):
+            # A path or a query can hold a token. The host says enough.
+            return _host_only(str(value))
+        return value
+
+    def source_secret(key: str, value: Any) -> Any:
+        return LEFT_OUT if SECRET_NAME.search(key) and value else value
 
     def bulky(key: str, value: Any) -> Any:
         if isinstance(value, str) and len(value) > LONG_DATA and key not in ("text", "content"):
@@ -120,12 +145,33 @@ def loggable(body: Mapping[str, Any], *, media: bool) -> dict[str, Any]:
     kept = dict(body)
     for key in ("tools", "mcp_servers"):
         if isinstance(kept.get(key), list):
-            kept[key] = _without(kept[key], secret)
+            # A function's own schema may have a field called headers: it is no secret.
+            kept[key] = [
+                tool if _own_function(tool) else _without(tool, secret) for tool in kept[key]
+            ]
+    for key in ("data_sources", "dataSources"):  # Azure OpenAI: where to search, and the key to it
+        if key in kept:
+            kept[key] = _without(kept[key], source_secret)
     if media:
         for key in ("messages", "input", "contents", "system"):
             if isinstance(kept.get(key), (list, Mapping)):
                 kept[key] = _without(kept[key], bulky)
     return kept
+
+
+def _backwards(path: Path, block: int = 1 << 20) -> Iterator[str]:
+    """The lines of a file from the last to the first, a block in memory at a time."""
+    with path.open("rb") as handle:
+        position = handle.seek(0, os.SEEK_END)
+        rest = b""
+        while position > 0:
+            size = min(block, position)
+            position -= size
+            handle.seek(position)
+            rest, *lines = (handle.read(size) + rest).split(b"\n")
+            for line in reversed(lines):
+                yield line.decode("utf-8", "replace")
+        yield rest.decode("utf-8", "replace")
 
 
 class DailyLog:
@@ -134,14 +180,25 @@ class DailyLog:
     One file per process keeps several workers from interleaving lines; the
     host is part of the name because every container may be process 1. With
     ``retention_days``, the first write of each day deletes the files of days
-    older than that.
+    older than that. With ``max_bytes``, a large file is continued in a new one,
+    and the oldest are deleted once all of them together take more.
     """
 
-    def __init__(self, directory: str | Path, *, retention_days: int | None = None) -> None:
+    PART_BYTES = 64 * 1024 * 1024
+
+    def __init__(
+        self,
+        directory: str | Path,
+        *,
+        retention_days: int | None = None,
+        max_bytes: int | None = None,
+    ) -> None:
         if retention_days is not None and retention_days < 1:
             raise ValueError("retention_days must be at least 1, or None to keep every day")
         self.directory = Path(directory)
         self.retention_days = retention_days
+        self.max_bytes = max_bytes
+        self._part = 0
         self._pruned_on: str | None = None
         self._lock = threading.Lock()
         name = socket.gethostname().encode("utf-8", "replace")
@@ -159,10 +216,23 @@ class DailyLog:
                 except OSError as exc:  # another process has it open; tomorrow, then
                     logger.debug("could not delete %s: %s", path, exc)
 
+    def _shrink(self, max_bytes: int) -> None:
+        """Delete the oldest files until the rest fit in ``max_bytes``."""
+        total = 0
+        for path in sorted(self.directory.glob("????-??-??-*.jsonl"), reverse=True):
+            try:
+                total += path.stat().st_size
+                if total > max_bytes:
+                    path.unlink()
+            except OSError as exc:  # another process deleted it, or has it open
+                logger.debug("could not delete %s: %s", path, exc)
+
     def append(self, record: Mapping[str, Any]) -> None:
         line = encode_line(record)
         today = _now()[:10]
-        path = self.directory / f"{today}-{self._host}-{os.getpid()}.jsonl"
+        # Numbered from the start, so that names sort from the oldest to the newest.
+        part = "" if self.max_bytes is None else f"-{self._part:04d}"
+        path = self.directory / f"{today}-{self._host}-{os.getpid()}{part}.jsonl"
         # A reset can rotate the directory while workers run. Open for this append
         # so Windows releases it and a Unix worker never keeps writing an unlinked file.
         with self._lock:
@@ -174,18 +244,36 @@ class DailyLog:
                 handle = path.open("a", encoding="utf-8")
             with handle:
                 handle.write(line + "\n")
+                size = handle.tell()
+            if self.max_bytes is not None and size > min(self.PART_BYTES, self.max_bytes // 4):
+                self._part += 1
+                self._shrink(self.max_bytes)
 
-    def find(self, key: str, value: str) -> dict[str, Any] | None:
-        """The newest record whose ``key`` is ``value``, from any process's file."""
-        wanted = f"{json.dumps(key)}: {json.dumps(value)}"
-        for path in sorted(self.directory.glob("*.jsonl"), reverse=True):
-            with path.open(encoding="utf-8", errors="replace") as handle:
-                for line in handle:
-                    if wanted not in line:
+    def follow(self, record_id: str) -> list[dict[str, Any]] | None:
+        """The record with this ``id`` and those its ``previous`` leads to, oldest first.
+
+        Read backwards, since a record is usually asked for soon after it was
+        written, and comes after the one it continues. When another process
+        wrote part of the chain, that part is looked for in one more pass.
+        """
+        links: list[dict[str, Any]] = []
+        wanted: str | None = record_id
+        found = True
+        while wanted and found:
+            found = False
+            for path in sorted(self.directory.glob("*.jsonl"), reverse=True):
+                for line in _backwards(path):
+                    if wanted is None or f'"id": {json.dumps(wanted)}' not in line:
                         continue
                     record = _loads(line)
-                    if isinstance(record, dict) and record.get(key) == value:
-                        return record
+                    if not isinstance(record, dict) or record.get("id") != wanted:
+                        continue
+                    links.append(record)
+                    found = True
+                    before = record.get("previous")
+                    wanted = before if isinstance(before, str) else None
+                    if wanted is None:
+                        return links[::-1]
         return None
 
     def close(self) -> None:

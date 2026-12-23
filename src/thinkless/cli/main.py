@@ -47,7 +47,7 @@ LlmOption = Annotated[
     typer.Option(
         "--llm",
         help="Reasoning model as backend[:model]: local, local:Qwen/Qwen3-4B, "
-        "openrouter:qwen/qwen3.7-flash, anthropic, anthropic:claude-haiku-4-5, openai:<model>, "
+        "openrouter:qwen/qwen3.7-flash, anthropic, anthropic:claude-haiku-5-5, openai:<model>, "
         "ollama:qwen3:8b, vllm:<model>.",
     ),
 ]

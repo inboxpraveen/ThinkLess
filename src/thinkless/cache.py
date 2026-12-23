@@ -16,9 +16,12 @@ from concurrent.futures import Future
 from pathlib import PurePath
 from typing import Any
 
+from .logs import get_logger
 from .providers.base import ProviderResult
 
 __all__ = ["DecisionCache"]
+
+logger = get_logger("cache")
 
 
 _EXACT = (
@@ -95,6 +98,7 @@ class DecisionCache:
         self._lock = threading.Lock()
         self._entries: OrderedDict[str, tuple[float, ProviderResult]] = OrderedDict()
         self._running: dict[str, Future[ProviderResult | None]] = {}
+        self._warned = False
 
     def _find(self, key: str) -> ProviderResult | None:
         entry = self._entries.get(key)
@@ -132,15 +136,26 @@ class DecisionCache:
 
     def finish(self, key: str, result: ProviderResult | None) -> None:
         """Store the answer, if there is one, and hand it to everybody waiting."""
+        # Stored first, so a caller that arrives now finds one or the other.
+        kept = None if result is None else self.put(key, result)
         with self._lock:
             running = self._running.pop(key, None)
-        kept = None if result is None else self.put(key, result)
         if running is not None:
             running.set_result(kept)
 
-    def put(self, key: str, result: ProviderResult) -> ProviderResult:
-        """Store an answer without the prompt it came from."""
-        kept = result.model_copy(deep=True, update={"content": {}})
+    def put(self, key: str, result: ProviderResult) -> ProviderResult | None:
+        """Store an answer without the prompt it came from.
+
+        Returns ``None`` for an answer that cannot be copied, because a custom
+        provider put a lock or a connection in it. It is used but not kept.
+        """
+        try:
+            kept = result.model_copy(deep=True, update={"content": {}})
+        except Exception as exc:
+            if not self._warned:
+                self._warned = True
+                logger.warning("an answer could not be cached: %s: %s", type(exc).__name__, exc)
+            return None
         with self._lock:
             self._entries[key] = (time.monotonic() + self.ttl_s, kept)
             self._entries.move_to_end(key)

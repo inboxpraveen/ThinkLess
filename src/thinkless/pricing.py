@@ -36,12 +36,24 @@ LOCAL_PROVIDERS = frozenset(
 )
 
 
-class Price(BaseModel):
-    provider: str
-    model: str
+class Rates(BaseModel):
+    """Dollars per million tokens."""
+
     input: float = Field(ge=0, allow_inf_nan=False)
     output: float = Field(ge=0, allow_inf_nan=False)
     cached_input: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+
+
+class LongPrompt(Rates):
+    """What a call costs when its prompt has more than ``above`` tokens."""
+
+    above: int = Field(gt=0)
+
+
+class Price(Rates):
+    provider: str
+    model: str
+    long_prompt: LongPrompt | None = None
     match: str = "exact"
     source: str | None = None
 
@@ -99,10 +111,13 @@ class PriceTable:
         price = self.find(provider, model or "")
         if price is None:
             return 0.0, False
+        rates: Rates = price
+        if price.long_prompt is not None and usage.input_tokens > price.long_prompt.above:
+            rates = price.long_prompt
         cached = min(usage.cached_input_tokens, usage.input_tokens)
-        rate = price.input if price.cached_input is None else price.cached_input
-        dollars = (usage.input_tokens - cached) * price.input + cached * rate
-        return (dollars + usage.output_tokens * price.output) / 1e6, True
+        rate = rates.input if rates.cached_input is None else rates.cached_input
+        dollars = (usage.input_tokens - cached) * rates.input + cached * rate
+        return (dollars + usage.output_tokens * rates.output) / 1e6, True
 
 
 @lru_cache(maxsize=1)

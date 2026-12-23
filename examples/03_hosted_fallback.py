@@ -29,9 +29,8 @@ INTENT = Choice(
     },
 )
 
-# Claude Opus 5 at low effort. For high volume, AnthropicLLM("claude-haiku-4-5")
-# is the cheaper option; Haiku does not accept effort, so leave it unset there.
-claude = AnthropicLLM(effort="low")
+# A small, fast model is plenty for a decision like this one.
+claude = AnthropicLLM("claude-haiku-5-5", effort="low")
 cascade = [GLiNER()]
 if os.environ.get("TYPESAFE_API_KEY"):
     cascade.append(SystemOne.jev())

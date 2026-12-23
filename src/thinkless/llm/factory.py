@@ -27,7 +27,7 @@ def from_spec(
 
     Examples:
         ``local`` (Qwen3-1.7B in-process), ``local:Qwen/Qwen3-4B``,
-        ``anthropic`` (Claude Opus 5), ``anthropic:claude-haiku-4-5``,
+        ``anthropic`` (Claude Opus 5), ``anthropic:claude-haiku-5-5``,
         ``openrouter:qwen/qwen3.7-flash``, ``openrouter:anthropic/claude-haiku-4.5``,
         ``openai:<model>``, ``ollama:qwen3:8b``, ``vllm:<model>``.
 

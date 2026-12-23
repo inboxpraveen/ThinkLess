@@ -66,12 +66,20 @@ COMPLAIN_EVERY_S = 60.0
 # How long another worker, or this one after a restart, can continue a local
 # Responses answer. OpenAI keeps stored responses as long.
 CHAIN_DAYS = 30
+CHAIN_DISK_BYTES = 1024 * 1024 * 1024
 CHAINS_KEPT = 2048
 CHAIN_BYTES_KEPT = 64 * 1024 * 1024
 
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+
+
+class _Continued(dict[str, Any]):
+    """A request whose first ``earlier`` input items come from the chain of ``previous``."""
+
+    previous: str
+    earlier: int
 
 
 @dataclass
@@ -177,7 +185,9 @@ class Habits:
         self._rng = random.Random(seed)
         self._log = CallLog(self.directory / "calls", retention_days=retention_days)
         self._chain_log = DailyLog(
-            self.directory / "chains", retention_days=min(retention_days or CHAIN_DAYS, CHAIN_DAYS)
+            self.directory / "chains",
+            retention_days=min(retention_days or CHAIN_DAYS, CHAIN_DAYS),
+            max_bytes=CHAIN_DISK_BYTES,
         )
         self._complaints: dict[str, tuple[float, int]] = {}
         self._cancel = threading.Event()
@@ -501,8 +511,16 @@ class Habits:
             ):
                 self._chain_bytes -= self._chains.popitem(last=False)[1][1]
         # And on disk: the follow-up may reach another worker, or this one restarted.
+        # Only what is new, or every turn would write the conversation once more.
+        record: dict[str, Any] = {"id": key, "items": history}
+        if isinstance(ticket.body, _Continued):
+            record = {
+                "id": key,
+                "previous": ticket.body.previous,
+                "items": history[ticket.body.earlier :],
+            }
         try:
-            self._chain_log.append({"id": key, "history": history})
+            self._chain_log.append(record)
         except Exception as exc:
             self._complain(f"keep local responses in {self.directory}", exc)
 
@@ -513,10 +531,9 @@ class Habits:
             return kept[0]
         if not response_id.startswith(LOCAL_RESPONSE):
             return None
-        record = self._chain_log.find("id", response_id)
-        history = record.get("history") if record else None
-        if isinstance(history, list):
-            return history
+        links = self._chain_log.follow(response_id)
+        if links is not None:
+            return [item for link in links for item in link.get("items") or []]
         logger.warning(
             "a call continues the local response %s, which is not in %s; the provider "
             "will reject it. Give every worker the same Habits directory.",
@@ -544,8 +561,9 @@ class Habits:
         items = body.get("input")
         if isinstance(items, str):
             items = [{"role": "user", "content": items}]
-        rewritten = {k: v for k, v in body.items() if k != "previous_response_id"}
+        rewritten = _Continued({k: v for k, v in body.items() if k != "previous_response_id"})
         rewritten["input"] = [*earlier, *list(items or [])]
+        rewritten.previous, rewritten.earlier = previous, len(earlier)
         return rewritten
 
     # Audits and suspension

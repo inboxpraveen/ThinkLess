@@ -51,7 +51,7 @@ def test_invalid_answers_become_none() -> None:
 
 def test_numeric_score_and_null_fields() -> None:
     answers = parse_reply('{"urgency": 1, "order": {"order_id": null}}', QUESTIONS)
-    assert answers["urgency"].value == 1.0
+    assert answers["urgency"] is None  # the second level, or the first?
     assert answers["order"].value == {"order_id": None}
 
 
