@@ -22,7 +22,9 @@ runtime = habits.Habits(".thinkless/habits", mode="shadow", retention_days=30)
 client = habits.wrap(OpenAI(), runtime)
 ```
 
-You can also leave `mode` out and set `THINKLESS_HABITS_MODE=shadow`, together with `THINKLESS_HABITS_DIR`, when you call `habits.wrap(client)` without a runtime.
+You can also set the environment variable `THINKLESS_HABITS_MODE=shadow`. When both are set, the more careful one counts, so the variable can switch Habits off and never on.
+
+If your project is a git repository, add `.thinkless/` to `.gitignore`. In a container, put the directory on a volume that outlives it, or everything learned is lost with the container.
 
 | Mode | What it does |
 |---|---|
@@ -56,7 +58,7 @@ Then restart the app with `mode="auto"`. Workers read a changed share within abo
 | To | Do this |
 |---|---|
 | Pause one site | `thinkless habits traffic Route 0` |
-| Pause everything | Restart with `THINKLESS_HABITS_MODE=off`, or `shadow` to keep measuring |
+| Pause everything | Restart with `THINKLESS_HABITS_MODE=off`, or `shadow` to keep measuring. It overrides the mode in your code |
 | Forget what it learned | `thinkless habits reset`. Running workers stop answering within about two seconds, and the recorded calls stay. |
 | Forget the recorded calls too | `thinkless habits reset --calls` |
 | Remove it | Take out the `habits.wrap` line. Nothing else in your app depends on it. |
@@ -90,9 +92,9 @@ Everything is in the Habits directory:
 
 | Path | What it holds | How it grows |
 |---|---|---|
-| `calls/` | Every LLM request and response, one JSON line each. Local answers get a short record | About 1.3 KB per call for the short prompts in our demo, and as large as your prompts are |
+| `calls/` | Every LLM request and response, one JSON line each. Local answers get a short record with the answer and its confidence. `record_local_calls=True` keeps their messages too | About 1.3 KB per call for the short prompts in our demo, and as large as your prompts are |
 | `models/`, `plan.json` | The students and their thresholds | Small. The 77-topic bank student is under 5 MB in memory |
-| `chains/` | Input and answer of local Responses API answers that a later call may continue | Deleted after 30 days, and at most about 1 GB. Empty if you send `store=False` or use another API |
+| `chains/` | Input and answer of local Responses API answers that a later call may continue | Deleted after 30 days, and when they take more than about 1 GB. Empty if you send `store=False` or use another API |
 | `events.jsonl` | Site changes | A line per change |
 
 **Treat this directory like any log of customer messages.** Prompts and answers are stored as they are. Request headers, the credentials of tools and search indexes, and the data of images and files are left out.

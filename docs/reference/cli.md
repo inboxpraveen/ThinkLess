@@ -164,4 +164,4 @@ Serves the registered questions as MCP tools, one `decide_<question>` tool each.
 | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` | | For hosted reasoning models |
 | `THINKLESS_API_KEY` | | Bearer token for `thinkless serve` |
 | `THINKLESS_HABITS_DIR` | `.thinkless/habits` | Directory of the process-wide `Habits` runtime used by `habits.wrap(client)` |
-| `THINKLESS_HABITS_MODE` | `auto` | Its mode: `auto`, `shadow`, `record` or `off` |
+| `THINKLESS_HABITS_MODE` | `auto` | Its mode: `auto`, `shadow`, `record` or `off`. When the code or `--mode` also names one, the more careful of the two counts |

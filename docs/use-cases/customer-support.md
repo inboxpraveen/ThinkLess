@@ -28,9 +28,9 @@ from thinkless import habits
 client = habits.wrap(OpenAI())
 ```
 
-For the first 750 to several thousand messages nothing looks different. Your LLM answers everything while ThinkLess learns. Then the questions it has proven itself on start coming back in about 4 milliseconds, and the unusual messages still go to your LLM.
+For the first 600 to several thousand messages nothing looks different. Your LLM answers everything while ThinkLess learns. Then the questions it has proven itself on start coming back in about 4 milliseconds, and the unusual messages still go to your LLM.
 
-Run `thinkless habits status` to see which questions it has learned, which it is still testing, and which it has decided to leave alone. [Habits](../habits.md) covers the details.
+Run `thinkless habits status` to see which questions it has learned and which it is still testing. `thinkless habits learn` also says which are hard to predict. [Habits](../habits.md) covers the details.
 
 ## If you are building one now
 

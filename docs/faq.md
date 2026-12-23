@@ -24,11 +24,11 @@ description: Plain answers to common questions about ThinkLess, including cost, 
 
 **What is the quickest way to see it work?** `pip install thinkless`, then `thinkless habits demo`. It needs no key and takes a few seconds. To try it without installing anything, use the [browser test](student-test.md).
 
-**How do I find out whether it will save me money?** Run `thinkless habits scan` on your LLM logs to see which calls are small decisions and what they cost. Then run `thinkless habits replay` to estimate how many it would have answered. Both run on your machine and make no API calls. To measure on live traffic, use [shadow mode](guides/shadow-mode.md).
+**How do I find out whether it will save me money?** Run `thinkless habits scan` on your LLM logs to see which calls are small decisions and what they cost. Then run `thinkless habits replay` to estimate how many it would have answered. Both run on your machine and make no API calls. To measure on live traffic, run Habits [in shadow mode](guides/habits-production.md#1-start-in-shadow).
 
 **How much does it save?** It depends on how much of your traffic repeats and how predictable your LLM's answers are. In our tests it saved nothing on toxic comments, 26% on bank messages it learned from scratch, and 40 to 44% for an agent whose decisions were set up by hand. Those figures are for the tasks tested, not a whole LLM bill.
 
-**How many calls does it need before it starts answering?** At least several hundred of the same question, and often a few thousand. Our demo, with a stand-in LLM and four clear topics, was ready after 750 calls. Sorting real bank messages into 77 topics took about 5,000. At 100 calls a day the first needs a week and the second needs longer than the 30 days it learns from, so it suits questions that are asked often. `thinkless habits learn` tells you where each question stands.
+**How many calls does it need before it starts answering?** At least 600 or so of the same question, and often a few thousand. Sorting real bank messages into 77 topics took about 5,000. At 100 calls a day the first needs a week and the second needs longer than the 30 days it learns from, so it suits questions that are asked often. `thinkless habits learn` tells you where each question stands.
 
 **Do I have to rewrite my app?** No. Habits is one line around your LLM client. If you design your own decisions, you can move [one at a time](guides/migration.md) and keep your current code as the fallback.
 
@@ -44,6 +44,10 @@ description: Plain answers to common questions about ThinkLess, including cost, 
 
 **Will it take over my agent's tool calls?** No. When the LLM is free to choose a tool, the call always goes to the LLM. Calls that force one tool just to get structured output are treated as decisions.
 
+**May I train a model on my LLM's answers?** That depends on your provider's terms, and some restrict it. A Habits student is a small classifier for your own app, and it stays on your disk. Read the terms, or ask your provider, before you go live.
+
+**How can my code tell that an answer was local?** The HTTP response carries the header `x-thinkless-habit: local`. The OpenAI SDK shows headers through `with_raw_response`.
+
 **What happens when ThinkLess itself breaks?** With Habits in your app, the call goes to your LLM as if ThinkLess weren't there. The proxy is a service like any other: while it is down, calls through it fail, so run it accordingly.
 
 ## Speed, models and hardware
@@ -52,7 +56,7 @@ description: Plain answers to common questions about ThinkLess, including cost, 
 
 **Do I need a GPU?** No. Habits and rules run on any computer. The optional local models work on a normal processor too, only more slowly: about 85 ms per call for GLiNER and 650 ms for Laya on our laptop. A GPU helps with high volume.
 
-**Which LLMs and frameworks does it work with?** OpenAI, Anthropic, Gemini, Amazon Bedrock, and anything that speaks the OpenAI API, such as OpenRouter, Groq, Ollama and vLLM. (Gemini, Bedrock and the Anthropic SDK are tested against recorded or simulated responses so far.) LangChain, LangGraph and the OpenAI Agents SDK work unchanged, and there are [adapters](integrations/index.md) for decisions you design yourself.
+**Which LLMs and frameworks does it work with?** OpenAI, Anthropic, Gemini, Amazon Bedrock, and anything that speaks the OpenAI API, such as OpenRouter, Groq, Ollama and vLLM. (Live tests so far went through OpenRouter. The others are tested against recorded or simulated responses.) LangChain, LangGraph and the OpenAI Agents SDK work unchanged, and there are [adapters](integrations/index.md) for decisions you design yourself.
 
 **Can I use it without any LLM?** Yes. Rules and small models answer what they can, and the rest comes back as `uncertain` for your code or a person.
 

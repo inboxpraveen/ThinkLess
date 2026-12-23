@@ -25,7 +25,7 @@
 
 ThinkLess takes over the small questions your app keeps asking an LLM. *Which team should get this ticket? Is it urgent? Which order do they mean?* You pay for every one of those calls, and your users wait for them, to get back a single word.
 
-It learns the answers from the LLM you already use. The ones it is sure about it then gives on your own machine, in about 4 milliseconds, but only after they have matched your LLM's at least 97% of the time. Everything else still goes to your LLM, along with all the thinking and writing.
+It learns from the answers your LLM gives today. Once its own have matched them at least 97% of the time, it answers the calls it is sure about on your machine, in about 4 milliseconds. Everything else still goes to your LLM, along with all the thinking and writing.
 
 ```python
 from openai import OpenAI
@@ -34,13 +34,13 @@ from thinkless import habits
 client = habits.wrap(OpenAI())      # the only change to your code
 ```
 
-Nothing changes on the first day. Your LLM keeps answering while ThinkLess watches, and the calls are recorded on your own disk and sent nowhere new.
+At first your LLM answers everything and ThinkLess only records the calls, on your own disk. When a question passes its tests, ThinkLess starts answering it. If you would rather approve that yourself, [start in shadow mode](https://inboxpraveen.github.io/ThinkLess/guides/habits-production/#1-start-in-shadow).
 
 ## Which way in is yours?
 
 | Your situation | Use | It starts answering |
 |---|---|---|
-| **Your app already asks an LLM** the same kind of question hundreds of times or more | [**Habits**](https://inboxpraveen.github.io/ThinkLess/habits/): wrap your LLM client, as above | Once it has learned. Our demo needs 750 calls, and 77 topics of real bank messages took 5,000 |
+| **Your app already asks an LLM** the same kind of question hundreds of times or more | [**Habits**](https://inboxpraveen.github.io/ThinkLess/habits/): wrap your LLM client, as above | After at least 600 calls or so. 77 topics of real bank messages took 5,000 |
 | **You have no traffic yet**, or you want to choose what answers | [**Engine**](https://inboxpraveen.github.io/ThinkLess/getting-started/#write-the-questions-yourself): write the question, then pick rules, small local models or an LLM | From the first call |
 
 Not sure your app does this? Search your prompts for "classify", "one of", "yes or no" or "respond with JSON". Each match is probably a small question you are paying full price for.
@@ -74,6 +74,8 @@ pip install thinkless
 thinkless habits demo
 ```
 
+What it prints, shortened:
+
 ```text
 1. Recording. 300 messages went to the LLM and were recorded.
 2. Probation. 450 more messages, 450 sent to the LLM: the student answered each in shadow only.
@@ -82,7 +84,7 @@ thinkless habits demo
    Local answers that match what the LLM would have said: 281 of 281.
 ```
 
-The demo uses a stand-in LLM that never changes its mind, so the match is perfect. To try a model trained on a real LLM's answers, [type a message in your browser](https://inboxpraveen.github.io/ThinkLess/student-test/).
+The demo uses a stand-in LLM that never changes its mind and messages built from a few phrases, so the match is perfect. To try a model trained on a real LLM's answers, [type a message in your browser](https://inboxpraveen.github.io/ThinkLess/student-test/).
 
 ## Find out what it could save you
 
@@ -91,6 +93,8 @@ Point it at logs of your LLM calls (JSONL). Nothing leaves your machine:
 ```bash
 thinkless habits scan logs/ --price gpt-5-mini=0.25,2
 ```
+
+The result for a made-up support bot, shortened:
 
 ```text
 1,200 calls, 3 sites
@@ -101,17 +105,17 @@ thinkless habits scan logs/ --price gpt-5-mini=0.25,2
 66.7% of calls (36.8% of known LLM cost) come from sites whose answers are decisions.
 ```
 
-In this made-up support bot, two thirds of the calls only pick from a short list. No logs yet? [Record a few days first](https://inboxpraveen.github.io/ThinkLess/use-cases/lower-llm-costs/#see-it-in-your-own-logs).
+Two thirds of its calls only pick from a short list. No logs yet? [Record a few days first](https://inboxpraveen.github.io/ThinkLess/use-cases/lower-llm-costs/#see-it-in-your-own-logs).
 
 ## What it did in our tests
 
 | We tried | What happened |
 |---|---|
-| **Habits**, sorting 13,083 real bank messages into 77 topics | It started answering after about 5,000 calls and took over 26% of the whole run, 44% of the last 500. It agreed with the LLM 98.3% of the time, accuracy didn't change, and this step cost 26% less. |
+| **Habits**, sorting 13,083 real bank messages into 77 topics | It started answering after about 5,000 calls and took over 26% of the whole run, 44% of the last 500. It agreed with the LLM 98.3% of the time, accuracy didn't change, and this step cost 26% less: $0.072 instead of $0.098, with a very cheap LLM. |
 | **Habits**, spotting toxic comments | It could not predict the LLM's answers well enough, so it answered none and said why. |
-| **Engine**, a support agent with its decisions set up by hand | On 53 made-up tickets and four hosted LLMs, it cost 40 to 44% less and solved at least as many tickets. |
+| **Engine**, a support agent with its decisions set up by hand | On 53 made-up tickets and four hosted LLMs, with the small models on a laptop GPU, it cost 40 to 44% less and solved at least as many tickets. |
 
-The Habits rows replay answers recorded from a real LLM, so every local answer could be checked. The method and every number: [Habits](https://inboxpraveen.github.io/ThinkLess/habits/#results), [support agent](https://inboxpraveen.github.io/ThinkLess/benchmarks/).
+The Habits rows replay answers recorded from a real LLM, so every local answer could be checked. The method and every number: [Habits](https://inboxpraveen.github.io/ThinkLess/habits/#results), [support agent](https://inboxpraveen.github.io/ThinkLess/benchmarks/). What that could mean for your bill: [lower LLM costs](https://inboxpraveen.github.io/ThinkLess/use-cases/lower-llm-costs/).
 
 ## Can you trust it in production?
 
@@ -120,37 +124,37 @@ The Habits rows replay answers recorded from a real LLM, so every local answer c
 | It isn't sure of an answer | Your LLM answers, as it does today |
 | It hits an error of its own | Your request goes to your LLM as you sent it |
 | Your prompt, options or model change | Your LLM answers until the new version has been learned and tested |
-| Your messages change over time | 5% of its answers are still checked by your LLM. If they stop matching, your LLM gets the question back |
-| Someone asks why the app did that | Every decision is on record: who made it, how sure they were, how long it took and what it cost |
+| Your messages change over time | For 5% of the calls it could answer, your LLM answers instead and the two are compared. If they stop matching, your LLM gets the question back |
+| Someone asks why the app did that | The answer, how sure it was and how long it took are on record. An Engine also records who was asked and what it cost |
 | You want it gone | Set `THINKLESS_HABITS_MODE=off`, or remove the line |
 
-A question has to pass twice before its first local answer: on past calls it was not trained on, and then on 394 new ones. The 97% is a 95% lower confidence bound, and it covers the answers ThinkLess is sure enough to give. [Can you trust it?](https://inboxpraveen.github.io/ThinkLess/trust/) says what has been tested and what hasn't, and [Habits in production](https://inboxpraveen.github.io/ThinkLess/guides/habits-production/) has the rollout steps.
+A question has to pass twice before its first local answer: on past calls it was not trained on, and then on 394 new ones. The 97% is a cautious estimate (a 95% lower confidence bound), and it covers the answers ThinkLess is sure enough to give. [Can you trust it?](https://inboxpraveen.github.io/ThinkLess/trust/) says what has been tested and what hasn't, and [Habits in production](https://inboxpraveen.github.io/ThinkLess/guides/habits-production/) has the rollout steps.
 
 ThinkLess is in beta. Keep refunds, payments and access rights behind ordinary code, whatever model read the message.
 
 ## Write the questions yourself
 
-This suits a new app, plain business rules, and data that may not leave your network. The example uses a small local model (`pip install "thinkless[local]"`):
+This suits a new app, plain business rules, and data that may not leave your network:
 
 ```python
 from thinkless import Choice, Engine
-from thinkless.providers import GLiNER, Rules
+from thinkless.providers import Rules
 
 rules = Rules()
 rules.match("team", r"\b(charged twice|refund)\b", "billing")
 
-engine = Engine([rules, GLiNER()])      # tried in order, cheapest first
+engine = Engine([rules])      # add small local models or an LLM behind the rules
 
 team = engine.decide(
-    "My parcel still hasn't arrived and it has been two weeks.",
+    "I was charged twice for order #4471.",
     Choice("Who should handle this?", name="team",
            options={"billing": "payments and refunds", "delivery": "parcels and tracking",
                     "other": "anything else"}),
 )
-print(team.value, team.confidence, team.provider)
+print(team.value, team.confidence, team.provider)      # billing 1.0 rules
 ```
 
-When no rule or model is sure, the question can go to an LLM, to a person, or to the code you have today. A message can also ask for [several things at once](https://inboxpraveen.github.io/ThinkLess/concepts/questions/#multichoice), and a [cache](https://inboxpraveen.github.io/ThinkLess/guides/production/#answer-repeats-from-a-cache) saves you from paying twice for the same one. [Getting started](https://inboxpraveen.github.io/ThinkLess/getting-started/) walks through it.
+Behind the rules you can put a small local model such as GLiNER, and an LLM last. The cheapest one that is sure answers. When none is, the question can go to a person, or to the code you have today. A message can also ask for [several things at once](https://inboxpraveen.github.io/ThinkLess/concepts/questions/#multichoice), and a [cache](https://inboxpraveen.github.io/ThinkLess/guides/production/#answer-repeats-from-a-cache) saves you from paying twice for the same one. [Getting started](https://inboxpraveen.github.io/ThinkLess/getting-started/) walks through it.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/inboxpraveen/ThinkLess/main/docs/assets/trace-viewer.png" alt="The ThinkLess trace viewer: for one support ticket, six decisions answered by rules and small models in 126 ms, then a single LLM call that writes the reply" width="100%">
@@ -158,7 +162,7 @@ When no rule or model is sure, the question can go to an LLM, to a person, or to
 
 ## Works with what you already use
 
-- **LLM clients:** OpenAI, Anthropic, Gemini, Amazon Bedrock, and anything that speaks the OpenAI API, such as OpenRouter, Groq, Ollama and vLLM. (Gemini, Bedrock and the Anthropic SDK are tested against recorded or simulated responses so far.)
+- **LLM clients:** OpenAI, Anthropic, Gemini, Amazon Bedrock, and anything that speaks the OpenAI API, such as OpenRouter, Groq, Ollama and vLLM. (Live tests so far went through OpenRouter. OpenAI, Anthropic, Gemini and Bedrock are tested with their own SDKs or formats against recorded or simulated responses.)
 - **Frameworks:** LangChain, [LangGraph](https://inboxpraveen.github.io/ThinkLess/integrations/langgraph/), the [OpenAI Agents SDK](https://inboxpraveen.github.io/ThinkLess/integrations/openai-agents/), and [CrewAI, LlamaIndex, Pydantic AI or your own loop](https://inboxpraveen.github.io/ThinkLess/integrations/any-framework/).
 - **Other languages:** point your app at `thinkless habits proxy`, or share decisions over [HTTP or MCP](https://inboxpraveen.github.io/ThinkLess/guides/serving/).
 - **Python** 3.10 to 3.13 on Linux, macOS and Windows.
