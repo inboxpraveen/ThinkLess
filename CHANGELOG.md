@@ -40,7 +40,7 @@ Nothing in the API was removed. These behaviors changed:
 
 - An input over 100,000 characters is shortened before it goes to an LLM. Pass `max_input_chars=None` for the old behavior.
 - Catch `ImportError` if you relied on a missing local model being skipped. To make a model optional, leave it out of the provider list.
-- With a scale in words, an LLM that answers with a bare number is asked again. Put numbers in the level names if you want them: `"4 stars"`.
+- On a scale in words, a bare number from an LLM is no longer read as a position, and the question comes back `abstained`. Put the numbers in the level names if your model prefers them: `"4 stars"`.
 - `THINKLESS_HABITS_MODE` now also applies when the code or `--mode` names a mode. The more careful of the two counts.
 - Habits sites learned by an earlier version answer fewer calls until the next learning run, which happens on its own.
 - A site whose prompt has no repeating line needs a name: send the header `x-thinkless-site`. `thinkless habits status` tells you which.
