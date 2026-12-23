@@ -40,6 +40,7 @@ class Rules(DecisionProvider):
 
     plane: ClassVar[Plane] = Plane.RULE
     kinds: ClassVar[frozenset[Kind]] = frozenset(Kind)
+    cacheable = False  # a rule may read a clock or a database
 
     def __init__(self, name: str = "rules") -> None:
         self.name = name

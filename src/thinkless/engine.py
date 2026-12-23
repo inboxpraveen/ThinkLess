@@ -21,6 +21,7 @@ from typing import Any, Literal, TypeVar
 from ._clean import clean_state
 from ._hub import is_out_of_memory, release_memory
 from .breaker import CircuitBreaker
+from .cache import DecisionCache, cache_key
 from .confidence import from_selected_probability
 from .deadline import DeadlineExceededError, deadline_scope
 from .decision import Answer, Attempt, Decision, Plane, Status, Usage
@@ -196,6 +197,13 @@ class _Call:
     cost: float = 0.0
     source: str = "unknown"
     count: int = 0
+    cached: bool = False
+
+
+def _from_cache(result: ProviderResult, elapsed: float = 0.0) -> _Call:
+    """An answer that took no call: its tokens and dollars were counted when it was made."""
+    free = result.model_copy(update={"usage": Usage(), "cost_usd": 0.0})
+    return _Call(result=free, elapsed=elapsed, source="cache", cached=True)
 
 
 class Run:
@@ -275,6 +283,9 @@ class Engine:
             for a while after it fails several times in a row, so an outage
             costs one timeout now and then instead of one per decision.
             Needs ``on_error="continue"``.
+        cache: A :class:`~thinkless.DecisionCache` that answers the same
+            questions about the same input without asking the provider again.
+            Off by default.
         max_workers: Threads for ``adecide``, ``adecide_many``,
             ``adecide_batch`` and ``agenerate``, and so the most of them that
             run at the same time in this engine. The rest wait their turn.
@@ -301,6 +312,7 @@ class Engine:
         deadline_ms: float | None = None,
         spend_limit: SpendLimit | None = None,
         breaker: CircuitBreaker | None = None,
+        cache: DecisionCache | None = None,
         max_workers: int = 64,
     ) -> None:
         names = [p.name for p in providers]
@@ -324,6 +336,7 @@ class Engine:
         self._pool: ThreadPoolExecutor | None = None
         self._pool_lock = threading.Lock()
         self.breaker = breaker
+        self.cache = cache
         self._abandoned = _Abandoned()
         self.providers: list[DecisionProvider] = list(providers)
         self.llm = llm
@@ -928,8 +941,24 @@ class Engine:
                 continue
             names = list(dict.fromkeys(k for _, _, asked in active for k in asked))
             extra = {"items": len(active)} if many else {}
-            skip = self._skip_reason(provider, cascade_started, deadline_ms)
-            if skip is not None:
+            keys = [self._cache_key(provider, item, asked) for _, item, asked in active]
+            known: dict[int, _Call] = {}
+            ask: list[int] = []  # what is not known yet, once per distinct input
+            first: dict[str, int] = {}
+            for position, key in enumerate(keys):
+                if key is None or self.cache is None:
+                    ask.append(position)
+                    continue
+                if key in first:
+                    continue
+                stored = self.cache.get(key)
+                if stored is not None:
+                    known[position] = _from_cache(stored)
+                else:
+                    ask.append(position)
+                first[key] = position
+            skip = self._skip_reason(provider, cascade_started, deadline_ms) if ask else None
+            if skip is not None and not known:
                 logger.info("skipping %s for %s: %s", provider.name, names, skip)
                 with self.tracer.span(
                     "attempt",
@@ -955,15 +984,27 @@ class Engine:
                 questions=names,
                 **extra,
             ) as span:
-                calls = self._ask(
-                    provider,
-                    [(item, asked) for _, item, asked in active],
-                    batch,
-                    span,
-                    concurrency,
-                    cascade_started,
-                    deadline_ms,
-                )
+                if skip is not None:
+                    known.update({position: _Call(skipped=skip) for position in ask})
+                elif ask:
+                    answered = self._ask(
+                        provider,
+                        [active[position][1:] for position in ask],
+                        [keys[position] for position in ask],
+                        batch,
+                        span,
+                        concurrency,
+                        cascade_started,
+                        deadline_ms,
+                    )
+                    known.update(zip(ask, answered, strict=True))
+                calls = [
+                    known[position] if position in known else self._repeated(known[first[str(key)]])
+                    for position, key in enumerate(keys)
+                ]
+                hits = sum(call.cached for call in calls)
+                if hits:
+                    span.set(cached=hits)
                 failures = [call.error for call in calls if call.error is not None]
                 for call in calls:
                     if call.result is not None:
@@ -1085,6 +1126,7 @@ class Engine:
                                 accepted=ok,
                                 reason=reason,
                                 truncated=result.input_truncated,
+                                cached=call.cached,
                             )
                         )
                         outcomes.append(
@@ -1112,6 +1154,7 @@ class Engine:
                             probability,
                             level,
                         )
+                        candidate.cached = call.cached
                         if ok:
                             item.resolved[key] = candidate
                             del item.pending[key]
@@ -1146,10 +1189,33 @@ class Engine:
             out.append({key: item.resolved[key] for key in batch})
         return out
 
+    def _cache_key(
+        self, provider: DecisionProvider, item: _Item, asked: Mapping[str, Question]
+    ) -> str | None:
+        """What identifies this call in the cache, or ``None`` when it is not cached."""
+        if self.cache is None or not provider.cacheable:
+            return None
+        settled = {}
+        if self.escalation_context and provider.accepts_context:
+            settled = {name: [d.value, d.level] for name, d in item.resolved.items()}
+        questions = {
+            name: [q.kind.value, q.model_dump(exclude={"threshold", "providers"})]
+            for name, q in asked.items()
+        }
+        return cache_key(provider.name, provider.cache_id, questions, item.state, settled)
+
+    @staticmethod
+    def _repeated(call: _Call) -> _Call:
+        """The outcome for an input that also stood earlier in the same batch."""
+        if call.result is None or call.error is not None:
+            return _Call(error=call.error, skipped=call.skipped, elapsed=call.elapsed)
+        return _from_cache(call.result.model_copy(deep=True), call.elapsed)
+
     def _ask(
         self,
         provider: DecisionProvider,
         active: Sequence[tuple[_Item, dict[str, Question]]],
+        keys: Sequence[str | None],
         batch: Mapping[str, Question],
         span: Span,
         concurrency: int,
@@ -1229,7 +1295,44 @@ class Engine:
                         raise DeadlineExceededError(f"{type(exc).__name__}: {exc}") from exc
                     raise
 
+        def reusable(position: int, call: _Call) -> ProviderResult | None:
+            """The call's result, when it may answer the same questions again."""
+            if call.error is not None or call.result is None or call.result.errors:
+                return None
+            for name, question in active[position][1].items():
+                answer = call.result.answers.get(name)
+                if answer is None or not _valid_scores(answer, question):
+                    return None
+            return call.result
+
         def one(position: int, blame: bool = True) -> _Call:
+            """Ask about one input, or take the answer from someone who is asking it now."""
+            key = keys[position]
+            if key is None or self.cache is None:
+                return ask_one(position, blame)
+            started = time.perf_counter()
+            state = self.cache.begin(key)
+            if isinstance(state, ProviderResult):
+                return _from_cache(state)
+            if state is not None:
+                left = None if deadline_at is None else max(deadline_at - started, 0.0)
+                try:
+                    result = state.result(timeout=left)
+                except FutureTimeoutError:
+                    result = None
+                if result is None:
+                    # The other call failed, or took too long. Try alone.
+                    return ask_one(position, blame)
+                elapsed = (time.perf_counter() - started) * 1000.0
+                return _from_cache(self.cache.shared(result), elapsed)
+            call = _Call()
+            try:
+                call = ask_one(position, blame)
+            finally:
+                self.cache.finish(key, reusable(position, call))
+            return call
+
+        def ask_one(position: int, blame: bool = True) -> _Call:
             """Ask about one input. ``blame`` the provider for a failure, or the input."""
             item, asked = active[position]
             context = bool(self.escalation_context and provider.accepts_context and item.resolved)
@@ -1323,6 +1426,9 @@ class Engine:
             elapsed = (time.perf_counter() - started) * 1000.0
             for position, result in zip(chunk, results, strict=True):
                 calls[position] = completed(result, elapsed, int(position == chunk[0]))
+                key, kept = keys[position], reusable(position, calls[position])
+                if key is not None and self.cache is not None and kept is not None:
+                    self.cache.put(key, kept)
             return None
 
         waiting = list(shared)
