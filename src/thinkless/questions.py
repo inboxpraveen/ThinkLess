@@ -272,4 +272,11 @@ def question_from_spec(spec: Mapping[str, Any], *, name: str | None = None) -> Q
         raise ValueError(f"unknown question kind {kind!r}; use one of {', '.join(_KINDS)}")
     if name is not None:
         data["name"] = name
+    unknown = sorted(str(field) for field in data if field not in cls.model_fields)
+    if unknown:
+        known = ", ".join(cls.model_fields)
+        raise ValueError(f"a question of kind {kind} has no field {unknown[0]!r}; it takes {known}")
+    missing = [f for f, info in cls.model_fields.items() if info.is_required() and f not in data]
+    if missing:
+        raise ValueError(f"a question of kind {kind} needs {' and '.join(missing)}")
     return cls.model_validate(data)

@@ -9,6 +9,7 @@ import math
 import random
 import threading
 import time
+import warnings
 from collections import defaultdict
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -17,6 +18,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Literal, TypeVar
 
+from ._clean import clean_state
 from ._hub import is_out_of_memory, release_memory
 from .breaker import CircuitBreaker
 from .confidence import from_selected_probability
@@ -433,6 +435,7 @@ class Engine:
             Decisions keyed by question name, in input order.
         """
         batch = self._as_mapping(questions)
+        state = clean_state(state)
         deadline = deadline_ms if deadline_ms is not None else self.deadline_ms
         with self.tracer.span("decide", label or ", ".join(batch)[:80]) as span:
             span.set(
@@ -493,7 +496,7 @@ class Engine:
         """
         if concurrency < 1:
             raise ValueError("concurrency must be at least 1")
-        states = list(states)
+        states = [clean_state(state) for state in states]
         if not states:
             return []
         batch = self._as_mapping(questions)
@@ -849,6 +852,7 @@ class Engine:
             model=result.model,
             usage=result.usage,
             cost_usd=cost,
+            truncated=result.input_truncated,
             raw=answer.raw,
         )
 
@@ -903,6 +907,7 @@ class Engine:
         the cascade of ``decide_many``.
         """
         items = [_Item(state, batch) for state in states]
+        not_installed: ImportError | None = None
         many = len(items) > 1
         cascade_started = time.perf_counter()
 
@@ -955,6 +960,17 @@ class Engine:
                     deadline_ms,
                 )
                 failures = [call.error for call in calls if call.error is not None]
+                for call in calls:
+                    if call.result is not None:
+                        failures.extend(call.result.errors.values())
+                for failure in failures:
+                    if isinstance(failure, ImportError) and not_installed is None:
+                        not_installed = failure
+                        warnings.warn(
+                            f"{provider.name} cannot answer: {failure}",
+                            RuntimeWarning,
+                            stacklevel=2,
+                        )
                 if failures:
                     span.fail(
                         failures[0] if self.tracer.capture_content else type(failures[0]).__name__
@@ -992,6 +1008,9 @@ class Engine:
                         cost_source=sources[0] if len(set(sources)) == 1 else "mixed",
                         **results[0].meta,
                     )
+                    cut = sum(r.input_truncated for r in results)
+                    if cut:
+                        span.set(input_truncated=cut)
                     if self.tracer.capture_content and results[0].content and not many:
                         span.set_content(
                             **{k: self.tracer.content(v) for k, v in results[0].content.items()}
@@ -1023,6 +1042,8 @@ class Engine:
                         answer = result.answers.get(key)
                         if answer is None or not _valid_scores(answer, question):
                             reason = "abstained" if answer is None else "error: invalid score"
+                            if key in result.errors:
+                                reason = f"error: {type(result.errors[key]).__name__}"
                             item.attempts[key].append(
                                 Attempt(
                                     provider=provider.name,
@@ -1058,6 +1079,7 @@ class Engine:
                                 latency_ms=elapsed,
                                 accepted=ok,
                                 reason=reason,
+                                truncated=result.input_truncated,
                             )
                         )
                         outcomes.append(
@@ -1103,6 +1125,9 @@ class Engine:
 
         out = []
         for item in items:
+            if not_installed is not None and any(key not in item.best for key in item.pending):
+                # Not an outage: it never works until the package is installed.
+                raise not_installed
             for key, question in item.pending.items():
                 item.resolved[key] = item.best.get(key) or Decision(
                     name=key,
@@ -1160,6 +1185,11 @@ class Engine:
                 # queue is, and not that the provider is down.
                 if self.breaker is not None:
                     self.breaker.release(provider.name, waited_s)
+                return
+            if isinstance(error, (UnicodeError, RecursionError)):
+                # The input could not be written down. The provider never saw it.
+                if self.breaker is not None:
+                    self.breaker.release(provider.name)
                 return
             if self.breaker is not None and self.breaker.record(provider.name, error):
                 logger.warning(

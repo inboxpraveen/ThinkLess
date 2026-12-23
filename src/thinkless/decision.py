@@ -100,6 +100,7 @@ class Attempt(BaseModel):
     latency_ms: float = 0.0
     accepted: bool = False
     reason: str = ""
+    truncated: bool = False  # the provider read only part of the input
 
 
 class Decision(BaseModel):
@@ -128,6 +129,7 @@ class Decision(BaseModel):
         attempts: Every provider that was tried, in order.
         usage: Tokens consumed by the answering provider's call.
         cost_usd: Estimated cost of the answering provider's call.
+        truncated: The answering provider read only part of a long input.
         raw: The provider's native payload for this question.
         span_id: Trace span that recorded this decision.
     """
@@ -151,6 +153,7 @@ class Decision(BaseModel):
     attempts: list[Attempt] = Field(default_factory=list)
     usage: Usage = Field(default_factory=Usage)
     cost_usd: float = 0.0
+    truncated: bool = False
     raw: dict[str, Any] | None = None
     span_id: str | None = None
 
@@ -196,4 +199,5 @@ class Decision(BaseModel):
             or any(a.plane is Plane.LLM and a.reason not in SKIPPED for a in self.attempts),
             "escalated": self.escalated,
             "level": self.level,
+            **({"truncated": True} if self.truncated else {}),
         }

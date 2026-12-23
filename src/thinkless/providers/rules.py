@@ -115,18 +115,24 @@ class Rules(DecisionProvider):
         return question.key in self._rules and question.allows(self.name)
 
     def answer(self, state: State, questions: Mapping[str, Question]) -> ProviderResult:
+        """Ask the rules of each question. One that raises fails only its own question."""
         answers: dict[str, Answer | None] = {}
         fired: dict[str, str] = {}
+        errors: dict[str, Any] = {}
         for key, question in questions.items():
             answers[key] = None
             for fn in self._rules.get(question.key, ()):
-                value = _call(fn, state, question)
-                if value is None:
-                    continue
-                answers[key] = _to_answer(question, value)
-                fired[key] = getattr(fn, "__name__", "rule")
+                try:
+                    value = _call(fn, state, question)
+                    if value is None:
+                        continue
+                    answers[key] = _to_answer(question, value)
+                except Exception as exc:
+                    errors[key] = exc
+                else:
+                    fired[key] = getattr(fn, "__name__", "rule")
                 break
-        return ProviderResult(answers=answers, model="rules", meta={"fired": fired})
+        return ProviderResult(answers=answers, model="rules", meta={"fired": fired}, errors=errors)
 
 
 def _field_text(state: State, field: str | None) -> str:
