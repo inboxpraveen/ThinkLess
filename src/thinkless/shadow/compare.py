@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from ..questions import Choice, Extract, Kind, Question, Score
+from ..questions import Choice, Extract, Kind, MultiChoice, Question, Score
 
 __all__ = ["agree", "comparable"]
 
@@ -19,7 +19,7 @@ def _text(value: Any) -> str:
 def comparable(question: Question, value: Any) -> Any:
     """Normalize an answer so answers from different systems can be compared.
 
-    Labels and levels compare case-insensitively, booleans accept ``yes`` and
+    Labels and levels compare case-insensitively, lists of labels in any order, booleans accept ``yes`` and
     ``no`` spellings, a score given as a number maps to the nearest level, and
     extracted fields compare as trimmed, case-folded text. Returns ``None``
     when there is no answer to compare.
@@ -48,6 +48,11 @@ def comparable(question: Question, value: Any) -> Any:
             if _text(label) == text:
                 return _text(label)
         return text
+    if isinstance(question, MultiChoice):
+        labels = [value] if isinstance(value, str) else value
+        if not isinstance(labels, (list, tuple, set, frozenset)):
+            return None
+        return sorted({_text(label) for label in labels})
     if kind is Kind.EXTRACT and isinstance(question, Extract):
         if not isinstance(value, dict):
             return None

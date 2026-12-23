@@ -40,6 +40,9 @@ class Router(Generic[T]):
     is usually the LLM path you run today, so routing never gets worse than
     the current behavior.
 
+    With a :class:`~thinkless.MultiChoice`, a message that asks for one thing
+    follows its route, and one that asks for several goes to ``default``.
+
     Args:
         engine: The engine that answers.
         question: What to decide.
@@ -78,6 +81,8 @@ class Router(Generic[T]):
 
     def pick_value(self, value: Any, *, accepted: bool) -> T:
         """Route on an answer made earlier, for example one stored in graph state."""
+        if isinstance(value, list) and len(value) == 1:
+            value = value[0]
         if accepted:
             for answer, target in self.routes.items():
                 if value == answer:

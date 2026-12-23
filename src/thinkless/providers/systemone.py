@@ -76,7 +76,9 @@ class SystemOne(DecisionProvider):
     """
 
     plane: ClassVar[Plane] = Plane.MODEL
-    kinds: ClassVar[frozenset[Kind]] = frozenset({Kind.CHOICE, Kind.SCORE, Kind.YES_NO})
+    kinds: ClassVar[frozenset[Kind]] = frozenset(
+        {Kind.CHOICE, Kind.MULTI_CHOICE, Kind.SCORE, Kind.YES_NO}
+    )
     remote = True
 
     def __init__(

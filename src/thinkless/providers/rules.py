@@ -9,7 +9,7 @@ from collections.abc import Callable, Mapping
 from typing import Any, ClassVar
 
 from ..decision import Answer, Plane
-from ..questions import Choice, Extract, Kind, Question, Score, YesNo
+from ..questions import Choice, Extract, Kind, MultiChoice, Question, Score, YesNo
 from .base import DecisionProvider, ProviderResult, State, render_state
 
 __all__ = ["RuleFunction", "Rules"]
@@ -161,6 +161,21 @@ def _to_answer(question: Question, value: Any) -> Answer:
         if label not in question.options:
             raise ValueError(f"rule answered {label!r}, which is not an option of {question.key!r}")
         return Answer(value=label, probabilities=_one_hot(question.labels, label))
+    if isinstance(question, MultiChoice):
+        # A pattern that finds one request says nothing about the others.
+        if not isinstance(value, (list, tuple, set, frozenset)):
+            raise ValueError(
+                f"rule for {question.key!r} must return a list of every label that applies, or None"
+            )
+        unknown = [label for label in value if label not in question.options]
+        if unknown:
+            raise ValueError(
+                f"rule answered {unknown[0]!r}, which is not an option of {question.key!r}"
+            )
+        return Answer(
+            value=[label for label in question.labels if label in value],
+            probabilities={label: float(label in value) for label in question.labels},
+        )
     if isinstance(question, Score):
         levels = list(question.levels)
         if isinstance(value, str):

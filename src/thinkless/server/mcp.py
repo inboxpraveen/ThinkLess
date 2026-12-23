@@ -16,7 +16,7 @@ from typing import Any
 
 from ..engine import Engine
 from ..errors import ConfigurationError
-from ..questions import Choice, Question, Score, YesNo
+from ..questions import Choice, MultiChoice, Question, Score, YesNo
 
 __all__ = ["create_mcp_server", "tool_description"]
 
@@ -34,11 +34,14 @@ def _server_class() -> Any:
 def tool_description(question: Question) -> str:
     """What an MCP client reads about a question tool."""
     lines = [question.instructions]
-    if isinstance(question, Choice):
+    if isinstance(question, (Choice, MultiChoice)):
         options = [
             f"{label} ({desc})" if desc else label for label, desc in question.options.items()
         ]
-        lines.append("Answers: " + ", ".join(options) + ".")
+        one = isinstance(question, Choice)
+        lines.append(
+            ("Answers: " if one else "Answers with a list of: ") + ", ".join(options) + "."
+        )
     elif isinstance(question, Score):
         lines.append("Levels, lowest first: " + ", ".join(question.levels) + ".")
     elif isinstance(question, YesNo):

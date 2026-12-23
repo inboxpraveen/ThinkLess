@@ -83,10 +83,16 @@ def _span_tokens(
     ]
 
 
-def span_confidence(text: str, tokens: Sequence[TokenLogprob], key: str) -> float | None:
+def span_confidence(
+    text: str,
+    tokens: Sequence[TokenLogprob],
+    key: str,
+    *,
+    span: tuple[int, int] | None = None,
+) -> float | None:
     """Probability of the whole value written for ``key``: the product of its tokens."""
     offsets = _offsets(tokens, text)
-    span = value_span(text, key)
+    span = span or value_span(text, key)
     if offsets is None or span is None:
         return None
     picked = _span_tokens(offsets, tokens, *span)

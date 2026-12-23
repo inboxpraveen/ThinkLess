@@ -17,7 +17,7 @@ from json.decoder import scanstring  # type: ignore[attr-defined]
 from typing import Any
 
 from ..decision import Answer
-from ..questions import Choice, Extract, Question, Score, YesNo
+from ..questions import Choice, Extract, MultiChoice, Question, Score, YesNo
 
 __all__ = ["Reply", "read_reply"]
 
@@ -276,6 +276,21 @@ def _choice(question: Choice, text: str, node: _Node) -> Answer | None:
     return None if label is None else Answer(value=label)
 
 
+def _multi_choice(question: MultiChoice, text: str, node: _Node) -> Answer | None:
+    """Every label of the list. One that is not an option spoils the answer, not just itself."""
+    items = node.value if isinstance(node.value, list) else [node]
+    found: set[str] = set()
+    for item in items:
+        scalar = _unwrap(item)
+        if scalar is None or scalar.value is None:
+            return None
+        label = _match_option(question.options, _written(text, scalar))
+        if label is None:
+            return None
+        found.add(label)
+    return Answer(value=[label for label in question.options if label in found])
+
+
 def _score(question: Score, text: str, node: _Node) -> Answer | None:
     levels = list(question.levels)
     level = _match_option(dict.fromkeys(levels), _written(text, node))
@@ -343,6 +358,8 @@ def _answer(question: Question, text: str, node: _Node) -> Answer | None:
         if isinstance(node.value, list) and len(node.value) == 1:
             node = node.value[0]
         return _extract(question, text, node)
+    if isinstance(question, MultiChoice):
+        return _multi_choice(question, text, node)
     scalar = _unwrap(node)
     if scalar is None or scalar.value is None:
         return None

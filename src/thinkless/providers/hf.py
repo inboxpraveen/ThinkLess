@@ -11,7 +11,7 @@ from .._hub import ensure_downloaded
 from ..confidence import normalize_distribution
 from ..decision import Answer, Plane
 from ..logs import get_logger
-from ..questions import Choice, Kind, Question, YesNo
+from ..questions import Choice, Kind, MultiChoice, Question, YesNo
 from ..settings import resolve_device
 from .base import (
     BatchItem,
@@ -253,7 +253,7 @@ class HFZeroShot(DecisionProvider):
     """
 
     plane: ClassVar[Plane] = Plane.MODEL
-    kinds: ClassVar[frozenset[Kind]] = frozenset({Kind.CHOICE, Kind.YES_NO})
+    kinds: ClassVar[frozenset[Kind]] = frozenset({Kind.CHOICE, Kind.MULTI_CHOICE, Kind.YES_NO})
 
     DEFAULT_MODEL: ClassVar[str] = "MoritzLaurer/deberta-v3-base-zeroshot-v2.0"
 
@@ -339,7 +339,7 @@ class HFZeroShot(DecisionProvider):
         with self._lock:
             return _fit(pipe, self._text(state), self._max_length)
 
-    def _choice_hypotheses(self, question: Choice) -> dict[str, str]:
+    def _choice_hypotheses(self, question: Choice | MultiChoice) -> dict[str, str]:
         custom = self.hypotheses.get(question.key)
         mapping = custom if isinstance(custom, Mapping) else {}
         return {
@@ -401,6 +401,16 @@ class HFZeroShot(DecisionProvider):
                     )
                     best = max(probabilities, key=probabilities.__getitem__)
                     answer[key] = Answer(value=best, probabilities=probabilities)
+            elif isinstance(question, MultiChoice):
+                by_option = self._choice_hypotheses(question)
+                scored = self._score(texts, list(dict.fromkeys(by_option.values())), True)
+                for answer, raw in zip(answers, scored, strict=True):
+                    by_hypothesis = dict(zip(raw["labels"], raw["scores"], strict=True))
+                    each = {option: float(by_hypothesis[h]) for option, h in by_option.items()}
+                    answer[key] = Answer(
+                        value=[option for option, p in each.items() if p >= 0.5],
+                        probabilities=each,
+                    )
             elif isinstance(question, YesNo):
                 scored = self._score(texts, [self._yes_hypothesis(question)], True)
                 for answer, raw in zip(answers, scored, strict=True):

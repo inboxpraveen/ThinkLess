@@ -31,7 +31,7 @@ from .logs import get_logger
 from .pricing import LOCAL_PROVIDERS, PriceTable, default_prices
 from .providers.base import BatchItem, DecisionProvider, ProviderResult, State
 from .providers.llm import LLMDecider, _meter_completions
-from .questions import Choice, Extract, Kind, Question, Score
+from .questions import Choice, Extract, Kind, MultiChoice, Question, Score
 from .tracing.span import Span
 from .tracing.summary import TraceSummary, summarize
 from .tracing.tracer import Tracer, leave
@@ -781,6 +781,11 @@ class Engine:
             return (p if answer.value else 1.0 - p), 2, None
         if isinstance(question, Choice):
             return probs.get(str(answer.value)), len(question.options), None
+        if isinstance(question, MultiChoice) and probs:
+            # Each label is a yes or no of its own; the least certain one counts.
+            chosen = set(answer.value or ())
+            sure = [p if label in chosen else 1.0 - p for label, p in probs.items()]
+            return min(sure), 2, None
         if isinstance(question, Score):
             level = answer.level
             if level is None and probs:

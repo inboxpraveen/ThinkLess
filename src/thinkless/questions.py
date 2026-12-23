@@ -5,9 +5,10 @@ allowed. Providers never see free-form prompts, only these declarations, so the
 same question can be answered by a rule, a small decision model or an LLM
 without changing application code.
 
-The four kinds mirror the System One wire format used by Jev, Kev, OpenJev and
-Laya (``choice``, ``score``, ``noul``), plus ``extract`` for pulling typed
-fields out of text, which GLiNER-style models handle well.
+Three kinds mirror the System One wire format used by Jev, Kev, OpenJev and
+Laya (``choice``, ``score``, ``noul``). ``multi_choice`` picks every option that
+applies, and ``extract`` pulls typed fields out of text, which GLiNER-style
+models handle well.
 """
 
 from __future__ import annotations
@@ -19,13 +20,23 @@ from typing import Any, ClassVar
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-__all__ = ["Choice", "Extract", "Kind", "Question", "Score", "YesNo", "question_from_spec"]
+__all__ = [
+    "Choice",
+    "Extract",
+    "Kind",
+    "MultiChoice",
+    "Question",
+    "Score",
+    "YesNo",
+    "question_from_spec",
+]
 
 
 class Kind(str, Enum):
     """The answer space of a question."""
 
     CHOICE = "choice"
+    MULTI_CHOICE = "multi_choice"
     SCORE = "score"
     YES_NO = "yes_no"
     EXTRACT = "extract"
@@ -81,8 +92,32 @@ class Question(BaseModel):
         return data
 
 
-class Choice(Question):
-    """Pick exactly one option.
+class _Options(Question):
+    """Shared by the kinds that answer with labels from a list of options."""
+
+    options: dict[str, str | None]
+
+    @field_validator("options", mode="before")
+    @classmethod
+    def _coerce_options(cls, value: Any) -> Any:
+        if isinstance(value, (list, tuple)):
+            return {str(label): None for label in value}
+        return value
+
+    @field_validator("options")
+    @classmethod
+    def _check_options(cls, value: dict[str, str | None]) -> dict[str, str | None]:
+        if len(value) < 2:
+            raise ValueError(f"a {cls.__name__} needs at least two options")
+        return value
+
+    @property
+    def labels(self) -> list[str]:
+        return list(self.options)
+
+
+class Choice(_Options):
+    """Pick exactly one option. When several can apply, use :class:`MultiChoice`.
 
     Options are given as a mapping of label to description, or as a plain list
     of labels. Descriptions matter: every provider uses them to tell options
@@ -97,7 +132,41 @@ class Choice(Question):
 
     kind: ClassVar[Kind] = Kind.CHOICE
 
-    options: dict[str, str | None]
+    def __init__(
+        self,
+        instructions: str,
+        options: Mapping[str, str | None] | Sequence[str],
+        *,
+        name: str | None = None,
+        threshold: float | None = None,
+        providers: Sequence[str] | None = None,
+    ) -> None:
+        Question.__init__(
+            self,
+            instructions,
+            options=options,
+            name=name,
+            threshold=threshold,
+            providers=providers,
+        )
+
+
+class MultiChoice(_Options):
+    """Pick every option that applies: none, one or several.
+
+    For messages that ask for more than one thing. The decision's value is a
+    list of labels in the order of ``options``, empty when none applies. Each
+    option is judged on its own, and the decision is as confident as its least
+    certain option.
+
+    Example:
+        >>> MultiChoice(
+        ...     "What does the customer ask for?",
+        ...     options={"refund": "wants money back", "cancel": "wants to cancel an order"},
+        ... )
+    """
+
+    kind: ClassVar[Kind] = Kind.MULTI_CHOICE
 
     def __init__(
         self,
@@ -108,27 +177,14 @@ class Choice(Question):
         threshold: float | None = None,
         providers: Sequence[str] | None = None,
     ) -> None:
-        super().__init__(
-            instructions, options=options, name=name, threshold=threshold, providers=providers
+        Question.__init__(
+            self,
+            instructions,
+            options=options,
+            name=name,
+            threshold=threshold,
+            providers=providers,
         )
-
-    @field_validator("options", mode="before")
-    @classmethod
-    def _coerce_options(cls, value: Any) -> Any:
-        if isinstance(value, (list, tuple)):
-            return {str(label): None for label in value}
-        return value
-
-    @field_validator("options")
-    @classmethod
-    def _check_options(cls, value: dict[str, str | None]) -> dict[str, str | None]:
-        if len(value) < 2:
-            raise ValueError("a Choice needs at least two options")
-        return value
-
-    @property
-    def labels(self) -> list[str]:
-        return list(self.options)
 
 
 class Score(Question):
@@ -248,6 +304,7 @@ class Extract(Question):
 
 _KINDS: dict[str, type[Question]] = {
     Kind.CHOICE.value: Choice,
+    Kind.MULTI_CHOICE.value: MultiChoice,
     Kind.SCORE.value: Score,
     Kind.YES_NO.value: YesNo,
     Kind.EXTRACT.value: Extract,
