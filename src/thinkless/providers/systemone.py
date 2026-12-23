@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import time
 from collections.abc import Mapping
@@ -9,6 +10,7 @@ from typing import Any, ClassVar
 
 import httpx
 
+from .._json import jsonable
 from ..deadline import (
     DeadlineExceededError,
     backoff_s,
@@ -36,6 +38,16 @@ class SystemOneError(RuntimeError):
         super().__init__(f"System One request failed with HTTP {status}: {body[:300]}")
         self.status = status
         self.body = body
+
+
+def _encode(payload: dict[str, Any]) -> bytes:
+    """The request as JSON. What JSON cannot hold in a state becomes text or null."""
+    try:
+        text = json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+    except (TypeError, ValueError):
+        plain = json.dumps(jsonable(payload))
+        text = json.dumps(json.loads(plain, parse_constant=lambda _: None), ensure_ascii=False)
+    return text.encode("utf-8")
 
 
 class SystemOne(DecisionProvider):
@@ -114,7 +126,7 @@ class SystemOne(DecisionProvider):
         headers = {"Content-Type": "application/json"}
         if self._api_key:
             headers["Authorization"] = f"Bearer {self._api_key}"
-        data = self._post(payload, headers)
+        data = self._post(_encode(payload), headers)
         usage = data.get("usage") or {}
         return ProviderResult(
             answers=from_wire(data.get("answers") or {}, questions),
@@ -130,7 +142,7 @@ class SystemOne(DecisionProvider):
     def required_price_model(self) -> str:
         return self.model
 
-    def _post(self, payload: dict[str, Any], headers: dict[str, str]) -> dict[str, Any]:
+    def _post(self, payload: bytes, headers: dict[str, str]) -> dict[str, Any]:
         attempt = 0
         while True:
             left = remaining_s()
@@ -141,7 +153,7 @@ class SystemOne(DecisionProvider):
                 limits = self._limits()
                 bounded["timeout"] = limits if left is None else within(limits, left)
             try:
-                response = self._client.post(self._url, json=payload, headers=headers, **bounded)
+                response = self._client.post(self._url, content=payload, headers=headers, **bounded)
             except httpx.TransportError as exc:
                 delay = self._backoff(attempt, None)
                 hopeless = left is not None and could_not_connect(exc)

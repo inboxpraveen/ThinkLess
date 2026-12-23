@@ -9,6 +9,7 @@ from typing import Any, ClassVar, TypeGuard
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from .._clean import clean_state
 from ..decision import Answer, Plane, Usage
 from ..questions import Kind, Question
 
@@ -50,8 +51,12 @@ def render_state(state: State) -> str:
     """Flatten a state into text for providers that only read strings.
 
     Mappings become ``key: value`` lines (nested values as compact JSON) so
-    field names stay visible to the model.
+    field names stay visible to the model. Broken characters are replaced.
     """
+    return _render(clean_state(state))
+
+
+def _render(state: State) -> str:
     if isinstance(state, str):
         return state
     if isinstance(state, Mapping):
@@ -71,7 +76,7 @@ def render_state(state: State) -> str:
         if messages and len(messages) == len(state):
             # A conversation: one "role: text" line per message, oldest first.
             return "\n".join(f"{m['role']}: {_message_text(m['content'])}" for m in messages)
-        return "\n".join(render_state(item) for item in state)
+        return "\n".join(_render(item) for item in state)
     return str(state)
 
 
@@ -80,6 +85,8 @@ def _is_message(item: Any) -> TypeGuard[Mapping[str, Any]]:
 
 
 def _message_text(content: Any) -> str:
+    if content is None:
+        return ""  # an assistant message that only calls tools
     if isinstance(content, str):
         return content
     if isinstance(content, Sequence):

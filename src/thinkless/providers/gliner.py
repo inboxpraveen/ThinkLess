@@ -190,7 +190,7 @@ class GLiNER(DecisionProvider):
         text, _, cut = self._fit(render_state(state))
         answers = self._answer_texts([text], questions)[0]
         meta = {"device": self.device, **({"truncated": True} if cut else {})}
-        return ProviderResult(answers=answers, model=self.model, meta=meta)
+        return ProviderResult(answers=answers, model=self.model, meta=meta, input_truncated=cut)
 
     def answer_batch(self, items: Sequence[BatchItem]) -> list[ProviderResult]:
         """Answer many states, up to ``batch_size`` texts per forward pass."""
@@ -204,7 +204,9 @@ class GLiNER(DecisionProvider):
                     meta = {"device": self.device, "batch": len(batch)}
                     if fitted[i][2]:
                         meta["truncated"] = True
-                    out[group[i]] = ProviderResult(answers=answers, model=self.model, meta=meta)
+                    out[group[i]] = ProviderResult(
+                        answers=answers, model=self.model, meta=meta, input_truncated=fitted[i][2]
+                    )
         return [r for r in out if r is not None]
 
     def _answer_texts(

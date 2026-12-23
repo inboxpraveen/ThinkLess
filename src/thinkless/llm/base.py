@@ -8,6 +8,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from .._clean import clean_state
 from ..decision import Usage
 
 __all__ = ["LLM", "Completion", "Message", "as_messages"]
@@ -18,8 +19,8 @@ Message = dict[str, str]
 def as_messages(prompt: str | Sequence[Message]) -> list[Message]:
     """Accept a plain prompt or a list of ``{"role", "content"}`` messages."""
     if isinstance(prompt, str):
-        return [{"role": "user", "content": prompt}]
-    return [dict(m) for m in prompt]
+        return [{"role": "user", "content": clean_state(prompt)}]
+    return [dict(clean_state(m)) for m in prompt]
 
 
 class Completion(BaseModel):

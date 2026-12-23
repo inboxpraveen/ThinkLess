@@ -34,8 +34,9 @@ import anyio
 import anyio.to_thread
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
+from .._clean import clean_state
 from .._version import __version__
 from ..engine import Engine
 from ..errors import ConfigurationError
@@ -109,7 +110,16 @@ class _Admission:
             self.in_flight -= 1
 
 
-class DecideRequest(BaseModel):
+class _Request(BaseModel):
+    """A body whose text is safe to answer with: an error quotes what was sent."""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _clean(cls, body: Any) -> Any:
+        return clean_state(body)
+
+
+class DecideRequest(_Request):
     """Body of ``POST /v1/decide``.
 
     ``questions`` is a list of registered question names, or a mapping of
@@ -122,7 +132,7 @@ class DecideRequest(BaseModel):
     deadline_ms: float | None = Field(default=None, gt=0)
 
 
-class SystemOneRequest(BaseModel):
+class SystemOneRequest(_Request):
     state: Any
     questions: dict[str, dict[str, Any]]
     model: str | None = None

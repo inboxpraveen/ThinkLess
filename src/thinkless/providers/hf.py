@@ -27,6 +27,21 @@ __all__ = ["HFClassifier", "HFZeroShot"]
 logger = get_logger("providers.hf")
 
 
+def _fit(pipe: Any, text: str, max_length: int) -> tuple[str, bool]:
+    """The part of ``text`` a model can read, and whether that leaves something out.
+
+    The pipeline truncates to ``max_length`` tokens itself, but only after it
+    tokenized the whole text, and without saying so.
+    """
+    if len(text) <= max_length:
+        return text, False  # a token is at least one character
+    head = text[: max_length * 20]
+    tokenizer = getattr(pipe, "tokenizer", None)
+    if tokenizer is None or len(head) < len(text):
+        return head, len(head) < len(text)
+    return head, len(tokenizer(head, truncation=False, verbose=False)["input_ids"]) > max_length
+
+
 class HFClassifier(DecisionProvider):
     """A fine-tuned sequence classifier answering the questions it was trained for.
 
@@ -132,33 +147,37 @@ class HFClassifier(DecisionProvider):
     def answer(self, state: State, questions: Mapping[str, Question]) -> ProviderResult:
         pipe = self._load()
         with self._lock:
-            raw = pipe(self._text(state), top_k=None, truncation=True)
+            text, cut = _fit(pipe, self._text(state), self._max_length)
+            raw = pipe(text, top_k=None, truncation=True)
         # Pipelines return a list of {"label", "score"}, sometimes nested once.
         items = raw[0] if raw and isinstance(raw[0], list) else raw
-        return self._result(items, questions)
+        return self._result(items, questions, cut)
 
     def answer_batch(self, items: Sequence[BatchItem]) -> list[ProviderResult]:
         """Classify every state in one pipeline call, ``batch_size`` texts per pass."""
         pipe = self._load()
         with self._lock:
+            fitted = [_fit(pipe, self._text(state), self._max_length) for state, _ in items]
             raw = pipe(
-                [self._text(state) for state, _ in items],
+                [text for text, _ in fitted],
                 top_k=None,
                 truncation=True,
                 batch_size=self._batch_size,
             )
         return [
-            self._result(scored, questions)
-            for scored, (_, questions) in zip(raw, items, strict=True)
+            self._result(scored, questions, cut)
+            for scored, (_, questions), (_, cut) in zip(raw, items, fitted, strict=True)
         ]
 
-    def _result(self, items: Any, questions: Mapping[str, Question]) -> ProviderResult:
+    def _result(self, items: Any, questions: Mapping[str, Question], cut: bool) -> ProviderResult:
         scores = {str(item["label"]): float(item["score"]) for item in items}
         answers: dict[str, Answer | None] = {}
         for key, question in questions.items():
             mapping = self.answers.get(question.key, {})
             answers[key] = self._answer(question, mapping, scores)
-        return ProviderResult(answers=answers, model=self.model, meta={"labels": scores})
+        return ProviderResult(
+            answers=answers, model=self.model, meta={"labels": scores}, input_truncated=cut
+        )
 
     @staticmethod
     def _answer(
@@ -315,6 +334,11 @@ class HFZeroShot(DecisionProvider):
             return str(state.get(self._field) or "")
         return render_state(state)
 
+    def _fit(self, state: State) -> tuple[str, bool]:
+        pipe = self._load()
+        with self._lock:
+            return _fit(pipe, self._text(state), self._max_length)
+
     def _choice_hypotheses(self, question: Choice) -> dict[str, str]:
         custom = self.hypotheses.get(question.key)
         mapping = custom if isinstance(custom, Mapping) else {}
@@ -330,18 +354,23 @@ class HFZeroShot(DecisionProvider):
         return question.yes_means or question.instructions
 
     def answer(self, state: State, questions: Mapping[str, Question]) -> ProviderResult:
-        answers = self._answer_texts([self._text(state)], questions)[0]
-        return ProviderResult(answers=answers, model=self.model)
+        text, cut = self._fit(state)
+        answers = self._answer_texts([text], questions)[0]
+        return ProviderResult(answers=answers, model=self.model, input_truncated=cut)
 
     def answer_batch(self, items: Sequence[BatchItem]) -> list[ProviderResult]:
         """Score every state against the same hypotheses in one pipeline call per question."""
         out: list[ProviderResult | None] = [None] * len(items)
         for group in group_by_questions(items):
             questions = items[group[0]][1]
-            texts = [self._text(items[i][0]) for i in group]
-            for index, answers in zip(group, self._answer_texts(texts, questions), strict=True):
+            fitted = [self._fit(items[i][0]) for i in group]
+            answered = self._answer_texts([text for text, _ in fitted], questions)
+            for index, answers, (_, cut) in zip(group, answered, fitted, strict=True):
                 out[index] = ProviderResult(
-                    answers=answers, model=self.model, meta={"batch": len(group)}
+                    answers=answers,
+                    model=self.model,
+                    meta={"batch": len(group)},
+                    input_truncated=cut,
                 )
         return [r for r in out if r is not None]
 
