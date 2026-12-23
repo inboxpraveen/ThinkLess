@@ -769,7 +769,7 @@ def test_a_conversation_outlives_the_day_it_began(
 def test_the_environment_can_always_switch_habits_off(
     directory: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("THINKLESS_HABITS_MODE", "off")
+    monkeypatch.setenv("THINKLESS_HABITS_MODE", " Off")
     with client_for(_habits(directory, mode="auto"), FakeLLM()) as client:
         assert not _local(client, request_body(KNOWN))
     monkeypatch.setenv("THINKLESS_HABITS_MODE", "auto")
@@ -826,12 +826,15 @@ def test_search_keys_and_addresses_with_tokens_are_not_recorded(tmp_path: Path) 
     schema = {"type": "object", "properties": {"headers": {"type": "string"}}}
     own = {"type": "function", "function": {"name": "f", "parameters": schema}}
     shell = {"type": "shell", "domain_secrets": [{"name": "a", "value": "SECRET-5"}]}
+    transport = {"streamableHttpTransport": {"headers": {"Authorization": "SECRET-11"}}}
+    mixed = {"functionDeclarations": [{"name": "url"}], "mcpServers": [transport]}
     maps = {"googleMaps": {"apiKeyConfig": {"apiKeyString": "SECRET-6"}}}
     more = {"mcp_servers": [{"url": "https://h.test", "authorization_token": "SECRET-7"}]}
     kept = loggable(
         {
             "data_sources": [search, {"url": "https://h.test/x?sig=SECRET-8"}],
-            "tools": [server, own, shell, maps],
+            "tools": [server, own, shell, maps, mixed],
+            "compound_custom": {"tools": {"wolfram_settings": {"authorization": "SECRET-10"}}},
             "additionalModelRequestFields": more,
             "extra_headers": {"x-key": "SECRET-9"},
             "max_tokens": 5,

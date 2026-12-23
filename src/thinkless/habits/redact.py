@@ -20,19 +20,15 @@ LEFT_OUT = "[left out by ThinkLess]"
 _SECRET = re.compile(
     r"secret|passw|credential|cookie|signature|headers|auth(?!ors?$)|connection"
     r"|(?:api|access|private|shared|account)[_-]?key|^key$"
-    r"|(?:api|access|bearer|session|refresh|id)[_-]?token|^token$",
+    r"|(?:api|access|bearer|session|refresh|id|ad)[_-]?token|^token$",
     re.IGNORECASE,
 )
 # A tool the caller runs itself. Its schema is part of the prompt, and may well
 # have a field called "headers".
-_OWN_TOOL = (
-    "function",
-    "parameters",
-    "input_schema",
-    "toolSpec",
-    "functionDeclarations",
-    "function_declarations",
-)
+_OWN_TOOL = ("function", "parameters", "input_schema", "toolSpec")
+_DECLARED = ("functionDeclarations", "function_declarations")
+# Options of one provider or gateway that hold credentials deeper down.
+_NESTED = ("compound_custom", "user_config", "fallbacks")
 
 
 def walk(value: Any, change: Callable[[str, Any], Any]) -> Any:
@@ -57,10 +53,13 @@ def _drop(key: str, value: Any) -> Any:
     return value
 
 
-def _own(tool: Any) -> bool:
+def _tool(tool: Any) -> Any:
     if not isinstance(tool, Mapping) or tool.get("type") == "mcp":
-        return False
-    return any(key in tool for key in _OWN_TOOL)
+        return walk(tool, _drop)
+    if tool.get("type") == "function" or any(key in tool for key in _OWN_TOOL):
+        return tool
+    # Gemini puts its own tools beside the caller's functions.
+    return {k: v if k in _DECLARED else walk({k: v}, _drop)[k] for k, v in tool.items()}
 
 
 def without_secrets(body: Mapping[str, Any]) -> dict[str, Any]:
@@ -69,12 +68,11 @@ def without_secrets(body: Mapping[str, Any]) -> dict[str, Any]:
         key: LEFT_OUT if value and _SECRET.search(str(key)) else value
         for key, value in body.items()
     }
-    for key in ("tools", "mcp_servers", "mcpServers", "data_sources", "dataSources"):
-        listed = kept.get(key)
-        if isinstance(listed, list):
-            kept[key] = [
-                tool if key == "tools" and _own(tool) else walk(tool, _drop) for tool in listed
-            ]
+    if isinstance(kept.get("tools"), list):
+        kept["tools"] = [_tool(tool) for tool in kept["tools"]]
+    for key in ("mcp_servers", "mcpServers", "data_sources", "dataSources", *_NESTED):
+        if isinstance(kept.get(key), (list, Mapping)):
+            kept[key] = walk(kept[key], _drop)
     more = kept.get("additionalModelRequestFields")  # Bedrock: another API's body, in part
     if isinstance(more, Mapping):
         kept["additionalModelRequestFields"] = without_secrets(more)
