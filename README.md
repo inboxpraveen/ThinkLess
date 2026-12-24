@@ -1,5 +1,8 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/inboxpraveen/ThinkLess/main/docs/assets/logo.svg" alt="ThinkLess logo" width="96" height="96">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/inboxpraveen/ThinkLess/main/docs/assets/cover-dark.png">
+    <img src="https://raw.githubusercontent.com/inboxpraveen/ThinkLess/main/docs/assets/cover.png" alt="ThinkLess. Answers routine agent decisions locally, and calls the LLM when it is not sure." width="100%">
+  </picture>
 </p>
 
 <h1 align="center">ThinkLess</h1>
