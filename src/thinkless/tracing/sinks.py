@@ -298,8 +298,8 @@ def read_traces(path: str | Path) -> Iterator[list[dict[str, Any]]]:
                 span = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            if not isinstance(span, dict):
-                continue
+            if not isinstance(span, dict) or not (span.get("trace_id") and span.get("span_id")):
+                continue  # a line of some other file
             if trace and span.get("trace_id") != trace[0].get("trace_id"):
                 yield trace
                 trace = []

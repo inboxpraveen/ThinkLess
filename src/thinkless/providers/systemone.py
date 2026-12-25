@@ -6,9 +6,7 @@ import json
 import os
 import time
 from collections.abc import Mapping
-from typing import Any, ClassVar
-
-import httpx
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from .._json import jsonable
 from ..deadline import (
@@ -23,6 +21,9 @@ from ..logs import get_logger
 from ..questions import Kind, Question
 from .base import DecisionProvider, ProviderResult, State
 from .wire import from_wire, to_wire
+
+if TYPE_CHECKING:
+    import httpx  # a tenth of a second to load, for those who never use a server
 
 __all__ = ["SystemOne", "SystemOneError"]
 
@@ -48,6 +49,20 @@ def _encode(payload: dict[str, Any]) -> bytes:
         plain = json.dumps(jsonable(payload))
         text = json.dumps(json.loads(plain, parse_constant=lambda _: None), ensure_ascii=False)
     return text.encode("utf-8")
+
+
+def _new_client(seconds: float) -> httpx.Client:
+    import httpx
+
+    return httpx.Client(
+        timeout=httpx.Timeout(seconds, connect=min(seconds, 10.0)),
+        limits=httpx.Limits(max_connections=1000, max_keepalive_connections=100),
+    )
+
+
+def _is_transport_error(exc: Exception) -> bool:
+    # By name: a client that was passed in can be httpx's or httpx2's.
+    return any(cls.__name__ == "TransportError" for cls in type(exc).__mro__)
 
 
 class SystemOne(DecisionProvider):
@@ -100,13 +115,9 @@ class SystemOne(DecisionProvider):
         self._url = base_url.rstrip("/") + "/v1/systemone"
         self._api_key = api_key or (os.environ.get(api_key_env) if api_key_env else None)
         self._max_retries = max_retries
-        seconds = 30.0 if timeout is None else timeout
         # Only a client that was passed in can have other limits than these.
         self._override = None if client is None else timeout
-        self._client = client or httpx.Client(
-            timeout=httpx.Timeout(seconds, connect=min(seconds, 10.0)),
-            limits=httpx.Limits(max_connections=1000, max_keepalive_connections=100),
-        )
+        self._client = client or _new_client(30.0 if timeout is None else timeout)
 
     @classmethod
     def jev(
@@ -156,7 +167,9 @@ class SystemOne(DecisionProvider):
                 bounded["timeout"] = limits if left is None else within(limits, left)
             try:
                 response = self._client.post(self._url, content=payload, headers=headers, **bounded)
-            except httpx.TransportError as exc:
+            except Exception as exc:
+                if not _is_transport_error(exc):
+                    raise
                 delay = self._backoff(attempt, None)
                 hopeless = left is not None and could_not_connect(exc)
                 if hopeless or attempt >= self._max_retries or not self._time_for(delay):

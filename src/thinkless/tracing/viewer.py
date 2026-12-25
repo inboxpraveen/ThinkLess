@@ -16,6 +16,7 @@ from importlib import resources
 from pathlib import Path
 from typing import Any
 
+from .._clean import clean_text
 from .sinks import iter_trace_files, read_traces
 from .summary import summarize
 
@@ -64,6 +65,16 @@ def _roots(spans: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
     return [s for s in timed if s.get("parent_id") is None] or timed
 
 
+def _strict_json(value: Any) -> str:
+    """JSON as a browser reads it. Python also writes NaN, and half of an emoji."""
+    try:
+        text = json.dumps(value, ensure_ascii=False, default=str, allow_nan=False)
+    except ValueError:
+        plain = json.loads(json.dumps(value, default=str), parse_constant=str)
+        text = json.dumps(plain, ensure_ascii=False)
+    return clean_text(text)
+
+
 def build_viewer(
     traces: Sequence[dict[str, Any]] | Sequence[Sequence[dict[str, Any]]], *, title: str = "Traces"
 ) -> str:
@@ -90,8 +101,9 @@ def build_viewer(
         "generated_at": time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime()),
         "traces": records,
     }
-    # Keep the JSON inert inside the script tag.
-    embedded = json.dumps(payload, ensure_ascii=False, default=str).replace("</", "<\\/")
+    # Without a single "<", nothing in the data can end the script tag or open a
+    # comment in it.
+    embedded = _strict_json(payload).replace("<", "\\u003c")
     template = resources.files("thinkless").joinpath("data/viewer.html").read_text(encoding="utf-8")
     return template.replace(PLACEHOLDER, embedded)
 

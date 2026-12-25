@@ -15,9 +15,11 @@ from typing import Annotated, Any
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
 from .._version import __version__
+from ..errors import ConfigurationError
 from ..logs import configure_logging
 from ..settings import Settings, load_env
 from .decisions import decisions_app
@@ -25,7 +27,7 @@ from .habits import habits_app
 from .serve import mcp as mcp_command
 from .serve import serve as serve_command
 from .shadow import shadow_app
-from .traces import trace_drift, trace_export
+from .traces import existing, trace_drift, trace_export
 
 app = typer.Typer(
     name="thinkless",
@@ -78,7 +80,16 @@ def main(
     ] = False,
 ) -> None:
     """ThinkLess command line."""
-    load_env()
+    for stream in (sys.stdout, sys.stderr):
+        # A terminal or file in an old encoding shows "?" for a character it lacks.
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(errors="replace")
+    try:
+        load_env()
+    except ConfigurationError as exc:
+        err.print(f"[red]{escape(str(exc))}[/]")
+        raise typer.Exit(code=2) from exc
 
 
 def _setup(verbose: bool) -> None:
@@ -552,7 +563,9 @@ def trace_ls(
     from ..tracing.viewer import collect_traces
 
     root = directory or Settings().trace_dir
-    table = Table(title=str(root))
+    if directory is not None:
+        existing([directory])
+    table = Table(title=escape(str(root)))
     # The id never wraps or shortens: ``trace show --trace`` needs it.
     table.add_column("trace", no_wrap=True, min_width=8)
     for column in ("file", "name", "mode", "time", "LLM calls", "decisions", "cost"):
@@ -560,10 +573,10 @@ def trace_ls(
     for trace in collect_traces([root], limit=limit) if limit > 0 else []:
         s = summarize(trace["spans"])
         table.add_row(
-            str(trace["spans"][0].get("trace_id", ""))[:8],
-            trace["file"],
-            s.name,
-            str(s.attributes.get("mode", "")),
+            escape(str(trace["spans"][0].get("trace_id", ""))[:8]),
+            escape(trace["file"]),
+            escape(s.name),
+            escape(str(s.attributes.get("mode", ""))),
             f"{s.duration_ms:.0f} ms",
             str(s.llm_calls),
             str(s.decisions),
@@ -584,6 +597,7 @@ def trace_show(
     from ..tracing import read_traces
     from ..tracing.console import print_trace
 
+    existing([path])
     found, count = None, 0
     for spans in read_traces(path):
         count += 1
@@ -592,7 +606,9 @@ def trace_show(
             if trace is not None:
                 break
     if found is None:
-        raise typer.BadParameter(f"no trace {trace!r} in {path}" if trace else f"{path} is empty")
+        raise typer.BadParameter(
+            f"no trace {trace!r} in {path}" if trace else f"{path} holds no trace"
+        )
     print_trace(found, console=console)
     if trace is None and count > 1:
         console.print(f"The newest of {count:,} traces in this file. Choose one with --trace ID.")
@@ -615,7 +631,7 @@ def trace_view(
     """Write a self-contained HTML viewer for traces and open it."""
     from ..tracing.viewer import write_viewer
 
-    sources = paths or [Settings().trace_dir]
+    sources = existing(paths) if paths else [Settings().trace_dir]
     output = out or Settings().trace_dir / "viewer.html"
     write_viewer(sources, output, title="ThinkLess traces", limit=limit)
     console.print(f"Viewer: {output}")

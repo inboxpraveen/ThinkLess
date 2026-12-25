@@ -5,7 +5,17 @@ from types import SimpleNamespace
 
 import pytest
 
-from thinkless import Choice, Engine, MemorySink, SpendLimit, Tracer, Usage, load_env
+from thinkless import (
+    Choice,
+    ConfigurationError,
+    Engine,
+    MemorySink,
+    SpendLimit,
+    Tracer,
+    Usage,
+    YesNo,
+    load_env,
+)
 from thinkless.llm import LLM, Completion, Message, OpenRouterLLM, from_spec
 from thinkless.llm.openai_compat import OpenAICompatibleLLM, reported_cost
 from thinkless.providers import LLMDecider
@@ -265,3 +275,47 @@ def test_failed_retry_keeps_first_completions_usage_and_cost() -> None:
     assert run.summary().llm_input_tokens == 500
     assert run.summary().cost_usd == pytest.approx(0.001)
     assert limit.spent_usd == pytest.approx(0.001)
+
+
+def _reply(**fields):
+
+    usage = SimpleNamespace(prompt_tokens=100, completion_tokens=0, cost=0.25)
+    base = {"model": "m", "choices": None, "usage": usage, "error": None}
+    return SimpleNamespace(**{**base, **fields})
+
+
+@pytest.mark.parametrize("choices", ["none", "empty", "null message"])
+def test_a_billed_reply_without_an_answer_is_charged(choices) -> None:
+
+    hollow = SimpleNamespace(message=None, finish_reason="error", logprobs=None)
+    reply = _reply(choices={"none": None, "empty": [], "null message": [hollow]}[choices])
+    completions = SimpleNamespace(create=lambda **_: reply)
+    client = SimpleNamespace(chat=SimpleNamespace(completions=completions))
+    limit = SpendLimit(1.0)
+    llm = OpenAICompatibleLLM("m", client=client, provider="openrouter")
+    engine = Engine([LLMDecider(llm)], llm=llm, spend_limit=limit)
+    decision = engine.decide("x", YesNo("Urgent?", name="urgent"))
+    assert not decision.accepted
+    assert limit.spent_usd >= 0.25
+    assert engine.generate("hello").text == ""
+
+
+def test_an_error_sent_as_a_reply_says_what_went_wrong() -> None:
+
+    reply = _reply(usage=None, error={"code": 502, "message": "Provider returned error"})
+    completions = SimpleNamespace(create=lambda **_: reply)
+    client = SimpleNamespace(chat=SimpleNamespace(completions=completions))
+    with pytest.raises(RuntimeError, match="Provider returned error"):
+        OpenAICompatibleLLM("m", client=client).complete([{"role": "user", "content": "x"}])
+
+
+@pytest.mark.parametrize("encoding", ["utf-8-sig", "utf-16"])
+def test_load_env_reads_what_windows_editors_write(tmp_path, monkeypatch, encoding) -> None:
+    monkeypatch.delenv("TL_TEST_KEY", raising=False)
+    path = tmp_path / ".env"
+    path.write_bytes("TL_TEST_KEY=value\n".encode(encoding))
+    assert load_env(path) == ["TL_TEST_KEY"]
+    monkeypatch.delenv("TL_TEST_KEY", raising=False)
+    path.write_bytes(b"TL_TEST_KEY=caf\xe9\n")
+    with pytest.raises(ConfigurationError, match="UTF-8"):
+        load_env(path)

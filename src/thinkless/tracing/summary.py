@@ -98,8 +98,8 @@ def summarize(spans: Iterable[Mapping[str, Any]]) -> TraceSummary:
     by_plane: Counter[str] = Counter()
     time_by_plane: defaultdict[str, float] = defaultdict(float)
     summary = TraceSummary(
-        trace_id=root["trace_id"],
-        name=root["name"],
+        trace_id=str(root.get("trace_id") or ""),
+        name=str(root.get("name") or ""),
         status=root.get("status", "ok"),
         started_at=time.strftime(
             "%Y-%m-%dT%H:%M:%SZ", time.gmtime((root.get("start_ms") or 0.0) / 1000.0)

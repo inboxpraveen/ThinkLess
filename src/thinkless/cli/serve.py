@@ -155,7 +155,15 @@ def mcp(
     """Serve an engine's questions as MCP tools, one decide_<question> tool each."""
     from ..server.mcp import create_mcp_server
 
+    if transport not in ("stdio", "sse", "streamable-http"):
+        raise typer.BadParameter(f"unknown transport {transport!r}; use stdio or streamable-http")
     built, registered = load_engine_and_questions(engine, questions)
     if not registered:
         raise typer.BadParameter("MCP needs registered questions: pass --questions")
+    if transport != "stdio":
+        unused = " THINKLESS_API_KEY only protects thinkless serve."
+        err.print(
+            "[yellow]MCP over HTTP has no authentication: anyone who can reach the port can use "
+            f"it.{unused if os.environ.get('THINKLESS_API_KEY') else ''}[/]"
+        )
     create_mcp_server(built, registered).run(transport)

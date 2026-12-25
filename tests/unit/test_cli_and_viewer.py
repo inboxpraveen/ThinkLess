@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import threading
+import time
 
 import pytest
 from typer.testing import CliRunner
@@ -58,11 +60,10 @@ def test_viewer_is_self_contained_and_escapes_script_tags(tmp_path) -> None:
     _write_trace(tmp_path)
     html = build_viewer(collect_traces([tmp_path]), title="Test")
     assert html.count("</script>") == 2
-    assert "<\\/script>" in html
     assert "<script src" not in html
     assert "<link" not in html
     start = html.index('type="application/json">') + len('type="application/json">')
-    payload = json.loads(html[start : html.index("</script>", start)].replace("<\\/", "</"))
+    payload = json.loads(html[start : html.index("</script>", start)])
     assert payload["traces"][0]["summary"]["decisions"] == 1
 
 
@@ -217,3 +218,144 @@ def test_engine_close_flushes_a_batching_otel_provider() -> None:
     engine.close()
     assert len(exporter.get_finished_spans()) == 4
     provider.shutdown()
+
+
+def _spans(name: str, attributes: dict | None = None) -> list[dict]:
+    base = {"trace_id": "a" * 32, "start_ms": 1.0, "duration_ms": 1.0, "status": "ok"}
+    root = {**base, "span_id": "b" * 16, "parent_id": None, "kind": "run", "name": name}
+    return [{**root, "attributes": attributes or {}}]
+
+
+@pytest.mark.parametrize(
+    "text", ["<!--<script>", "</script>", "<!-- x", "]]>", "__THINKLESS_DATA__"]
+)
+def test_nothing_in_a_trace_can_end_the_viewers_data(text) -> None:
+    html = build_viewer([_spans(text, {"state": text})])
+    start = html.index('type="application/json">') + len('type="application/json">')
+    data = html[start : html.index("</script>", start)]
+    assert "<" not in data
+    assert json.loads(data)["traces"][0]["spans"][0]["name"] == text
+
+
+def test_the_viewer_reads_old_traces_with_numbers_json_lacks(tmp_path) -> None:
+    spans = _spans("run", {"price": float("nan"), "text": "half " + chr(0xD83D)})
+    (tmp_path / "old.jsonl").write_text(json.dumps(spans[0]) + "\n", encoding="utf-8")
+    out = tmp_path / "v.html"
+    result = runner.invoke(app, ["trace", "view", str(tmp_path), "--out", str(out), "--no-open"])
+    assert result.exit_code == 0
+    html = out.read_text(encoding="utf-8")
+    start = html.index('type="application/json">') + len('type="application/json">')
+    data = html[start : html.index("</script>", start)]
+
+    def refuse(name: str) -> None:
+        raise AssertionError(f"{name} is not JSON")
+
+    assert json.loads(data, parse_constant=refuse)["traces"]
+
+
+def test_trace_commands_take_names_as_text(tmp_path) -> None:
+    spans = _spans("[/red] [bold]run", {"mode": "[/]"})
+    file = tmp_path / "x.jsonl"
+    file.write_text(json.dumps(spans[0]) + "\n", encoding="utf-8")
+    listed = runner.invoke(app, ["trace", "ls", str(tmp_path)], env={"COLUMNS": "200"})
+    assert listed.exit_code == 0
+    assert "[/red] [bold]run" in listed.stdout
+    assert runner.invoke(app, ["trace", "show", str(file)]).exit_code == 0
+
+
+def test_trace_commands_say_what_is_wrong_with_a_path(tmp_path) -> None:
+    missing, empty = str(tmp_path / "missing"), tmp_path / "empty"
+    empty.mkdir()
+    foreign = tmp_path / "foreign"
+    foreign.mkdir()
+    (foreign / "x.jsonl").write_text('{"text": "a row", "label": 1}\n[1]\n', encoding="utf-8")
+    note = tmp_path / "note.txt"
+    note.write_text("x", encoding="utf-8")
+    good = tmp_path / "good"
+    _write_trace(good)
+    rows = str(tmp_path / "rows.jsonl")
+    page = str(tmp_path / "v.html")
+    for args in (
+        ["trace", "ls", missing],
+        ["trace", "show", missing],
+        ["trace", "show", str(foreign / "x.jsonl")],
+        ["trace", "view", missing, "--out", page, "--no-open"],
+        ["trace", "export", missing, "--out", rows],
+        ["trace", "export", str(note), "--out", rows],
+        ["trace", "export", str(empty), "--out", rows],
+        ["trace", "drift", "--baseline", str(good), "--current", missing],
+        ["trace", "drift", "--baseline", str(good), "--current", str(empty)],
+        ["trace", "drift", "--baseline", str(foreign), "--current", str(good)],
+    ):
+        result = runner.invoke(app, args)
+        assert result.exit_code == 2, (args, result.output)
+        assert result.exception is None or isinstance(result.exception, SystemExit)
+    for fine in (["trace", "ls", str(empty)], ["trace", "ls", str(foreign)]):
+        assert runner.invoke(app, fine).exit_code == 0
+    drift = ["trace", "drift", "--baseline", str(good), "--current", str(good)]
+    assert runner.invoke(app, drift).exit_code == 0
+    export = ["trace", "export", str(good), "--out", rows, "--status", "uncertain"]
+    assert runner.invoke(app, export).exit_code == 0  # there are decisions, none of these
+
+
+def test_output_survives_an_old_terminal_encoding(tmp_path) -> None:
+    import os
+    import subprocess
+    import sys
+
+    file = tmp_path / "x.jsonl"
+    file.write_text(json.dumps(_spans("run " + chr(0x1F600))[0]) + "\n", encoding="utf-8")
+    result = subprocess.run(
+        [sys.executable, "-m", "thinkless", "trace", "show", str(file)],
+        capture_output=True,
+        env={**os.environ, "PYTHONIOENCODING": "cp1252", "PYTHONUTF8": "0"},
+        timeout=60,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr.decode("cp1252", "replace")
+    assert b"run ?" in result.stdout
+
+
+def test_closing_does_not_wait_for_a_collector_that_is_gone(caplog) -> None:
+    pytest.importorskip("opentelemetry.sdk")
+    from thinkless.tracing.otel import OTelSink
+
+    release = threading.Event()
+
+    class Provider:
+        def get_tracer(self, name: str) -> object:
+            return object()
+
+        def force_flush(self, timeout_millis: int) -> bool:
+            return release.wait(20)  # exporters retry for a minute, whatever they are told
+
+    sink = OTelSink(Provider())
+    started = time.perf_counter()
+    sink.flush(timeout_millis=100)
+    assert time.perf_counter() - started < 3
+    assert "OpenTelemetry" in caplog.text
+    release.set()
+
+
+def test_mcp_checks_the_transport_and_says_that_http_is_open(tmp_path, monkeypatch) -> None:
+    pytest.importorskip("mcp")
+    (tmp_path / "decisions_mcp.py").write_text(
+        "from thinkless import Engine, YesNo\n"
+        "engine = Engine([])\n"
+        "QUESTIONS = [YesNo('Is it urgent?', name='urgent')]\n",
+        encoding="utf-8",
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    wrong = runner.invoke(app, ["mcp", "decisions_mcp:engine", "--transport", "htp"])
+    assert wrong.exit_code == 2
+    assert "streamable-http" in wrong.output
+
+    class Server:
+        def run(self, transport: str) -> None:
+            assert transport == "streamable-http"
+
+    monkeypatch.setattr("thinkless.server.mcp.create_mcp_server", lambda *_: Server())
+    monkeypatch.setenv("THINKLESS_API_KEY", "k")
+    result = runner.invoke(app, ["mcp", "decisions_mcp:engine", "--transport", "streamable-http"])
+    assert result.exit_code == 0
+    assert "THINKLESS_API_KEY" in result.output

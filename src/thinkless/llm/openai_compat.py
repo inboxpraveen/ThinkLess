@@ -181,10 +181,18 @@ class OpenAICompatibleLLM(LLM):
             else:
                 raise
         latency = (time.perf_counter() - started) * 1000.0
-        choice = response.choices[0]
-        usage = response.usage
+        usage = getattr(response, "usage", None)
+        choice = next(iter(getattr(response, "choices", None) or ()), None)
+        message = getattr(choice, "message", None)
+        if message is None:
+            # Gateways send this with HTTP 200 when the model behind them fails.
+            problem = _reply_error(response)
+            if usage is None:
+                raise RuntimeError(f"{self.model} sent no answer: {problem}")
+            # It was billed all the same, so its cost has to reach the spend limits.
+            logger.warning("%s sent no answer: %s", self.model, problem)
         return Completion(
-            text=choice.message.content or "",
+            text=getattr(message, "content", None) or "",
             model=getattr(response, "model", None) or self.model,
             usage=Usage(
                 input_tokens=getattr(usage, "prompt_tokens", 0) or 0,
@@ -192,7 +200,7 @@ class OpenAICompatibleLLM(LLM):
                 cached_input_tokens=_cached_tokens(usage),
             ),
             latency_ms=latency,
-            stop_reason=choice.finish_reason,
+            stop_reason=getattr(choice, "finish_reason", None),
             cost_usd=reported_cost(usage),
             logprobs=_token_logprobs(choice) if logprobs else None,
         )
@@ -207,6 +215,15 @@ class OpenAICompatibleLLM(LLM):
         if self._owns_client:
             old, self._client = self._client, self._new_client()
             old.close()
+
+
+def _reply_error(response: Any) -> str:
+    """What a reply without an answer says about it."""
+    error = getattr(response, "error", None)
+    if error is None:
+        error = (getattr(response, "model_extra", None) or {}).get("error")
+    text = error.get("message") if isinstance(error, Mapping) else error
+    return str(text or "the reply has no choices")[:300]
 
 
 def _cached_tokens(usage: Any) -> int:

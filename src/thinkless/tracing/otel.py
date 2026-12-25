@@ -25,9 +25,12 @@ import json
 import threading
 from typing import Any
 
+from ..logs import get_logger
 from .span import Span
 
 __all__ = ["CONTENT_KEYS", "OTelSink"]
+
+logger = get_logger("tracing.otel")
 
 # Attributes that may hold user content. They are dropped unless the sink is
 # created with include_content=True, independent of the tracer setting.
@@ -104,10 +107,20 @@ class OTelSink:
 
         Called by ``Engine.close()`` and ``Tracer.flush()``. The provider is
         the application's, so it is flushed but never shut down.
+
+        An exporter whose collector is gone can retry for a minute, whatever
+        limit it is given. It then goes on in the background.
         """
         force_flush = getattr(self._provider, "force_flush", None)
-        if force_flush is not None:
-            force_flush(timeout_millis)
+        if force_flush is None:
+            return
+        flushing = threading.Thread(
+            target=force_flush, args=(timeout_millis,), name="thinkless-otel-flush", daemon=True
+        )
+        flushing.start()
+        flushing.join(timeout_millis / 1000.0 + 0.5)
+        if flushing.is_alive():
+            logger.warning("OpenTelemetry did not export every span within %d ms", timeout_millis)
 
     def close(self) -> None:
         """Flush; the provider itself stays open for the application."""

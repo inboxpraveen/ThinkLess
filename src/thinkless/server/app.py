@@ -25,6 +25,7 @@ Needs ``pip install "thinkless[server]"``.
 from __future__ import annotations
 
 import hmac
+import itertools
 import time
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
@@ -32,11 +33,12 @@ from typing import Any, TypeVar
 
 import anyio
 import anyio.to_thread
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, ValidationError
 
-from .._clean import clean_state
+from .._clean import clean_state, clean_text
 from .._version import __version__
 from ..engine import Engine
 from ..errors import ConfigurationError
@@ -50,28 +52,61 @@ __all__ = ["create_app"]
 T = TypeVar("T")
 
 
-class _BodyLimit:
-    """Refuses request bodies over ``max_bytes`` before anything parses them."""
+def _allowed(given: bytes, api_key: str | None) -> bool:
+    # Compared as bytes: compare_digest rejects text that is not ASCII, and a
+    # client may send any header it likes.
+    return api_key is None or hmac.compare_digest(given, f"Bearer {api_key}".encode())
 
-    def __init__(self, app: Any, max_bytes: int) -> None:
+
+class _Gate:
+    """Refuses a request before its body takes any memory, or once it takes too much.
+
+    Without a valid token nothing of the body is read; the endpoints check it
+    once more, whatever path led to them. A body may have
+    ``max_bytes``, and ``timeout_s`` to arrive in: a client that stops halfway
+    would otherwise hold what it sent for as long as it likes.
+    """
+
+    def __init__(self, app: Any, max_bytes: int, timeout_s: float, api_key: str | None) -> None:
         self.app = app
         self.max_bytes = max_bytes
+        self.timeout_s = timeout_s
+        self.api_key = api_key
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
+        headers = dict(scope["headers"])
+
+        async def refuse(status: int, detail: str) -> None:
+            await JSONResponse({"detail": detail}, status_code=status)(scope, receive, send)
+
+        path = scope["path"].removeprefix(scope.get("root_path", ""))
+        given = headers.get(b"authorization", b"")
+        if path.startswith("/v1") and not _allowed(given, self.api_key):
+            await refuse(401, "missing or invalid bearer token")
+            return
         detail = f"the request body is over {self.max_bytes} bytes"
-        declared = dict(scope["headers"]).get(b"content-length", b"")
+        declared = headers.get(b"content-length", b"")
         if declared.isdigit() and int(declared) > self.max_bytes:
-            await JSONResponse({"detail": detail}, status_code=413)(scope, receive, send)
+            await refuse(413, detail)
             return
         received = 0
+        complete = False
+        until = anyio.current_time() + self.timeout_s
 
         async def limited() -> Any:
+            nonlocal received, complete
+            if complete:  # what still comes is the news that the client left
+                return await receive()
+            message = None
+            with anyio.move_on_at(until):
+                message = await receive()
+            if message is None:
+                raise HTTPException(status_code=408, detail="the request body took too long")
+            complete = not message.get("more_body")
             # A chunked body declares no length, so it is counted as it arrives.
-            nonlocal received
-            message = await receive()
             received += len(message.get("body") or b"")
             if received > self.max_bytes:
                 raise HTTPException(status_code=413, detail=detail)
@@ -93,33 +128,63 @@ class _Admission:
         self.max_queue = max_queue
         self.in_flight = 0
         self._limiter: anyio.CapacityLimiter | None = None
+        self._threads: anyio.CapacityLimiter | None = None
 
-    async def run(self, fn: Callable[[], T]) -> T:
+    async def run(self, request: Request, fn: Callable[[], T]) -> T:
         if self.in_flight >= self.max_concurrency + self.max_queue:
             raise HTTPException(
                 status_code=503,
                 detail="the server is at capacity; retry shortly",
                 headers={"Retry-After": "1"},
             )
-        if self._limiter is None:
+        if self._limiter is None or self._threads is None:
             self._limiter = anyio.CapacityLimiter(self.max_concurrency)
+            self._threads = anyio.CapacityLimiter(self.max_concurrency)
         self.in_flight += 1
         try:
-            return await anyio.to_thread.run_sync(fn, limiter=self._limiter)
+            async with self._limiter:
+                # Clients that time out and ask again would otherwise fill the
+                # queue with work, some of it paid, that nobody waits for.
+                if await request.is_disconnected():
+                    raise HTTPException(status_code=499, detail="the client closed the request")
+                return await anyio.to_thread.run_sync(fn, limiter=self._threads)
         finally:
             self.in_flight -= 1
 
 
-class _Request(BaseModel):
-    """A body whose text is safe to answer with: an error quotes what was sent."""
-
-    @model_validator(mode="before")
-    @classmethod
-    def _clean(cls, body: Any) -> Any:
-        return clean_state(body)
+ERRORS_SHOWN = 20
+ERROR_CHARS = 200
 
 
-class DecideRequest(_Request):
+def _short(text: str) -> str:
+    text = clean_text(text)
+    return text if len(text) <= ERROR_CHARS else text[:ERROR_CHARS] + "..."
+
+
+async def _invalid(request: Request, exc: Exception) -> JSONResponse:
+    """What is wrong with a body, and where. Not the body: it can be megabytes, or private."""
+    assert isinstance(exc, RequestValidationError)
+    detail = [
+        {
+            "type": error["type"],
+            "loc": [_short(part) if isinstance(part, str) else part for part in error["loc"]],
+            "msg": _short(error["msg"]),
+        }
+        for error in itertools.islice(exc.errors(), ERRORS_SHOWN)
+    ]
+    return JSONResponse({"detail": detail}, status_code=422)
+
+
+def _spec_error(exc: ValueError) -> str:
+    """Why a question does not work, without repeating what was sent."""
+    if isinstance(exc, ValidationError):
+        first = exc.errors(include_input=False, include_url=False, include_context=False)[0]
+        where = ".".join(str(part) for part in first["loc"])
+        return _short(f"{where}: {first['msg']}" if where else first["msg"])
+    return _short(str(exc))
+
+
+class DecideRequest(BaseModel):
     """Body of ``POST /v1/decide``.
 
     ``questions`` is a list of registered question names, or a mapping of
@@ -132,7 +197,7 @@ class DecideRequest(_Request):
     deadline_ms: float | None = Field(default=None, gt=0)
 
 
-class SystemOneRequest(_Request):
+class SystemOneRequest(BaseModel):
     state: Any
     questions: dict[str, dict[str, Any]]
     model: str | None = None
@@ -161,6 +226,7 @@ def create_app(
     max_concurrency: int = 64,
     max_queue: int = 512,
     max_body_bytes: int = 4 * 1024 * 1024,
+    body_timeout_s: float = 30.0,
 ) -> FastAPI:
     """Build the FastAPI app around an engine.
 
@@ -189,6 +255,8 @@ def create_app(
             into quick refusals and not an ever longer wait.
         max_body_bytes: Largest request body accepted; a larger one gets
             HTTP 413 without being parsed.
+        body_timeout_s: Seconds a request body may take to arrive; a slower one
+            gets HTTP 408.
 
     A request's deadline (its own ``deadline_ms``, or the engine's) starts
     when the request arrives, so time spent waiting for a thread counts.
@@ -201,6 +269,8 @@ def create_app(
         raise ConfigurationError(
             "max_concurrency and max_body_bytes must be at least 1, max_queue at least 0"
         )
+    if not body_timeout_s > 0:
+        raise ConfigurationError("body_timeout_s must be positive")
     registry = _registry(questions)
     admission = _Admission(max_concurrency, max_queue)
 
@@ -230,18 +300,15 @@ def create_app(
         lifespan=lifespan,
         docs_url="/docs",
     )
-    app.add_middleware(_BodyLimit, max_bytes=max_body_bytes)
+    app.add_middleware(_Gate, max_bytes=max_body_bytes, timeout_s=body_timeout_s, api_key=api_key)
+    app.add_exception_handler(RequestValidationError, _invalid)
 
-    # The dependencies and the endpoints below are async on purpose: a plain
-    # function would take a worker thread, and wait behind the decisions.
-    async def authorize(authorization: str | None = Header(default=None)) -> None:
-        if api_key is None:
-            return
-        # Compared as bytes: compare_digest rejects text that is not ASCII, and
-        # a client may send any header it likes.
-        expected = f"Bearer {api_key}".encode()
-        given = (authorization or "").encode("utf-8", "surrogateescape")
-        if not hmac.compare_digest(given, expected):
+    # The endpoints below are async on purpose: a plain function would take a
+    # worker thread, and wait behind the decisions. What takes long for a large
+    # body, such as cleaning its text, belongs in ``work`` and not here.
+    async def authorize(request: Request) -> None:
+        given = dict(request.scope["headers"]).get(b"authorization", b"")
+        if not _allowed(given, api_key):
             raise HTTPException(status_code=401, detail="missing or invalid bearer token")
 
     def resolve(requested: list[str] | dict[str, dict[str, Any]]) -> dict[str, Question]:
@@ -254,16 +321,21 @@ def create_app(
         if isinstance(requested, list):
             unknown = [name for name in requested if name not in registry]
             if unknown:
-                raise HTTPException(status_code=404, detail=f"unknown questions: {unknown}")
+                raise HTTPException(
+                    status_code=404, detail=_short(f"unknown questions: {unknown[:ERRORS_SHOWN]}")
+                )
             return {name: registry[name] for name in requested}
         if not allow_ad_hoc:
             raise HTTPException(
                 status_code=422, detail="this server only answers registered questions"
             )
         try:
-            return {name: question_from_spec(spec, name=name) for name, spec in requested.items()}
+            return {
+                name: question_from_spec(spec, name=name)
+                for name, spec in clean_state(requested).items()
+            }
         except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+            raise HTTPException(status_code=422, detail=_spec_error(exc)) from exc
 
     def time_left(arrived: float, requested_ms: float | None) -> float | None:
         """What is left of the request's deadline after its wait for a thread."""
@@ -274,8 +346,11 @@ def create_app(
 
     @app.get("/healthz")
     async def healthz() -> dict[str, Any]:
+        unavailable = [] if engine.breaker is None else engine.breaker.open_providers
+        names = {p.name for p in engine.providers}
         return {
-            "status": "ok",
+            # Still HTTP 200: a restart would not bring a provider back.
+            "status": "degraded" if names and names <= set(unavailable) else "ok",
             "version": __version__,
             "in_flight": admission.in_flight,
             "max_concurrency": max_concurrency,
@@ -284,7 +359,7 @@ def create_app(
                 for p in engine.providers
             ],
             # Providers a circuit breaker is skipping; the rest still answer.
-            "unavailable": [] if engine.breaker is None else engine.breaker.open_providers,
+            "unavailable": unavailable,
             "questions": list(registry),
         }
 
@@ -293,15 +368,16 @@ def create_app(
         return {name: q.spec() for name, q in registry.items()}
 
     @app.post("/v1/decide", dependencies=[Depends(authorize)])
-    async def decide(request: DecideRequest) -> dict[str, Any]:
+    async def decide(body: DecideRequest, request: Request) -> dict[str, Any]:
         arrived = time.perf_counter()
-        batch = resolve(request.questions)
+        named = resolve(body.questions) if isinstance(body.questions, list) else None
 
         def work() -> dict[str, Any]:
+            batch = resolve(body.questions) if named is None else named
             try:
                 with engine.run("decide", source="http") as run:
                     decisions = engine.decide_many(
-                        request.state, batch, deadline_ms=time_left(arrived, request.deadline_ms)
+                        body.state, batch, deadline_ms=time_left(arrived, body.deadline_ms)
                     )
             except ConfigurationError as exc:
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -318,21 +394,19 @@ def create_app(
                 "trace_id": run.trace_id,
             }
 
-        return await admission.run(work)
+        return await admission.run(request, work)
 
-    @app.post("/v1/systemone", dependencies=[Depends(authorize)])
-    async def systemone(request: SystemOneRequest) -> dict[str, Any]:
-        arrived = time.perf_counter()
-        if not request.questions:
+    def from_system_one(sent: dict[str, dict[str, Any]]) -> dict[str, Question]:
+        if not sent:
             raise HTTPException(status_code=422, detail="ask at least one question")
-        if len(request.questions) > max_questions:
+        if len(sent) > max_questions:
             raise HTTPException(
                 status_code=422, detail=f"at most {max_questions} questions per request"
             )
         try:
-            batch = questions_from_wire(request.questions)
+            batch = questions_from_wire(clean_state(sent))
         except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+            raise HTTPException(status_code=422, detail=_spec_error(exc)) from exc
         if not allow_ad_hoc:
             # System One sends definitions, never a list of names. Compare
             # their wire semantics and execute the server's original objects
@@ -340,7 +414,7 @@ def create_app(
             for key, question in batch.items():
                 registered = registry.get(key)
                 if registered is None:
-                    raise HTTPException(status_code=404, detail=f"unknown question: {key}")
+                    raise HTTPException(status_code=404, detail=_short(f"unknown question: {key}"))
                 if isinstance(registered, Extract) or to_wire({key: question}) != to_wire(
                     {key: registered}
                 ):
@@ -348,15 +422,21 @@ def create_app(
                         status_code=422, detail=f"question {key!r} differs from the registry"
                     )
             batch = {key: registry[key] for key in batch}
+        return batch
+
+    @app.post("/v1/systemone", dependencies=[Depends(authorize)])
+    async def systemone(body: SystemOneRequest, request: Request) -> dict[str, Any]:
+        arrived = time.perf_counter()
 
         def work() -> dict[str, Any]:
+            batch = from_system_one(body.questions)
             with engine.run("systemone", source="http") as run:
                 decisions = engine.decide_many(
-                    request.state, batch, deadline_ms=time_left(arrived, None)
+                    body.state, batch, deadline_ms=time_left(arrived, None)
                 )
             spent = run.summary()
             return {
-                "model": request.model or model_name,
+                "model": clean_text(body.model or model_name),
                 "answers": decisions_to_wire(decisions, batch),
                 "usage": {
                     "input_tokens": spent.llm_input_tokens + spent.model_input_tokens,
@@ -366,6 +446,6 @@ def create_app(
                 "thinkless": {"decisions": {k: d.summary() for k, d in decisions.items()}},
             }
 
-        return await admission.run(work)
+        return await admission.run(request, work)
 
     return app
