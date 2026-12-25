@@ -231,6 +231,7 @@ class Habits:
         self._plan: dict[str, Any] | None = None
         self._plan_signature: tuple[int, int, int] | None = None
         self._plan_checked = 0.0
+        self._plan_loaded = False
         self._models: dict[str, SiteModel | None] = {}
         self._by_base: dict[str, list[dict[str, Any]]] = {}
         self._audits: dict[str, deque[bool]] = {}
@@ -263,14 +264,19 @@ class Habits:
         return self._plan
 
     def _refresh_plan(self, force: bool = False) -> None:
-        if not force and time.monotonic() - self._plan_checked < PLAN_CHECK_S:
+        if not force and not self._plan_due():
             return
-        with self._refresh_lock:
-            now = time.monotonic()
-            if not force and now - self._plan_checked < PLAN_CHECK_S:
-                return
-            self._plan_checked = now
-            self._reload_plan(force=force)
+        # While one request reads a changed plan, the others go on with the one they
+        # have. Only the first plan is worth waiting for.
+        if not self._refresh_lock.acquire(blocking=force or not self._plan_loaded):
+            return
+        try:
+            if force or self._plan_due():
+                self._plan_checked = time.monotonic()
+                self._reload_plan(force=force)
+                self._plan_loaded = True
+        finally:
+            self._refresh_lock.release()
 
     def _reload_plan(self, *, force: bool) -> None:
         path = self.directory / "plan.json"
@@ -363,9 +369,10 @@ class Habits:
         An async caller can run :meth:`refresh` in a worker thread first, so
         the file reads a changed plan needs stay off its event loop.
         """
-        if self.mode in ("off", "record"):
-            return False
-        return time.monotonic() - self._plan_checked >= PLAN_CHECK_S
+        return self.mode not in ("off", "record") and self._plan_due()
+
+    def _plan_due(self) -> bool:
+        return not self._plan_loaded or time.monotonic() - self._plan_checked >= PLAN_CHECK_S
 
     def refresh(self) -> None:
         """Reload ``plan.json`` and its students if the file changed."""
@@ -501,7 +508,7 @@ class Habits:
             self._record_audit(ticket.site, agreed, ticket.extra.get("student"))
         self._write(
             loggable(ticket.body, media=ticket.call.reason == MEDIA),
-            response if isinstance(response, Mapping) else None,
+            redacted(response) if isinstance(response, Mapping) else None,
             answered_by="audit" if ticket.audit else "llm",
             site=ticket.site,
             latency_ms=latency_ms,
@@ -701,11 +708,16 @@ class Habits:
             if 0 <= self._plan_age() < rest:
                 return  # another worker learned from the same log just now
             self._last_learn = now
-            self._since_learn = 0
-            self._learning = threading.Thread(
+            thread = threading.Thread(
                 target=self._learn_safely, name="thinkless-habits-learn", daemon=True
             )
-            self._learning.start()
+            try:
+                thread.start()
+            except RuntimeError as exc:  # can't start new thread
+                self._complain("start learning", exc)
+                return
+            self._since_learn = 0
+            self._learning = thread
 
     def _learn_rest(self) -> float:
         """Seconds to leave between background runs."""
