@@ -741,7 +741,7 @@ def _confirm(
     since = str(before.get("probation_since") or "")
     student = before.get("student")
     trial = Trial(options)
-    read = unread = 0
+    unread = 0  # in a row, for a worker that only records leaves calls unread all the time
     for observation in site.observations:
         if trial.over:
             break
@@ -751,14 +751,14 @@ def _confirm(
         if local.get("student") != student:
             unread += observation.output is not None
             continue
-        read += 1
+        unread = 0
         if not local.get("confident"):
             continue
         agreement = observation.agreement
         if agreement is not None:
             trial.add(_text(site, observation), agreement)
     kept = ["student", "threshold", "evidence", "probation_since", "trained_on", "learned_at"]
-    if not trial.over and unread >= trial.needed and unread > read:
+    if not trial.over and unread >= trial.needed:
         return False  # the prompt or its options changed, and no such call is ever scored
     if not trial.over:
         for key in kept:
@@ -912,6 +912,12 @@ def learn_sites(
                 f"{entry['reason']}; now checked in shadow on {needed} new calls "
                 "before it answers any"
             )
+            last = (entry.get("last_probation") or {}).get("calls", needed)
+            fewest = min_evidence(options.target, options.confidence)
+            if last < fewest:
+                entry["reason"] += (
+                    f" (the last check had {last} different inputs, and it takes {fewest})"
+                )
         elif entry["status"] != "active" and _serving(before):
             # The student that passed before keeps serving, with its threshold:
             # once a site is answered locally, its confident calls stop reaching
