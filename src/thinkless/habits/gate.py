@@ -25,13 +25,21 @@ from dataclasses import dataclass
 from functools import lru_cache
 
 __all__ = [
+    "AUDIT_WINDOW",
+    "MIN_AUDITS",
     "GateResult",
+    "audits_fail",
     "binomial_lower_bound",
     "binomial_upper_bound",
     "first_candidate",
     "min_evidence",
     "select_threshold",
 ]
+
+AUDIT_WINDOW = 200
+"""How many of a site's last audits count."""
+MIN_AUDITS = 20
+"""Fewer than this say too little to switch a site off."""
 
 
 def _log_binom_tail(k: int, n: int, p: float) -> float:
@@ -83,6 +91,15 @@ def binomial_upper_bound(successes: int, n: int, confidence: float = 0.95) -> fl
     if n <= 0:
         return 1.0
     return 1.0 - binomial_lower_bound(n - successes, n, confidence)
+
+
+def audits_fail(audits: Sequence[bool], target: float, confidence: float) -> float | None:
+    """The upper bound on agreement when it is below ``target``, else ``None``."""
+    recent = audits[-AUDIT_WINDOW:]
+    if len(recent) < MIN_AUDITS:
+        return None
+    upper = binomial_upper_bound(sum(recent), len(recent), confidence)
+    return upper if upper < target else None
 
 
 def min_evidence(target: float, confidence: float) -> int:

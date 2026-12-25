@@ -42,7 +42,9 @@ from .calls import Observation, iter_files, read_calls
 from .features import MAX_CHARS as FEATURE_CHARS
 from .features import featurize, pack
 from .gate import (
+    AUDIT_WINDOW,
     GateResult,
+    audits_fail,
     binomial_lower_bound,
     first_candidate,
     min_evidence,
@@ -471,6 +473,37 @@ def _readable(root: Path, entry: Mapping[str, Any]) -> bool:
     return True
 
 
+def _check_audits(site: SiteProfile, entry: dict[str, Any], options: LearnOptions) -> None:
+    """Suspend a serving site when the audits in the log say so.
+
+    Each process judges the audits it made itself. With many workers, or ones
+    that restart often, none of them may ever have enough. The log has them all.
+    """
+    since = str(entry.get("serving_since") or "")
+    audits = [
+        agreed
+        for o in site.observations
+        if o.answered_by == "audit" and (o.ts or "") > since and (agreed := o.agreement) is not None
+    ][-AUDIT_WINDOW:]
+    upper = audits_fail(audits, options.target, options.confidence)
+    if upper is None:
+        return
+    entry["status"] = "suspended"
+    entry["suspended_at"] = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+    entry["reason"] = suspension_reason(len(audits), sum(audits))
+    entry["failed_audits"] = {
+        "audits": len(audits),
+        "agreed": sum(audits),
+        "upper_bound": round(upper, 4),
+    }
+    for key in ("serving_since", "activated_at", "candidate"):
+        entry.pop(key, None)
+
+
+def suspension_reason(audits: int, agreed: int) -> str:
+    return f"audits fell below the target: {agreed} of {audits} agreed with the LLM"
+
+
 def _newest_within(
     site: SiteProfile, options: LearnOptions, needed: int
 ) -> tuple[list[Observation], list[str]]:
@@ -628,7 +661,7 @@ def _confirm(
     _keep_response(entry, before)
     entry["evidence"] = {**dict(before.get("evidence") or {}), "confirmation": confirmation}
     entry["status"] = "active"
-    entry["activated_at"] = _now()
+    entry["activated_at"] = entry["serving_since"] = _now()
     entry.pop("probation_since", None)
     entry["reason"] = (
         f"{agreed} of {needed} new calls agreed with the LLM in shadow "
@@ -736,6 +769,12 @@ def learn_sites(
             _keep_response(entry, before)
             entry["reason"] = before.get("reason")
             entry["candidate"] = waiting
+        if entry["status"] == "active":
+            # When the site earned its place. A newer student does not change that, or
+            # each one would wipe out what the audits showed so far.
+            earned = before.get("serving_since") or before.get("activated_at")
+            entry["serving_since"] = earned if _serving(before) and earned else _now()
+            _check_audits(site, entry, options)
     return {
         "schema": PLAN_SCHEMA,
         "created_at": _now(),
