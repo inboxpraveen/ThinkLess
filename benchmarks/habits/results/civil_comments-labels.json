@@ -5,17 +5,17 @@
     "kind": "yes_no",
     "teacher": "labels",
     "calls": 10000,
-    "local": 1989,
-    "local_share": 0.1989,
-    "local_agreement": 0.9783810960281548,
-    "audits": 137,
+    "local": 1824,
+    "local_share": 0.1824,
+    "local_agreement": 0.9808114035087719,
+    "audits": 126,
     "activated_at": 6001,
     "accuracy_teacher": 1.0,
-    "accuracy_pipeline": 0.9957,
+    "accuracy_pipeline": 0.9965,
     "cost_teacher_usd": 0.0,
     "cost_pipeline_usd": 0.0,
-    "local_latency_ms_median": 4.042999993544072,
-    "learn_seconds": 458.24,
+    "local_latency_ms_median": 3.9028000028338283,
+    "learn_seconds": 332.09,
     "timeline": [
       {
         "calls": 500,
@@ -115,64 +115,64 @@
       },
       {
         "calls": 6500,
-        "local": 192,
-        "agreed_local": 183,
+        "local": 191,
+        "agreed_local": 182,
         "status": [
           "active"
         ]
       },
       {
         "calls": 7000,
-        "local": 420,
-        "agreed_local": 406,
+        "local": 475,
+        "agreed_local": 459,
         "status": [
           "active"
         ]
       },
       {
         "calls": 7500,
-        "local": 627,
-        "agreed_local": 609,
+        "local": 639,
+        "agreed_local": 620,
         "status": [
           "active"
         ]
       },
       {
         "calls": 8000,
-        "local": 887,
-        "agreed_local": 863,
+        "local": 878,
+        "agreed_local": 856,
         "status": [
           "active"
         ]
       },
       {
         "calls": 8500,
-        "local": 1154,
-        "agreed_local": 1123,
+        "local": 1133,
+        "agreed_local": 1106,
         "status": [
           "active"
         ]
       },
       {
         "calls": 9000,
-        "local": 1432,
-        "agreed_local": 1399,
+        "local": 1381,
+        "agreed_local": 1351,
         "status": [
           "active"
         ]
       },
       {
         "calls": 9500,
-        "local": 1688,
-        "agreed_local": 1650,
+        "local": 1557,
+        "agreed_local": 1524,
         "status": [
           "active"
         ]
       },
       {
         "calls": 10000,
-        "local": 1989,
-        "agreed_local": 1946,
+        "local": 1824,
+        "agreed_local": 1789,
         "status": [
           "active"
         ]
@@ -183,49 +183,52 @@
         "name": "You are the decision step of a production assistant.",
         "verdict": "decision",
         "status": "active",
-        "threshold": 0.9928210587892998,
+        "threshold": 0.9916748948279481,
         "evidence": {
-          "calls": 8011,
+          "calls": 8176,
+          "inputs": 8151,
           "predictability": 0.9212,
-          "baseline": 0.9095,
-          "accepted": 3926,
-          "agreed": 3835,
-          "coverage": 0.4901,
-          "agreement": 0.9768,
-          "lower_bound": 0.9725
+          "baseline": 0.9102,
+          "accepted": 4319,
+          "agreed": 4212,
+          "coverage": 0.5309,
+          "agreement": 0.9752,
+          "lower_bound": 0.971
         },
-        "reason": "3835 of 3926 held-out answers agreed with the LLM; lower bound 97.2%"
+        "reason": "4212 of 4319 held-out answers agreed with the LLM; lower bound 97.1%"
       }
     ],
     "events": [
       {
         "event": "probation",
-        "threshold": 0.9982474356380883,
+        "threshold": 0.997573813105913,
         "evidence": {
           "calls": 3500,
-          "predictability": 0.9191,
+          "inputs": 3493,
+          "predictability": 0.9174,
           "baseline": 0.9206,
-          "accepted": 1247,
-          "agreed": 1222,
-          "coverage": 0.3563,
-          "agreement": 0.98,
-          "lower_bound": 0.9721
+          "accepted": 1372,
+          "agreed": 1343,
+          "coverage": 0.3931,
+          "agreement": 0.9789,
+          "lower_bound": 0.9713
         },
         "audits": null,
         "agreed": null
       },
       {
         "event": "activated",
-        "threshold": 0.9969991899002741,
+        "threshold": 0.9970330721793865,
         "evidence": {
           "calls": 5000,
-          "predictability": 0.921,
+          "inputs": 4986,
+          "predictability": 0.9192,
           "baseline": 0.9188,
           "accepted": 2012,
-          "agreed": 1969,
-          "coverage": 0.4024,
-          "agreement": 0.9786,
-          "lower_bound": 0.9725,
+          "agreed": 1965,
+          "coverage": 0.404,
+          "agreement": 0.9766,
+          "lower_bound": 0.9703,
           "confirmation": {
             "calls": 394,
             "agreed": 388,

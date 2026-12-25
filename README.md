@@ -43,7 +43,7 @@ At first your LLM answers everything and ThinkLess only records the calls, on yo
 
 | Your situation | Use | It starts answering |
 |---|---|---|
-| **Your app already asks an LLM** the same kind of question hundreds of times or more | [**Habits**](https://inboxpraveen.github.io/ThinkLess/habits/): wrap your LLM client, as above | After at least 600 calls or so. 77 topics of real bank messages took 5,000 |
+| **Your app already asks an LLM** the same kind of question hundreds of times or more | [**Habits**](https://inboxpraveen.github.io/ThinkLess/habits/): wrap your LLM client, as above | After at least 600 calls or so. 77 topics of real bank messages took 4,500 |
 | **You have no traffic yet**, or you want to choose what answers | [**Engine**](https://inboxpraveen.github.io/ThinkLess/getting-started/#write-the-questions-yourself): write the question, then pick rules, small local models or an LLM | From the first call |
 
 Not sure your app does this? Search your prompts for "classify", "one of", "yes or no" or "respond with JSON". Each match is probably a small question you are paying full price for.
@@ -114,7 +114,7 @@ Two thirds of its calls only pick from a short list. No logs yet? [Record a few 
 
 | We tried | What happened |
 |---|---|
-| **Habits**, sorting 13,083 real bank messages into 77 topics | It started answering after about 5,000 calls and took over 26% of the whole run, 44% of the last 500. It agreed with the LLM 98.3% of the time, accuracy didn't change, and this step cost 26% less: $0.072 instead of $0.098, with a very cheap LLM. |
+| **Habits**, sorting 13,083 real bank messages into 77 topics | It started answering after about 4,500 calls and took over 28% of the whole run, 43% of the last 500. It agreed with the LLM 98.2% of the time, accuracy didn't change, and this step cost 28% less: $0.070 instead of $0.097, with a very cheap LLM. |
 | **Habits**, spotting toxic comments | It could not predict the LLM's answers well enough, so it answered none and said why. |
 | **Engine**, a support agent with its decisions set up by hand | On 53 made-up tickets and four hosted LLMs, with the small models on a laptop GPU, it cost 40 to 44% less and solved at least as many tickets. |
 

@@ -38,7 +38,7 @@ Use `client` as you always have. At first every call still goes to your LLM, and
 thinkless habits status
 ```
 
-A question that comes up often, and that your LLM answers consistently, can be ready after 600 to 800 calls. Harder ones take more: 77 topics of bank messages took 5,000. Until then nothing about your app changes.
+A question that comes up often, and that your LLM answers consistently, can be ready after 600 to 800 calls. Harder ones take more: 77 topics of bank messages took 4,500. Until then nothing about your app changes.
 
 When a question passes its tests, ThinkLess starts answering it without asking you first. To decide that yourself, begin in [shadow mode](guides/habits-production.md#1-start-in-shadow), which only watches and reports. [Habits](habits.md) covers the other SDKs and the proxy for other languages.
 

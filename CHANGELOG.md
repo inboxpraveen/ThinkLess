@@ -8,7 +8,7 @@ Safer in production, and lighter. We went looking for ways to break ThinkLess, a
 
 ### Changed
 
-- **Habits tests a student only on messages it never saw.** A message that came back could be in both the training and the test, so a student that only remembered them could pass. Each different message now counts once, in the test and on probation. Results on traffic without repeats are the same.
+- **Habits tests a student only on messages it never saw.** A message that came back could be in both the training and the test, so a student that only remembered them could pass. Each different message now counts once, in the test and on probation. Our replays moved by about two points, up or down, because other calls are now held out: on bank messages Habits answers 28% where it answered 26%.
 - **Audits add up.** They count across restarts, newer students and all workers. An app that restarted every few hundred calls never made enough of them to switch a bad site off.
 - **More changes to a prompt send the call to your LLM**: its lines in another order, a flag of one letter, an instruction added inside a message, and a tool that failed.
 - An answer that is not one of a question's options, or outside its scale, counts as an error (`error: invalid answer`) and the next provider is asked. It used to be accepted when its confidence was high.

@@ -77,7 +77,7 @@ ThinkLess does a lighter version of the fine-tuning row for you. It collects exa
 
 ## What we measured
 
-We replayed 13,083 real banking questions that Qwen 3.7 Flash had sorted. The cost of that step fell by 26%, with no change in accuracy. That includes the first 5,000 calls, when ThinkLess was still learning and answered nothing. Over the last 500 calls it was handling 44% of them.
+We replayed 13,083 real banking questions that Qwen 3.7 Flash had sorted. The cost of that step fell by 28%, with no change in accuracy. That includes the first 4,500 calls, when ThinkLess was still learning and answered nothing. Over the last 500 calls it was handling 43% of them.
 
 On another task, judging whether comments are toxic, the saving was zero, because ThinkLess could not predict the LLM's answers well enough. [Both results in full](../habits.md#results).
 

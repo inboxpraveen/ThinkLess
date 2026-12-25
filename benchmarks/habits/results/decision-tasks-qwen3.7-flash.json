@@ -15,7 +15,7 @@
     "cost_teacher_usd": 0.004721120000000001,
     "cost_pipeline_usd": 0.004721120000000001,
     "local_latency_ms_median": null,
-    "learn_seconds": 5.29,
+    "learn_seconds": 2.3,
     "timeline": [
       {
         "calls": 100,
@@ -47,33 +47,35 @@
         "name": "You are the decision step of a production assistant.",
         "verdict": "decision",
         "status": "probation",
-        "threshold": 0.9888889950367524,
+        "threshold": 0.9637392905053802,
         "evidence": {
           "calls": 200,
-          "predictability": 0.97,
+          "inputs": 199,
+          "predictability": 0.965,
           "baseline": 0.69,
-          "accepted": 165,
-          "agreed": 164,
-          "coverage": 0.825,
-          "agreement": 0.9939,
-          "lower_bound": 0.9716
+          "accepted": 178,
+          "agreed": 177,
+          "coverage": 0.895,
+          "agreement": 0.9944,
+          "lower_bound": 0.9736
         },
-        "reason": "checking the student in shadow on new calls: 89 of 394 so far, 88 agreed with the LLM"
+        "reason": "checking the student in shadow on new calls: 94 of 394 so far, 93 agreed with the LLM"
       }
     ],
     "events": [
       {
         "event": "probation",
-        "threshold": 0.9888889950367524,
+        "threshold": 0.9637392905053802,
         "evidence": {
           "calls": 200,
-          "predictability": 0.97,
+          "inputs": 199,
+          "predictability": 0.965,
           "baseline": 0.69,
-          "accepted": 165,
-          "agreed": 164,
-          "coverage": 0.825,
-          "agreement": 0.9939,
-          "lower_bound": 0.9716
+          "accepted": 178,
+          "agreed": 177,
+          "coverage": 0.895,
+          "agreement": 0.9944,
+          "lower_bound": 0.9736
         },
         "audits": null,
         "agreed": null
@@ -102,7 +104,7 @@
     "cost_teacher_usd": 0.003012240000000001,
     "cost_pipeline_usd": 0.003012240000000001,
     "local_latency_ms_median": null,
-    "learn_seconds": 9.96,
+    "learn_seconds": 5.18,
     "timeline": [
       {
         "calls": 100,
@@ -183,7 +185,7 @@
     "cost_teacher_usd": 0.00582081,
     "cost_pipeline_usd": 0.00582081,
     "local_latency_ms_median": null,
-    "learn_seconds": 16.6,
+    "learn_seconds": 6.61,
     "timeline": [
       {
         "calls": 100,
@@ -256,7 +258,7 @@
     "cost_teacher_usd": 0.009791690000000004,
     "cost_pipeline_usd": 0.009791690000000004,
     "local_latency_ms_median": null,
-    "learn_seconds": 18.94,
+    "learn_seconds": 3.29,
     "timeline": [
       {
         "calls": 100,
@@ -329,7 +331,7 @@
     "cost_teacher_usd": 0.013724099999999998,
     "cost_pipeline_usd": 0.013724099999999998,
     "local_latency_ms_median": null,
-    "learn_seconds": 14.44,
+    "learn_seconds": 5.25,
     "timeline": [
       {
         "calls": 100,
@@ -410,7 +412,7 @@
     "cost_teacher_usd": 0.007206119999999997,
     "cost_pipeline_usd": 0.007206119999999997,
     "local_latency_ms_median": null,
-    "learn_seconds": 4.1,
+    "learn_seconds": 2.91,
     "timeline": [
       {
         "calls": 100,
@@ -491,7 +493,7 @@
     "cost_teacher_usd": 0.009800636000000001,
     "cost_pipeline_usd": 0.009800636000000001,
     "local_latency_ms_median": null,
-    "learn_seconds": 47.31,
+    "learn_seconds": 17.78,
     "timeline": [
       {
         "calls": 100,
@@ -572,7 +574,7 @@
     "cost_teacher_usd": 0.007400260000000001,
     "cost_pipeline_usd": 0.007400260000000001,
     "local_latency_ms_median": null,
-    "learn_seconds": 0.49,
+    "learn_seconds": 0.51,
     "timeline": [
       {
         "calls": 100,

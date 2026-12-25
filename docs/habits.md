@@ -243,12 +243,12 @@ We replayed recorded answers from Qwen 3.7 Flash through the OpenAI SDK, so that
 | | Sorting bank messages (77 topics) | Judging whether comments are toxic |
 |---|---:|---:|
 | Calls | 13,083 | 10,000 |
-| First local answer | call 5,014 | never |
-| Answered locally, whole run | **26.3%** | **0%** |
-| Answered locally, last 500 calls | 43.6% | 0% |
-| Local answers that matched the LLM | 98.3% | n/a |
-| Accuracy against human labels, before and after | 73.2%, 73.2% | 82.2%, 82.2% |
-| Cost of this step | 26% lower ($0.0975 to $0.0721) | unchanged |
+| First local answer | call 4,503 | never |
+| Answered locally, whole run | **28.0%** | **0%** |
+| Answered locally, last 500 calls | 43.4% | 0% |
+| Local answers that matched the LLM | 98.2% | n/a |
+| Accuracy against human labels, before and after | 73.2%, 73.3% | 82.2%, 82.2% |
+| Cost of this step | 28% lower ($0.0975 to $0.0704) | unchanged |
 
 On the second task a model predicted Qwen's answers no better than always saying "not toxic" would, so ThinkLess left the question to the LLM. How much it can take over depends on how predictable your LLM's answers are, and it measures that before answering.
 
