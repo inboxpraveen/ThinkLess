@@ -302,6 +302,55 @@ class Extract(Question):
         return self.name or "extract_" + "_".join(self.fields)[:40]
 
 
+def _plain(value: Any) -> Any:
+    """The Python value of a numpy scalar, which is neither a ``bool`` nor an ``int``."""
+    item = getattr(value, "item", None)
+    if isinstance(value, (bool, int, float, str)) or not callable(item):
+        return value
+    try:
+        return item()
+    except Exception:  # an array of several, or something else with that name
+        return value
+
+
+def _option(value: Any, options: Mapping[str, Any]) -> str | None:
+    if isinstance(value, str) and value in options:
+        return str.__str__(value)
+    text = str(_plain(value))
+    return text if text in options else None
+
+
+def fitting(question: Question, value: Any) -> Any:
+    """A provider's value as the answer the question asks for, or ``None`` if it is none.
+
+    An option that was never offered, or a level past the end of the scale, must
+    not reach the application as a decision. A value that says the right thing in
+    another type is changed to the type :class:`~thinkless.Decision` promises.
+    """
+    if value is None:
+        return None
+    if isinstance(question, Choice):
+        return _option(value, question.options)
+    if isinstance(question, YesNo):
+        value = _plain(value)
+        return bool(value) if isinstance(value, (bool, int, float)) and value in (0, 1) else None
+    if isinstance(question, MultiChoice):
+        if not isinstance(value, (list, tuple, set, frozenset)):
+            return None
+        found = {_option(item, question.options) for item in value}
+        return None if None in found else [label for label in question.options if label in found]
+    if isinstance(question, Score):
+        try:
+            number = float(value)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        # An expected level is a sum of rounded numbers and can end just past the scale.
+        return number if -1e-6 <= number <= len(question.levels) - 1 + 1e-6 else None
+    if isinstance(question, Extract):
+        return value if isinstance(value, Mapping) else None
+    return value
+
+
 _KINDS: dict[str, type[Question]] = {
     Kind.CHOICE.value: Choice,
     Kind.MULTI_CHOICE.value: MultiChoice,

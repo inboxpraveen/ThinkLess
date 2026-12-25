@@ -246,15 +246,25 @@ class ConsoleSink:
 
     def __init__(self, render: Callable[[list[dict[str, Any]]], None] | None = None) -> None:
         self._lock = threading.Lock()
-        self._pending: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        self._pending: dict[str, list[dict[str, Any]]] = {}
         self._render = render
+
+    def on_start(self, span: Span) -> None:
+        if span.is_root:
+            with self._lock:
+                self._pending[span.trace_id] = []
 
     def on_end(self, span: Span) -> None:
         with self._lock:
-            self._pending[span.trace_id].append(span.to_dict())
-            if not span.is_root:
+            spans = self._pending.get(span.trace_id)
+            if spans is None:
+                spans = []  # it outlived its root, and is printed on its own
+            elif not span.is_root:
+                spans.append(span.to_dict())
                 return
-            spans = self._pending.pop(span.trace_id)
+            else:
+                del self._pending[span.trace_id]
+            spans.append(span.to_dict())
         render = self._render
         if render is None:
             from .console import print_trace
@@ -266,7 +276,7 @@ class ConsoleSink:
 def read_trace(path: str | Path) -> list[dict[str, Any]]:
     """Load the spans of one trace file."""
     spans = []
-    with Path(path).open(encoding="utf-8") as handle:
+    with Path(path).open(encoding="utf-8", errors="replace") as handle:
         for line in handle:
             line = line.strip()
             if line:
@@ -281,7 +291,8 @@ def read_traces(path: str | Path) -> Iterator[list[dict[str, Any]]]:
     short by a crash is skipped.
     """
     trace: list[dict[str, Any]] = []
-    with Path(path).open(encoding="utf-8") as handle:
+    # A crash can cut the last line in the middle of a character.
+    with Path(path).open(encoding="utf-8", errors="replace") as handle:
         for line in handle:
             try:
                 span = json.loads(line)

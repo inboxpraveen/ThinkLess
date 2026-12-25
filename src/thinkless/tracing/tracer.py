@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar, Token
 from typing import Any, TypeVar, overload
 
+from .._clean import clean_text
 from .._json import jsonable
 from ..settings import Settings
 from .span import Span, _current_span, _current_tracer, current_tracer, new_span_id, new_trace_id
@@ -73,7 +74,7 @@ class Tracer:
             span_id=new_span_id(),
             parent_id=parent.span_id if parent else None,
             kind=kind,
-            name=name,
+            name=clean_text(name),
             plane=plane,
             attributes={k: jsonable(v) for k, v in attributes.items()},
             collectors=parent.collectors if parent else (),

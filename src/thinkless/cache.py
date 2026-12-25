@@ -143,6 +143,11 @@ class DecisionCache:
         if running is not None:
             running.set_result(kept)
 
+    def missed(self, count: int) -> None:
+        """Count lookups that a provider's own batch answered, without :meth:`begin`."""
+        with self._lock:
+            self.misses += count
+
     def put(self, key: str, result: ProviderResult) -> ProviderResult | None:
         """Store an answer without the prompt it came from.
 

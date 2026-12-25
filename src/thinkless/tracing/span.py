@@ -8,6 +8,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from .._clean import clean_text
 from .._json import jsonable
 
 if TYPE_CHECKING:
@@ -68,7 +69,8 @@ class Span:
 
     def fail(self, error: BaseException | str) -> None:
         self.status = "error"
-        self.error = error if isinstance(error, str) else f"{type(error).__name__}: {error}"
+        text = error if isinstance(error, str) else f"{type(error).__name__}: {error}"
+        self.error = clean_text(text)
 
     def finish(self) -> None:
         if self.duration_ms is None:

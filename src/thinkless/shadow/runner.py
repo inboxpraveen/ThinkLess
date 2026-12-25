@@ -27,7 +27,7 @@ from ..decision import Decision
 from ..engine import Engine, Run
 from ..limits import SpendLimit, _run_limit
 from ..pricing import LOCAL_PROVIDERS
-from ..questions import Kind, Question
+from ..questions import Extract, Kind, Question, Score, fitting
 from ..tracing.tracer import REDACTED
 from .compare import agree
 
@@ -134,6 +134,15 @@ def side_from_decision(decision: Decision, *, source: str = "engine") -> dict[st
             for a in decision.attempts
         ],
     }
+
+
+def _of_the_question(question: Question, value: Any) -> bool:
+    """Whether an answer is one the question offers, and so no text a user wrote."""
+    if isinstance(question, Extract):
+        return False
+    if isinstance(question, Score) and value in question.levels:
+        return True
+    return fitting(question, value) is not None
 
 
 def _comparable_value(question: Question, side: dict[str, Any]) -> Any:
@@ -312,14 +321,22 @@ class Shadow:
         if isinstance(primary, Engine):
             with primary.run("shadow_primary") as run:
                 decision = primary.decide(state, question, name=key)
-            side = side_from_decision(decision)
-            side["cost_usd"], side["cost_known"] = _run_cost(primary, run)
-            self._submit(state, question, key, side)
+
+            def side() -> dict[str, Any]:
+                cost, known = _run_cost(primary, run)
+                return {**side_from_decision(decision), "cost_usd": cost, "cost_known": known}
+
+            self._submit_safely(lambda: state, question, key, side)
             return decision
         started = time.perf_counter()
         result = primary()
         latency = (time.perf_counter() - started) * 1000
-        self._submit(state, question, key, self._side(result, latency, cost_usd, to_value))
+        self._submit_safely(
+            lambda: state,
+            question,
+            key,
+            lambda: self._side(result, latency, cost_usd, to_value),
+        )
         return result
 
     async def acompare(
@@ -337,14 +354,22 @@ class Shadow:
         if isinstance(primary, Engine):
             with primary.run("shadow_primary") as run:
                 decision = await primary.adecide(state, question, name=key)
-            side = side_from_decision(decision)
-            side["cost_usd"], side["cost_known"] = _run_cost(primary, run)
-            self._submit(state, question, key, side)
+
+            def side() -> dict[str, Any]:
+                cost, known = _run_cost(primary, run)
+                return {**side_from_decision(decision), "cost_usd": cost, "cost_known": known}
+
+            self._submit_safely(lambda: state, question, key, side)
             return decision
         started = time.perf_counter()
         result = await primary()
         latency = (time.perf_counter() - started) * 1000
-        self._submit(state, question, key, self._side(result, latency, cost_usd, to_value))
+        self._submit_safely(
+            lambda: state,
+            question,
+            key,
+            lambda: self._side(result, latency, cost_usd, to_value),
+        )
         return result
 
     def observe(
@@ -420,7 +445,10 @@ class Shadow:
                     result = await func(*args, **kwargs)
                     latency = (time.perf_counter() - started) * 1000
                     self._submit_safely(
-                        pick, args, kwargs, question, key, result, latency, cost_usd, to_value
+                        lambda: pick(args, kwargs),
+                        question,
+                        key,
+                        lambda: self._side(result, latency, cost_usd, to_value),
                     )
                     return result
 
@@ -432,7 +460,10 @@ class Shadow:
                 result = func(*args, **kwargs)
                 latency = (time.perf_counter() - started) * 1000
                 self._submit_safely(
-                    pick, args, kwargs, question, key, result, latency, cost_usd, to_value
+                    lambda: pick(args, kwargs),
+                    question,
+                    key,
+                    lambda: self._side(result, latency, cost_usd, to_value),
                 )
                 return result
 
@@ -508,21 +539,15 @@ class Shadow:
 
     def _submit_safely(
         self,
-        pick: Callable[[tuple[Any, ...], dict[str, Any]], Any],
-        args: tuple[Any, ...],
-        kwargs: dict[str, Any],
+        state: Callable[[], Any],
         question: Question,
         key: str,
-        result: Any,
-        latency_ms: float,
-        cost_usd: CostArg,
-        to_value: Callable[[Any], Any] | None,
+        side: Callable[[], dict[str, Any]],
     ) -> None:
-        # A decorated function must behave exactly as before, so nothing the
-        # shadow does on the caller's thread may raise.
+        # The primary has answered, and its caller must get that answer. Nothing the
+        # shadow does on the caller's thread, ``to_value`` included, may raise.
         try:
-            side = self._side(result, latency_ms, cost_usd, to_value)
-            self._submit(pick(args, kwargs), question, key, side)
+            self._submit(state(), question, key, side())
         except Exception as exc:
             logger.warning("shadow could not record a call to %s: %s", key, self._error(exc))
             with self._lock:
@@ -628,7 +653,7 @@ class Shadow:
             with self._lock:
                 self._stats.errors += 1
                 self._stats.spent_usd += spent
-            self._write(record)
+            self._write(record, question)
             return
         side = side_from_decision(decision)
         spent, known = _run_cost(self.engine, run)
@@ -646,17 +671,19 @@ class Shadow:
         with self._lock:
             self._stats.spent_usd += spent
             self._stats.recorded += 1
-        self._write(record)
+        self._write(record, question)
 
     def _error(self, exc: Exception) -> str:
         name = type(exc).__name__
         return f"{name}: {exc}" if self.capture_content else name
 
-    def _write(self, record: dict[str, Any]) -> None:
-        if not self.capture_content and record["kind"] == Kind.EXTRACT.value:
+    def _write(self, record: dict[str, Any], question: Question) -> None:
+        if not self.capture_content:
             for side in (record["primary"], record["shadow"]):
                 for answer in (side, *side.get("attempts", ())):
-                    if answer.get("value") is not None:
+                    if answer.get("value") is not None and not _of_the_question(
+                        question, answer["value"]
+                    ):
                         answer["value"] = REDACTED
         try:
             self.log.write(record)

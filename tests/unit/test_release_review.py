@@ -28,7 +28,7 @@ from thinkless import (
 from thinkless.deadline import call_sdk, deadline_scope
 from thinkless.llm import LLM, Completion
 from thinkless.providers import Batched, LLMDecider, SystemOne
-from thinkless.providers.batching import batch_local_providers
+from thinkless.providers.batching import _Waiting, batch_local_providers
 from thinkless.tracing.viewer import collect_traces
 
 URGENT = YesNo("Urgent?", name="urgent")
@@ -564,9 +564,9 @@ def test_running_out_of_memory_does_not_reach_the_next_caller() -> None:
             return super().answer(state, questions)
 
     wrapped = Batched(Small("model", {"urgent": yes_answer(0.99)}))
-    calls = [(state, {"urgent": URGENT}, Future()) for state in ("huge", "a", "b")]
+    calls = [_Waiting(state, {"urgent": URGENT}, Future()) for state in ("huge", "a", "b")]
     wrapped._one_by_one(calls)
     assert seen == [0, 0, 0]
-    assert isinstance(calls[0][2].exception(), memory_error)
-    assert calls[1][2].result().answers["urgent"].value is True
+    assert isinstance(calls[0].future.exception(), memory_error)
+    assert calls[1].future.result().answers["urgent"].value is True
     wrapped.close()

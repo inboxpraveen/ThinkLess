@@ -423,7 +423,7 @@ def _field_text(text: str, node: _Node | None) -> str | None:
         parts = [_field_text(text, item) for item in node.value]
         return ", ".join(part for part in parts if part) or None
     written = text[node.start : node.end] if isinstance(node.value, dict) else _written(text, node)
-    return None if written.strip().lower() in ("", "null", "n/a") else written
+    return None if written.strip().lower() in ("", "null", "none", "n/a") else written
 
 
 def _extract(question: Extract, text: str, node: _Node) -> Answer | None:
@@ -431,6 +431,8 @@ def _extract(question: Extract, text: str, node: _Node) -> Answer | None:
         return None
     names = list(node.value)
     found = {name: _same_name(name, names) for name in question.fields}
+    if names and not any(found.values()):
+        return None  # it is about something else: "nothing found" would be a guess
     return Answer(
         value={
             name: _field_text(text, None if key is None else node.value[key])
