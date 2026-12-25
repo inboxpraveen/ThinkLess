@@ -8,12 +8,12 @@ Safer in production, and lighter. We went looking for ways to break ThinkLess, a
 
 ### Changed
 
-- **Habits tests a student only on messages it never saw.** A message that came back could be in both the training and the test, so a student that only remembered them could pass. Each different message now counts once, in the test and on probation. Our replays moved by about two points, up or down, because other calls are now held out: on bank messages Habits answers 28% where it answered 26%.
+- **A message that repeats no longer helps a student pass.** It could be in both the training and the test, so a student that only remembered it could pass. Each different message now counts once, in the test and on probation. Our replays moved by about two points, up or down, because other calls are now held out: on bank messages Habits answers 28% where it answered 26%.
 - **Audits add up.** They count across restarts, newer students and all workers. An app that restarted every few hundred calls never made enough of them to switch a bad site off.
 - **More changes to a prompt send the call to your LLM**: its lines in another order, a flag of one letter, an instruction added inside a message, and a tool that failed.
 - An answer that is not one of a question's options, or outside its scale, counts as an error (`error: invalid answer`) and the next provider is asked. It used to be accepted when its confidence was high.
 - `deadline_ms` includes the time an async call waits for a free thread.
-- A decision takes about a quarter less time and holds a third less memory. `import thinkless` is a quarter faster and needs 8 MB less. Habits learns in about a third less time and in less memory: 280 MB where it took 1,240, for 200 possible answers and long inputs.
+- A decision takes about a quarter less time when it is not traced to disk, and holds a third less memory. `import thinkless` is a quarter faster and needs 8 MB less. Habits learns in about a third less time and in less memory: 280 MB where it took 1,240, for 200 possible answers and long inputs.
 - The documentation has a new look, and no longer loads fonts from Google.
 
 ### Fixed
@@ -27,7 +27,7 @@ Habits:
 
 - A suspension is kept when a round of learning fails or another host's clock is behind.
 - Learning from other logs (`habits learn --calls`) keeps the sites that are answering. So does a time without calls, for up to 90 days.
-- One record with an odd time no longer stops learning for every site, a lock left by a killed process expires, and probation can no longer go on for good, also when the prompt changes during it.
+- One record with an odd time no longer stops learning for every site, and a lock left by a killed process expires. Probation starts over with a new student when a change to the prompt keeps the old one from reading the new calls. It used to wait for good.
 - Threads that log a call at the same moment share one write, and requests do not wait while a new plan is read.
 - An answer that ended in a provider error is not learned from, and does not count against the student.
 - An async client gets the answer it paid for when no worker thread can start.

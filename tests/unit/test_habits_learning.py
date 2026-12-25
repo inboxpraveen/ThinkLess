@@ -410,6 +410,38 @@ def test_probation_starts_over_when_the_student_cannot_read_the_new_prompt(tmp_p
     habits.close()
 
 
+def test_workers_that_only_record_do_not_start_probation_over(tmp_path: Path) -> None:
+    learner = Habits(tmp_path, learn_every=None, confirm_calls=99, audit=0.0)
+    recorder = Habits(tmp_path, learn_every=None, mode="record")
+    rng = random.Random(17)
+    for _ in range(300):
+        _reply(recorder, *ticket(rng))
+    first = _site(learner.learn())
+    assert first["status"] == "probation"
+    for expected in ("probation", "active"):  # two of three calls are not scored
+        for i in range(260):
+            _reply(learner if i % 3 == 0 else recorder, *ticket(rng))
+        entry = _site(learner.learn())
+        assert (entry["status"], entry["student"]) == (expected, first["student"])
+    learner.close()
+    recorder.close()
+
+
+def test_a_trial_that_ends_with_too_few_messages_says_so(tmp_path: Path) -> None:
+    habits = Habits(tmp_path, learn_every=None, confirm_calls=99, audit=0.0)
+    rng = random.Random(18)
+    for _ in range(300):
+        _reply(habits, *ticket(rng))
+    assert _site(habits.learn())["status"] == "probation"
+    few = [(f"please refund order {n}", "refund") for n in range(40)]
+    for i in range(400):
+        _reply(habits, *few[i % 40])
+    entry = _site(habits.learn())
+    assert entry["status"] == "probation"
+    assert "the last check had 40 different inputs, and it takes 99" in entry["reason"]
+    habits.close()
+
+
 def test_probation_on_a_few_messages_does_not_go_on_for_good() -> None:
     trial = Trial(LearnOptions(confirm_calls=200))
     for i in range(800):
