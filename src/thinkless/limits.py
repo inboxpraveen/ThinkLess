@@ -72,6 +72,9 @@ class SpendLimit:
             self._total = 0.0  # no rounding error carried from window to window
 
     def add(self, cost_usd: float) -> None:
+        if math.isnan(cost_usd):
+            self.record_unknown_cost()
+            return
         if cost_usd <= 0:
             return
         with self._lock:

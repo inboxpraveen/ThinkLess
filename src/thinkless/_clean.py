@@ -38,10 +38,11 @@ def clean_state(state: Any) -> Any:
     Returns ``state`` itself when there is nothing to clean, so rules keep
     receiving the application's own objects.
     """
-    return _clean(state, ())
+    return _clean(state, (), {})
 
 
-def _clean(value: Any, path: tuple[int, ...]) -> Any:
+def _clean(value: Any, path: tuple[int, ...], done: dict[tuple[int, int], Any]) -> Any:
+    """``done`` has what each object became at each depth: one object can be reached in many ways."""
     if isinstance(value, str):
         return clean_text(value)
     if isinstance(value, (bytes, bytearray)):
@@ -50,15 +51,21 @@ def _clean(value: Any, path: tuple[int, ...]) -> Any:
         return value
     if id(value) in path or len(path) >= MAX_DEPTH:
         return CUT
-    path = (*path, id(value))
+    known = (id(value), len(path))
+    if known not in done:
+        done[known] = _clean_items(value, (*path, id(value)), done)
+    return done[known]
+
+
+def _clean_items(value: Any, path: tuple[int, ...], done: dict[tuple[int, int], Any]) -> Any:
     if isinstance(value, dict):
         cleaned = {
-            _clean(k, path) if isinstance(k, _JSON_KEYS) else str(k): _clean(v, path)
+            _clean(k, path, done) if isinstance(k, _JSON_KEYS) else str(k): _clean(v, path, done)
             for k, v in value.items()
         }
         same = len(cleaned) == len(value) and all(
             a is b and cleaned[a] is value[b] for a, b in zip(cleaned, value, strict=True)
         )
         return value if same else cleaned
-    items = [_clean(item, path) for item in value]
+    items = [_clean(item, path, done) for item in value]
     return value if all(a is b for a, b in zip(items, value, strict=True)) else items

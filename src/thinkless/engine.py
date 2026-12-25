@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
-import functools
 import math
 import random
 import threading
@@ -12,8 +11,9 @@ import time
 import warnings
 from collections import defaultdict
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import FIRST_EXCEPTION, Future, ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeoutError
+from concurrent.futures import wait as wait_futures
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Literal, TypeVar
@@ -32,7 +32,7 @@ from .logs import get_logger
 from .pricing import LOCAL_PROVIDERS, PriceTable, default_prices
 from .providers.base import BatchItem, DecisionProvider, ProviderResult, State
 from .providers.llm import LLMDecider, _meter_completions
-from .questions import Choice, Extract, Kind, MultiChoice, Question, Score
+from .questions import Choice, Extract, Kind, MultiChoice, Question, Score, fitting
 from .tracing.span import Span
 from .tracing.summary import TraceSummary, summarize
 from .tracing.tracer import Tracer, leave
@@ -52,6 +52,8 @@ PROBES = 16
 # Remote calls to one provider that may still run after their decision left at
 # its deadline. Past this, the provider is skipped until some of them end.
 MAX_ABANDONED = 256
+# Failures of one batch that are logged one by one. The rest are counted.
+FAILURES_LOGGED = 3
 # How early a client's own timer may fire at the deadline it was given.
 TIMER_SLACK_S = 0.05
 
@@ -62,19 +64,25 @@ WARMUP_STATE = {
 }
 
 
-def _valid_scores(answer: Answer, question: Question) -> bool:
-    """Bad numeric output cannot become a confident answer, even at threshold zero."""
-    if isinstance(question, Score):
-        try:
-            if not math.isfinite(float(answer.value)):
-                return False
-        except (TypeError, ValueError, OverflowError):
-            return False
+def _checked(answer: Answer | None, question: Question) -> Answer | None:
+    """The answer, if it is one to this question and its numbers make sense.
+
+    Bad output cannot become a confident answer, even at threshold zero.
+    """
+    if answer is None:
+        return None
     if answer.confidence is not None and not 0 <= answer.confidence <= 1:
-        return False
+        return None
     if answer.probabilities and not all(0 <= p <= 1 for p in answer.probabilities.values()):
-        return False
-    return not answer.fields or all(p is None or 0 <= p <= 1 for p in answer.fields.values())
+        return None
+    if answer.fields and not all(p is None or 0 <= p <= 1 for p in answer.fields.values()):
+        return None
+    value = fitting(question, answer.value)
+    if value is None:
+        return None
+    if value is answer.value:
+        return answer
+    return answer.model_copy(update={"value": value})
 
 
 class _Abandoned:
@@ -326,7 +334,7 @@ class Engine:
                 raise ConfigurationError(f"threshold for {key!r} must be between 0 and 1")
         if on_error not in ("continue", "raise"):
             raise ConfigurationError("on_error must be 'continue' or 'raise'")
-        if deadline_ms is not None and deadline_ms <= 0:
+        if deadline_ms is not None and not deadline_ms > 0:
             raise ConfigurationError("deadline_ms must be positive")
         if breaker is not None and on_error == "raise":
             raise ConfigurationError("a breaker skips failing providers: use on_error='continue'")
@@ -404,7 +412,9 @@ class Engine:
             >>> if not engine.rule("authenticated", ticket.customer_id is not None):
             ...     return ask_to_sign_in()
         """
-        with self.tracer.span("rule", name, plane="rule", value=value, **attributes):
+        # A yes or no is the outcome of a check. Anything else can be what a user wrote.
+        shown = value if value is None or isinstance(value, bool) else self.tracer.content(value)
+        with self.tracer.span("rule", name, plane="rule", value=shown, **attributes):
             pass
         return value
 
@@ -449,7 +459,7 @@ class Engine:
         """
         batch = self._as_mapping(questions)
         state = clean_state(state)
-        deadline = deadline_ms if deadline_ms is not None else self.deadline_ms
+        deadline = self._time_limit(deadline_ms)
         with self.tracer.span("decide", label or ", ".join(batch)[:80]) as span:
             span.set(
                 questions={
@@ -513,7 +523,7 @@ class Engine:
         if not states:
             return []
         batch = self._as_mapping(questions)
-        deadline = deadline_ms if deadline_ms is not None else self.deadline_ms
+        deadline = self._time_limit(deadline_ms)
         with self.tracer.span("decide", label or ", ".join(batch)[:80]) as span:
             span.set(
                 items=len(states),
@@ -653,14 +663,31 @@ class Engine:
         DNS lookups included. Decisions that wait on a hosted model would fill
         it and stall the rest.
         """
-        call = functools.partial(contextvars.copy_context().run, fn, *args, **kwargs)
+        asked = time.perf_counter()
+        limit = self._time_limit(kwargs["deadline_ms"]) if "deadline_ms" in kwargs else None
+
+        def call() -> T:
+            if limit is not None:
+                # Waiting for a free thread took some of the caller's time already.
+                kwargs["deadline_ms"] = limit - (time.perf_counter() - asked) * 1000.0
+            return fn(*args, **kwargs)
+
         with self._pool_lock:
             if self._pool is None:
                 self._pool = ThreadPoolExecutor(
                     max_workers=self.max_workers, thread_name_prefix="thinkless-async"
                 )
-            future = self._pool.submit(call)
+            future = self._pool.submit(contextvars.copy_context().run, call)
         return await asyncio.wrap_future(future)
+
+    def _time_limit(self, deadline_ms: float | None) -> float | None:
+        """The time budget of one call in milliseconds, or ``None`` when it has no end."""
+        limit = self.deadline_ms if deadline_ms is None else deadline_ms
+        if limit is None or limit >= threading.TIMEOUT_MAX * 1000.0:
+            return None
+        if math.isnan(limit):
+            raise ConfigurationError("deadline_ms must be a number")
+        return limit
 
     # ------------------------------------------------------------- lifecycle
 
@@ -1021,11 +1048,19 @@ class Engine:
                     span.fail(
                         failures[0] if self.tracer.capture_content else type(failures[0]).__name__
                     )
-                    for failure in dict.fromkeys(failures):
+                    # One for each input of a large batch would bury everything else.
+                    distinct = list(dict.fromkeys(failures))
+                    for failure in distinct[:FAILURES_LOGGED]:
                         logger.warning(
                             "provider %s failed: %s",
                             provider.name,
                             failure if self.tracer.capture_content else type(failure).__name__,
+                        )
+                    if len(distinct) > FAILURES_LOGGED:
+                        logger.warning(
+                            "provider %s failed %d more times in the same batch",
+                            provider.name,
+                            len(distinct) - FAILURES_LOGGED,
                         )
                 # A shared call counts once, on the first of its inputs.
                 abandoned = sum(
@@ -1080,9 +1115,11 @@ class Engine:
                         continue
                     for key, question in asked.items():
                         item.latency[key] += elapsed
-                        answer = result.answers.get(key)
-                        if answer is None or not _valid_scores(answer, question):
-                            reason = "abstained" if answer is None else "error: invalid score"
+                        given = result.answers.get(key)
+                        answer = _checked(given, question)
+                        if answer is None:
+                            silent = given is None or given.value is None
+                            reason = "abstained" if silent else "error: invalid answer"
                             if key in result.errors:
                                 reason = f"error: {type(result.errors[key]).__name__}"
                             item.attempts[key].append(
@@ -1230,7 +1267,7 @@ class Engine:
     ) -> list[_Call]:
         """Admit and account for each call before its worker can dispatch another."""
         calls = [_Call(skipped="cancelled") for _ in active]
-        stop_on_error = threading.Event()
+        stop = threading.Event()  # set when the calls not yet made must not be made
         deadline_at = None if deadline_ms is None else cascade_started + deadline_ms / 1000.0
         capped_paid = bool(self._limits()) and provider.price_key not in LOCAL_PROVIDERS
         shared: list[int] = []
@@ -1306,8 +1343,7 @@ class Engine:
             if call.error is not None or call.result is None or call.result.errors:
                 return None
             for name, question in active[position][1].items():
-                answer = call.result.answers.get(name)
-                if answer is None or not _valid_scores(answer, question):
+                if _checked(call.result.answers.get(name), question) is None:
                     return None
             return call.result
 
@@ -1342,7 +1378,7 @@ class Engine:
             """Ask about one input. ``blame`` the provider for a failure, or the input."""
             item, asked = active[position]
             context = bool(self.escalation_context and provider.accepts_context and item.resolved)
-            if stop_on_error.is_set():
+            if stop.is_set():
                 return _Call(skipped="cancelled")
             skip = self._skip_reason(provider, cascade_started, deadline_ms)
             if skip is None and self.breaker is not None and not self.breaker.admit(provider.name):
@@ -1373,7 +1409,7 @@ class Engine:
                 except Exception as exc:
                     call.error = exc
                     if self.on_error == "raise":
-                        stop_on_error.set()
+                        stop.set()
             if call.error is not None and is_out_of_memory(call.error):
                 if self.on_error != "raise":
                     call.error.__traceback__ = None  # it holds the call's tensors
@@ -1393,21 +1429,39 @@ class Engine:
             return call
 
         if concurrency > 1 and len(single) > 1:
-            # Each call runs in a copy of this context, so spans it opens nest
-            # under this attempt and run-scoped limits still apply.
-            with ThreadPoolExecutor(
-                max_workers=min(concurrency, len(single)), thread_name_prefix="thinkless-decide"
-            ) as pool:
-                futures = {
-                    position: pool.submit(contextvars.copy_context().run, one, position)
-                    for position in single
+            todo = iter(single)
+            turn = threading.Lock()
+
+            def work() -> None:
+                while not stop.is_set():
+                    with turn:
+                        position = next(todo, None)
+                    if position is None:
+                        return
+                    # Each call runs in a copy of this context, so spans it opens nest
+                    # under this attempt and run-scoped limits still apply.
+                    calls[position] = contextvars.copy_context().run(one, position)
+
+            workers = min(concurrency, len(single))
+            pool = ThreadPoolExecutor(workers, thread_name_prefix="thinkless-decide")
+            try:
+                running: set[Future[None]] = {
+                    pool.submit(contextvars.copy_context().run, work) for _ in range(workers)
                 }
-                for position, future in futures.items():
-                    calls[position] = future.result()
+                while running:
+                    # In short waits: on Windows, Ctrl-C does not end a long one.
+                    ended, running = wait_futures(running, 0.2, return_when=FIRST_EXCEPTION)
+                    for future in ended:
+                        future.result()
+            except BaseException:  # Ctrl-C too: nobody reads the answers still to come
+                stop.set()
+                raise
+            finally:
+                pool.shutdown(wait=False, cancel_futures=True)
         else:
             for position in single:
                 calls[position] = one(position)
-                if stop_on_error.is_set():
+                if stop.is_set():
                     break
 
         def together(chunk: Sequence[int]) -> Exception | None:
@@ -1430,6 +1484,8 @@ class Engine:
                 return exc
             report(None)
             elapsed = (time.perf_counter() - started) * 1000.0
+            if self.cache is not None:
+                self.cache.missed(sum(keys[position] is not None for position in chunk))
             for position, result in zip(chunk, results, strict=True):
                 calls[position] = completed(result, elapsed, int(position == chunk[0]))
                 key, kept = keys[position], reusable(position, calls[position])
@@ -1438,7 +1494,7 @@ class Engine:
             return None
 
         waiting = list(shared)
-        while waiting and not stop_on_error.is_set():
+        while waiting and not stop.is_set():
             skip = self._skip_reason(provider, cascade_started, deadline_ms)
             if skip:
                 for position in waiting:
@@ -1475,7 +1531,7 @@ class Engine:
             probes = random.Random(0).sample(waiting, min(PROBES, len(waiting)))
             for position in probes:
                 calls[position] = one(position)
-                if stop_on_error.is_set():
+                if stop.is_set():
                     return calls
             last = calls[probes[-1]].error
             asked = set(probes)
@@ -1496,7 +1552,7 @@ class Engine:
             for position in chunk:
                 if position not in asked:
                     calls[position] = one(position, blame=not alive)
-                    if stop_on_error.is_set():
+                    if stop.is_set():
                         return calls
             done = set(chunk)
             waiting = [p for p in waiting if p not in done]

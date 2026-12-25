@@ -8,6 +8,7 @@ import time
 from collections.abc import Mapping, Sequence
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutureTimeoutError
+from dataclasses import dataclass
 from typing import Any
 
 from .._hub import is_out_of_memory, release_memory
@@ -22,6 +23,13 @@ __all__ = ["Batched"]
 logger = get_logger("providers.batched")
 
 _STOP = object()
+
+
+@dataclass(eq=False)
+class _Waiting:
+    state: Any
+    questions: Any
+    future: Future[ProviderResult]
 
 
 class Batched(DecisionProvider):
@@ -82,6 +90,7 @@ class Batched(DecisionProvider):
         self.plane = provider.plane  # type: ignore[misc]
         self.kinds = provider.kinds  # type: ignore[misc]
         self.calibrated = provider.calibrated  # type: ignore[misc]
+        self.remote = provider.remote
         self.max_batch = max_batch
         self.max_wait_ms = max_wait_ms
         self.timeout_s = timeout_s
@@ -120,11 +129,12 @@ class Batched(DecisionProvider):
 
     def answer(self, state: State, questions: Mapping[str, Question]) -> ProviderResult:
         future: Future[ProviderResult] = Future()
+        call = _Waiting(state, questions, future)
         with self._lock:
             if self._closed:
                 raise RuntimeError(f"{self.name} is closed")
             self._start()
-            self._queue.put((state, questions, future))
+            self._queue.put(call)
         left = remaining_s()
         wait = self.timeout_s if left is None else min(self.timeout_s, max(left, 0.0))
         try:
@@ -132,7 +142,8 @@ class Batched(DecisionProvider):
         except FutureTimeoutError as exc:
             if future.done():
                 return future.result()  # it just finished, or the model raised its own timeout
-            future.cancel()  # skip queued work whose caller has gone away
+            if future.cancel():  # skip queued work whose caller has gone away
+                call.state = call.questions = None  # behind a model that hangs, it stays queued
             if wait < self.timeout_s:
                 raise DeadlineExceededError(
                     f"{self.name} had not answered by the deadline"
@@ -196,7 +207,7 @@ class Batched(DecisionProvider):
             if first is _STOP:
                 break
             pending, stopping = self._collect(first)
-            live = [p for p in pending if p[2].set_running_or_notify_cancel()]
+            live = [p for p in pending if p.future.set_running_or_notify_cancel()]
             if not live:
                 continue
             try:
@@ -205,29 +216,29 @@ class Batched(DecisionProvider):
                 else:
                     self._together(live)
             except BaseException as exc:  # the worker must never die with callers waiting
-                for _, _, future in live:
-                    if not future.done():
-                        future.set_exception(exc)
+                for call in live:
+                    if not call.future.done():
+                        call.future.set_exception(exc)
                 if not isinstance(exc, Exception):
                     raise
 
-    def _one_by_one(self, live: Sequence[Any]) -> None:
-        for state, questions, future in live:
+    def _one_by_one(self, live: Sequence[_Waiting]) -> None:
+        for call in live:
             try:
-                future.set_result(self.inner.answer(state, questions))
+                call.future.set_result(self.inner.answer(call.state, call.questions))
             except Exception as exc:
                 out_of_memory = is_out_of_memory(exc)
                 if out_of_memory:
                     exc.__traceback__ = None  # it holds the call's tensors
-                future.set_exception(exc)
+                call.future.set_exception(exc)
             else:
                 continue
             if out_of_memory:
                 release_memory()
 
-    def _together(self, live: Sequence[Any]) -> None:
+    def _together(self, live: Sequence[_Waiting]) -> None:
         try:
-            results = self.inner.answer_batch([(s, q) for s, q, _ in live])
+            results = self.inner.answer_batch([(call.state, call.questions) for call in live])
             if len(results) != len(live):
                 raise RuntimeError(
                     f"{self.name}.answer_batch returned {len(results)} results "
@@ -242,8 +253,8 @@ class Batched(DecisionProvider):
             )
             failed_for_memory = is_out_of_memory(exc)
         else:
-            for (_, _, future), result in zip(live, results, strict=True):
-                future.set_result(result)
+            for call, result in zip(live, results, strict=True):
+                call.future.set_result(result)
             self.batches_run += 1
             self.calls_batched += len(live)
             return
@@ -258,8 +269,8 @@ class Batched(DecisionProvider):
                 item = self._queue.get_nowait()
             except queue.Empty:
                 return
-            if item is not _STOP and item[2].set_running_or_notify_cancel():
-                item[2].set_exception(error)
+            if item is not _STOP and item.future.set_running_or_notify_cancel():
+                item.future.set_exception(error)
 
     def stop(self, timeout_s: float | None = 10.0) -> None:
         """Finish the batch in progress, fail queued calls and end the worker thread.
