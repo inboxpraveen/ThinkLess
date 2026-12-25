@@ -32,7 +32,16 @@ from pathlib import Path
 from typing import Any
 
 from ..logs import get_logger
-from .apis import APIS, CHAT, LOCAL_RESPONSE, MEDIA, RESPONSES, Api, completed_output
+from .apis import (
+    APIS,
+    CHAT,
+    LOCAL_RESPONSE,
+    MEDIA,
+    RESPONSES,
+    Api,
+    completed_output,
+    provider_failed,
+)
 from .calls import CallLog, DailyLog, encode_line, loggable
 from .gate import binomial_upper_bound
 from .learn import (
@@ -45,7 +54,7 @@ from .learn import (
     save_plan,
 )
 from .redact import redacted
-from .sites import base_key, call_lines, covers, may_cover, variable_text
+from .sites import base_key, call_lines, covers, may_cover, ready, variable_text
 from .student import SiteModel
 from .wire import Call, agrees
 
@@ -204,6 +213,7 @@ class Habits:
         self.record_local_calls = record_local_calls
         self.min_learn_interval_s = min_learn_interval_s
         self._last_learn: float | None = None
+        self._outdated = False
         self._rng = random.Random(seed)
         self._log = CallLog(self.directory / "calls", retention_days=retention_days)
         self._chain_log = DailyLog(
@@ -286,7 +296,7 @@ class Habits:
         limits = (plan or {}).get("traffic_percent", {})
         for entry in (plan or {}).get("sites", {}).values():
             by_base.setdefault(entry["base"], []).append(
-                {**entry, "traffic_percent": limits.get(entry["id"], 100)}
+                {**ready(entry), "traffic_percent": limits.get(entry["id"], 100)}
             )
         # Students are loaded here, with the plan, so a request never waits on
         # a file read; one already loaded is kept, since a stem names a single
@@ -300,6 +310,10 @@ class Habits:
             if stem and entry.get("status") in SCORED and stem not in models:
                 models[stem] = loaded[stem] if stem in loaded else self._load_model(str(stem))
         with self._lock:
+            self._outdated = any(
+                entry.get("status") in SCORED and "order" not in (entry.get("seen") or {})
+                for entry in (plan or {}).get("sites", {}).values()
+            )
             self._plan = plan
             self._plan_signature = signature
             self._models = models
@@ -369,8 +383,8 @@ class Habits:
         ids = {line_id for line_id, _, _ in lines}
         best: dict[str, Any] | None = None
         for entry in candidates:
-            template = set(entry["template"])
-            if template <= ids and (best is None or len(template) > len(best["template"])):
+            template = entry["lines"].keys()
+            if template <= ids and (best is None or len(template) > len(best["lines"])):
                 best = entry
         return best, lines
 
@@ -413,7 +427,7 @@ class Habits:
         model = self._model(entry)
         if model is None:
             return ticket
-        text = variable_text(call, frozenset(entry["template"]), lines)
+        text = variable_text(call, entry["lines"], lines)
         if not covers(entry, call, text, lines):
             return ticket  # Unlike anything the student learned from: ask, and learn.
         fields, score = model.predict(text)
@@ -459,7 +473,8 @@ class Habits:
     def finish(self, ticket: Ticket, response: Any, *, status_code: int = 200) -> None:
         """Record what the LLM answered for a forwarded call."""
         latency_ms = (time.perf_counter() - ticket.started) * 1000
-        if status_code != 200 or (ticket.call.stream and response is None):
+        unfinished = ticket.call.stream and response is None
+        if status_code != 200 or unfinished or provider_failed(response):
             with self._lock:
                 self.counts["passthrough"] += 1
             return
@@ -672,7 +687,10 @@ class Habits:
         if self.learn_every is None or self.mode in ("off", "record"):
             return
         with self._lock:
-            if self._since_learn < self.learn_every:
+            # An earlier version did not write down how a site's prompt is put together.
+            # The log knows, and until it is read a reordered prompt goes unnoticed.
+            upgrade = self._outdated and self._last_learn is None
+            if self._since_learn < self.learn_every and not upgrade:
                 return
             if self._learning is not None and self._learning.is_alive():
                 return

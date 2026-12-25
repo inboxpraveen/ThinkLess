@@ -24,7 +24,7 @@ import json
 import math
 import re
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -59,6 +59,9 @@ USER_TEMPLATE_SHARE = 0.8
 """The share for other lines. Higher, because inputs repeat too: a retrieved passage or a
 dataset's boilerplate can recur in many calls without being part of the prompt template."""
 INSTRUCTION_ROLES = ("system", "developer")
+ORDER_SHARE = 0.1
+"""Two lines may follow each other in a call when they do in this share of a site's calls.
+With fewer, the agreement measured over all of them would say little about such a call."""
 MIN_TEMPLATE_CALLS = 3
 MAX_OPENINGS = 200
 """Past this many ways to begin, a site's changing instruction lines count as free text."""
@@ -82,14 +85,15 @@ def call_lines(call: Call) -> list[tuple[str, str, str]]:
     for message in call.messages:
         for raw in message.text.splitlines():
             text = raw.strip()
-            if len(text) < 2:
+            # A lone bracket or dash says nothing. A lone "Y" or "3" can be the instruction.
+            if not text or (len(text) == 1 and not text.isalnum()):
                 continue
             lines.append((fingerprint([message.role, text], 16), message.role, text))
     return lines
 
 
 def variable_text(
-    call: Call, template: frozenset[str], lines: Sequence[tuple[str, str, str]] | None = None
+    call: Call, template: Collection[str], lines: Sequence[tuple[str, str, str]] | None = None
 ) -> str:
     """The input part of a call: every line that is not part of its site's template.
 
@@ -103,6 +107,61 @@ def variable_text(
     return "\n".join(parts)
 
 
+Pair = tuple[int | str, int | str]
+
+
+def _order(lines: Iterable[tuple[str, str, str]], template: Mapping[str, int]) -> set[Pair]:
+    """How a call is put together: which template lines follow each other, and where text
+    that is not in the template stands between them.
+
+    A template line is given by its number and other text by its role, however
+    many lines it has; the start and the end of the call are empty strings.
+    Pairs without a template line are left out, as they say nothing about the
+    prompt. The same lines in another order, a line that is there twice and an
+    instruction where no input ever stood all make a pair that is new.
+    """
+    pairs: set[Pair] = set()
+    before: int | str = ""
+    for line_id, role, _ in lines:
+        item = template.get(line_id, role)
+        if isinstance(item, int) or isinstance(before, int):
+            pairs.add((before, item))
+        before = item
+    if isinstance(before, int):
+        pairs.add((before, ""))
+    return pairs
+
+
+def _usual_order(
+    counts: Mapping[Pair, int], orders: Sequence[set[Pair]]
+) -> list[list[int | str]] | None:
+    """The pairs a call may have, or ``None`` for a prompt whose lines keep changing places.
+
+    A prompt that shuffles its examples has a new order in most calls. The
+    student was measured on those, so a new order there says nothing.
+    """
+    least = max(MIN_TEMPLATE_CALLS, ORDER_SHARE * len(orders))
+    usual = {pair for pair, count in counts.items() if count >= least}
+    if 2 * sum(pairs <= usual for pairs in orders) < len(orders):
+        return None
+    return [list(pair) for pair in sorted(usual, key=str)]
+
+
+def _numbered(template: Iterable[str]) -> dict[str, int]:
+    return {line_id: number for number, line_id in enumerate(sorted(template))}
+
+
+def ready(entry: Mapping[str, Any]) -> dict[str, Any]:
+    """A site of the plan with what every call is compared with worked out once."""
+    seen = entry.get("seen")
+    order = seen.get("order") if isinstance(seen, Mapping) else None
+    return {
+        **entry,
+        "lines": _numbered(entry["template"]),
+        "order": None if order is None else frozenset((a, b) for a, b in order),
+    }
+
+
 _DIGITS = re.compile(r"\d+")
 
 
@@ -112,7 +171,7 @@ def _opening(text: str) -> str:
 
 
 def _changing_instructions(
-    lines: Iterable[tuple[str, str, str]], template: frozenset[str] | set[str]
+    lines: Iterable[tuple[str, str, str]], template: Collection[str]
 ) -> list[str]:
     return [
         _opening(text)
@@ -159,14 +218,23 @@ def covers(
 
     A student was measured on the calls it learned from, and says nothing about
     others. A call goes to the model when it sets options the site's calls did
-    not have, brings an instruction of a new kind, is a longer conversation, or
-    is much longer than any call seen, in particular when it is too long to be
-    read in full.
+    not have, puts the lines of the prompt in another order or adds text where
+    they had none, brings an instruction of a new kind, is a longer
+    conversation, or is much longer than any call seen, in particular when it is
+    too long to be read in full.
+
+    ``entry`` is a site of the plan, best passed through :func:`ready` first.
     """
-    template = frozenset(entry["template"])
+    if "lines" not in entry:
+        entry = ready(entry)
+    template: Mapping[str, int] = entry["lines"]
     if not identified(call, template):
         return False
-    changing = _changing_instructions(call_lines(call) if lines is None else lines, template)
+    if lines is None:
+        lines = call_lines(call)
+    if entry["order"] is not None and not _order(lines, template) <= entry["order"]:
+        return False
+    changing = _changing_instructions(lines, template)
     seen = entry.get("seen")
     if not isinstance(seen, Mapping):  # a plan from before 0.10: the next learning run adds it
         return not call.settings and not changing
@@ -436,9 +504,15 @@ class SiteProfile:
         calls = [o.call for o in self.answered]
         settings = Counter(call.settings for call in calls)
         openings: Counter[str] = Counter()
+        orders: list[set[Pair]] = []
+        order: Counter[Pair] = Counter()
+        numbered = _numbered(self.template)
         changing = []
         for call in calls:
-            own = _changing_instructions(call_lines(call), self.template)
+            lines = call_lines(call)
+            orders.append(_order(lines, numbered))
+            order.update(orders[-1])
+            own = _changing_instructions(lines, self.template)
             changing.append(own)
             openings.update(set(own))
         alone = sum(any(openings[line] == 1 for line in own) for own in changing)
@@ -450,6 +524,7 @@ class SiteProfile:
             "size": max((_size(call) for call in calls), default=0),
             "instructions": max((len(own) for own in changing), default=0),
             "openings": None if free else sorted(openings),
+            "order": _usual_order(order, orders),
         }
 
     def unanswerable(self) -> str:

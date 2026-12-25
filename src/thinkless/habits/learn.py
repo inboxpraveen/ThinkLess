@@ -406,6 +406,16 @@ def _keep_response(entry: dict[str, Any], before: Mapping[str, Any]) -> None:
     }
 
 
+def _keep_seen(entry: dict[str, Any], before: Mapping[str, Any]) -> None:
+    """The calls a kept student learned from, which need not be those in the log now.
+
+    A plan from before 0.11 does not say in what order a prompt's lines come,
+    and takes that from the log.
+    """
+    if before.get("seen"):
+        entry["seen"] = {"order": entry["seen"]["order"], **before["seen"]}
+
+
 def _serving(entry: Mapping[str, Any]) -> bool:
     """Whether a plan entry is an active site with a student on disk."""
     return (
@@ -549,11 +559,10 @@ def _confirm(
             outcomes.append(agreement)
     needed = confirmation_size(options)
     kept = ["student", "threshold", "evidence", "probation_since", "trained_on", "learned_at"]
-    if before.get("seen"):  # it describes the calls this student learned from
-        kept.append("seen")
     if len(outcomes) < needed:
         for key in kept:
             entry[key] = before.get(key)
+        _keep_seen(entry, before)
         _keep_response(entry, before)
         entry["status"] = "probation"
         entry["reason"] = (
@@ -569,6 +578,7 @@ def _confirm(
         return False
     for key in kept:
         entry[key] = before.get(key)
+    _keep_seen(entry, before)
     _keep_response(entry, before)
     entry["evidence"] = {**dict(before.get("evidence") or {}), "confirmation": confirmation}
     entry["status"] = "active"
@@ -675,7 +685,7 @@ def learn_sites(
             waiting = entry.get("reason")
             for key in ("status", "threshold", "student", "evidence", "activated_at"):
                 entry[key] = before.get(key)
-            entry["seen"] = before.get("seen") or entry["seen"]
+            _keep_seen(entry, before)
             _keep_response(entry, before)
             entry["reason"] = before.get("reason")
             entry["candidate"] = waiting
