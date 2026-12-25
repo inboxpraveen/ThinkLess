@@ -141,6 +141,91 @@ def test_a_failed_round_does_not_end_a_suspension(
     assert (entry["status"], entry["suspended_at"]) == ("suspended", stamp)
 
 
+# ---------------------------------------------------------- audits that add up
+
+
+def _serving(directory: Path) -> Habits:
+    """A site that answers, with every confident answer checked."""
+    _record(directory)
+    assert _site(learn(directory, options=NOW))["status"] == "active"
+    return _worker(directory)
+
+
+def _worker(directory: Path) -> Habits:
+    return Habits(directory, learn_every=None, confirm_calls=0, audit=1.0, seed=0)
+
+
+def _calls(habits: Habits, count: int, *, changed: bool, seed: int = 21) -> None:
+    llm = FakeLLM()
+    llm.flipped = changed
+    rng = random.Random(seed)
+    with client_for(habits, llm) as client:
+        for _ in range(count):
+            body = request_body(ticket(rng)[0])
+            client.post("/chat/completions", json=body, headers={"x-thinkless-site": "Route"})
+
+
+def test_workers_that_restart_often_still_suspend_a_site(tmp_path: Path) -> None:
+    _serving(tmp_path).close()
+    for seed in range(4):  # no process makes the 20 audits a suspension takes
+        worker = _worker(tmp_path)
+        _calls(worker, 8, changed=True, seed=seed)
+        worker.close()
+    assert _site(load_plan(tmp_path))["status"] == "suspended"
+
+
+def test_a_newer_student_does_not_wipe_out_the_audits(tmp_path: Path) -> None:
+    habits = _serving(tmp_path)
+    first = _site(habits.plan)
+    for _ in range(10):
+        habits._record_audit(first["id"], False, first["student"])
+    second = _site(habits.learn())
+    assert second["status"] == "active"
+    assert second["student"] != first["student"]
+    assert second["serving_since"] == first["serving_since"]
+    for _ in range(10):
+        habits._record_audit(first["id"], False, second["student"])
+    assert _site(load_plan(tmp_path))["status"] == "suspended"
+    habits.close()
+
+
+def test_learning_counts_the_audits_of_every_worker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    habits = _serving(tmp_path)
+    monkeypatch.setattr(Habits, "_record_audit", lambda *_: None)  # each worker saw too few
+    _calls(habits, 40, changed=True)
+    entry = _site(habits.learn())
+    assert entry["status"] == "suspended"
+    assert entry["reason"].startswith("audits fell below the target")
+    assert "serving_since" not in entry
+    events = (tmp_path / "events.jsonl").read_text(encoding="utf-8")
+    assert json.loads(events.splitlines()[-1])["event"] == "suspended"
+    # It has to pass on calls from after the suspension, and these came before.
+    assert _site(habits.learn())["status"] == "suspended"
+    habits.close()
+
+
+def test_audits_from_before_a_site_came_back_do_not_count(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    habits = _serving(tmp_path)
+    with monkeypatch.context() as patch:
+        patch.setattr(Habits, "_record_audit", lambda *_: None)
+        _calls(habits, 40, changed=True)
+    habits.close()
+    plan = load_plan(tmp_path)
+    assert plan is not None
+    for entry in plan["sites"].values():
+        entry["serving_since"] = "2099-01-01T00:00:00+00:00"
+    save_plan(plan, tmp_path)
+    worker = _worker(tmp_path)
+    worker.refresh()
+    assert not any(worker._audits.values())
+    assert _site(worker.learn())["status"] == "active"
+    worker.close()
+
+
 # ------------------------------------------------------------- probation that ends
 
 

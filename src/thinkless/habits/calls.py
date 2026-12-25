@@ -307,6 +307,31 @@ class DailyLog:
 class CallLog(DailyLog):
     """The record of every call, in the format :func:`read_calls` reads."""
 
+    RECALL_BYTES = 16 * 1024 * 1024
+
+    def audits(self, since: Mapping[str, str], most: int) -> dict[str, list[bool]]:
+        """The last audits of each site after its time in ``since``, oldest first.
+
+        From the newest ``RECALL_BYTES`` of the log, whichever process wrote them,
+        so that a process that just started does not wait for them.
+        """
+        found: dict[str, list[tuple[str, bool]]] = {site: [] for site in since}
+        room = self.RECALL_BYTES
+        for path, size in self._files():
+            if room <= 0:
+                break
+            with contextlib.suppress(OSError):  # deleted by another process since
+                for record in _audit_records(path, room):
+                    site, ts, agreed = (record.get(key) for key in ("site", "ts", "agreed"))
+                    if not isinstance(site, str) or not isinstance(agreed, bool):
+                        continue
+                    if site in since and str(ts) > since[site]:
+                        found[site].append((str(ts), agreed))
+            room -= size
+        return {
+            site: [agreed for _, agreed in sorted(rows)][-most:] for site, rows in found.items()
+        }
+
     def write(
         self,
         request: Mapping[str, Any] | None,
@@ -336,6 +361,19 @@ class CallLog(DailyLog):
             "agreed": agreed,
         }
         self.append(record)
+
+
+def _audit_records(path: Path, most: int) -> Iterator[Mapping[str, Any]]:
+    """The audits in the last ``most`` bytes of a call log."""
+    with path.open("rb") as handle:
+        handle.seek(max(0, handle.seek(0, os.SEEK_END) - most))
+        data = handle.read()
+    at = -1
+    while (at := data.find(b'"answered_by": "audit"', at + 1)) >= 0:
+        start, end = data.rfind(b"\n", 0, at) + 1, data.find(b"\n", at)
+        record = _loads(data[start : end if end >= 0 else None].decode("utf-8", "replace"))
+        if isinstance(record, dict) and record.get("answered_by") == "audit":
+            yield record
 
 
 def _loads(line: str) -> Any:

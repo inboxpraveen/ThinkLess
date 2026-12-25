@@ -43,7 +43,7 @@ from .apis import (
     provider_failed,
 )
 from .calls import CallLog, DailyLog, encode_line, loggable
-from .gate import binomial_upper_bound
+from .gate import AUDIT_WINDOW, audits_fail
 from .learn import (
     LearningCancelledError,
     LearningInProgressError,
@@ -52,6 +52,7 @@ from .learn import (
     load_plan,
     plan_lock,
     save_plan,
+    suspension_reason,
 )
 from .redact import redacted
 from .sites import base_key, call_lines, covers, may_cover, ready, variable_text
@@ -63,8 +64,6 @@ __all__ = ["MODES", "Habits", "Ticket", "default_habits"]
 logger = get_logger("habits")
 
 MODES = ("auto", "shadow", "record", "off")  # from the boldest to the most careful
-AUDIT_WINDOW = 200
-MIN_AUDITS = 20
 PLAN_CHECK_S = 2.0
 # A background run waits at least this many times as long as the last one took,
 # so learning uses at most about a tenth of one core however large the log is.
@@ -237,7 +236,8 @@ class Habits:
         self._audits: dict[str, deque[bool]] = {}
         self._suspended: dict[str, str] = {}
         self._suspended_student: dict[str, Any] = {}
-        self._serving: dict[str, Any] = {}
+        self._serving: dict[str, Any] = {}  # the student each site has
+        self._earned: dict[str, Any] = {}  # and since when the site is active
         self._chains: OrderedDict[str, _Chain] = OrderedDict()  # by response id, oldest first
         self._chain_bytes = 0
         self._since_learn = 0
@@ -315,6 +315,7 @@ class Habits:
             stem = entry.get("student")
             if stem and entry.get("status") in SCORED and stem not in models:
                 models[stem] = loaded[stem] if stem in loaded else self._load_model(str(stem))
+        recalled = {} if self._plan_loaded else self._recall_audits(plan)
         with self._lock:
             self._outdated = any(
                 entry.get("status") in SCORED and "order" not in (entry.get("seen") or {})
@@ -327,14 +328,18 @@ class Habits:
             sites = (plan or {}).get("sites", {})
             for site_id in self._serving.keys() - sites.keys():
                 self._serving.pop(site_id)
+                self._earned.pop(site_id, None)
                 self._audits.pop(site_id, None)
                 self._suspended.pop(site_id, None)
                 self._suspended_student.pop(site_id, None)
             for entry in sites.values():
-                # Audits measure one student; a new one starts a new window.
-                if self._serving.get(entry["id"]) != entry.get("student"):
+                # Audits count from when the site earned its place. A newer student
+                # learned from much the same calls, so it has what they showed to
+                # live down. Otherwise a site that learns often is never judged.
+                self._serving[entry["id"]] = entry.get("student")
+                if self._earned.get(entry["id"]) != entry.get("serving_since"):
                     self._audits.pop(entry["id"], None)
-                    self._serving[entry["id"]] = entry.get("student")
+                    self._earned[entry["id"]] = entry.get("serving_since")
                 # Another process retrained a site this one suspended: the new
                 # student passed its own gate, so the old suspension is over.
                 if (
@@ -344,6 +349,27 @@ class Habits:
                 ):
                     self._suspended.pop(entry["id"], None)
                     self._suspended_student.pop(entry["id"], None)
+            for site_id, audits in recalled.items():
+                self._audits[site_id] = deque(audits, maxlen=AUDIT_WINDOW)
+
+    def _recall_audits(self, plan: Mapping[str, Any] | None) -> dict[str, list[bool]]:
+        """The audits from before this process started, for the sites that serve.
+
+        Workers that are replaced every few hundred calls would otherwise never
+        make enough of them to switch a site off.
+        """
+        if self.mode != "auto":
+            return {}
+        since = {
+            str(entry["id"]): str(entry.get("serving_since") or entry.get("activated_at") or "")
+            for entry in (plan or {}).get("sites", {}).values()
+            if entry.get("status") == "active"
+        }
+        try:
+            return self._log.audits(since, AUDIT_WINDOW) if since else {}
+        except Exception as exc:
+            self._complain("read the audits of earlier processes", exc)
+            return {}
 
     def _load_model(self, stem: str) -> SiteModel | None:
         try:
@@ -624,10 +650,10 @@ class Habits:
             window = self._audits.setdefault(site_id, deque(maxlen=AUDIT_WINDOW))
             window.append(agreed)
             n, k = len(window), sum(window)
-            if n < MIN_AUDITS or site_id in self._suspended:
+            if site_id in self._suspended:
                 return
-            upper = binomial_upper_bound(k, n, self.options.confidence)
-            if upper >= self.options.target:
+            upper = audits_fail(list(window), self.options.target, self.options.confidence)
+            if upper is None:
                 return
             # In memory first, under the lock: from here on the site goes to the LLM.
             stamp = _now()
@@ -668,10 +694,7 @@ class Habits:
                     if entry.get("student") == student and entry.get("status") == "active":
                         entry["status"] = "suspended"
                         entry["suspended_at"] = stamp
-                        entry["reason"] = (
-                            f"audits fell below the target: {agreed} of {audits} "
-                            "agreed with the LLM"
-                        )
+                        entry["reason"] = suspension_reason(audits, agreed)
                         save_plan(plan, self.directory)
         except Exception as exc:
             # This process keeps the site suspended in memory. Other workers
@@ -775,6 +798,9 @@ class Habits:
                         "evidence": entry.get("evidence"),
                     }
                 )
+            if entry.get("status") == "suspended" and was == "active" and "failed_audits" in entry:
+                logger.warning("suspended site %s: %s", site_id, entry.get("reason"))
+                self._event({"event": "suspended", "site": site_id, **entry["failed_audits"]})
         self._refresh_plan(force=True)
         return plan
 
