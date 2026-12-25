@@ -10,15 +10,17 @@ This page is for readers who want to check the method before trusting it, and fo
 
 A student goes through three checks.
 
-1. **The gate, on past calls.** Each learning round tests a new student. Candidate thresholds are tested in a fixed sequence on cross-fitted calls (each call scored by a student that never saw it), and the round keeps the least selective threshold at which the one-sided Clopper-Pearson lower bound on agreement stays at or above the target. Within one round, the chance of passing a threshold whose true agreement is below 97% is at most 5%.
-2. **Probation, on new calls.** Rounds repeat, so a marginal student could pass one by luck. Passing the gate therefore only starts a probation. The student answers new calls in shadow while the LLM keeps answering them, and the next round tests it once on the first 394 of those calls (at the default settings). The number is fixed in advance, and those calls were never used before.
+1. **The gate, on past calls.** Each learning round tests a new student. Candidate thresholds are tested in a fixed sequence on cross-fitted calls (each call scored by a student that never saw its input), and the round keeps the least selective threshold at which the one-sided Clopper-Pearson lower bound on agreement stays at or above the target. Within one round, the chance of passing a threshold whose true agreement is below 97% is at most 5%.
+
+   A message that comes back says nothing new about messages it has not seen. Calls with the same input are therefore kept together, in training or in testing, and a threshold has to pass twice: with each different input counted once, and with every call counted. Two inputs are the same when they differ only in capitals, spacing or punctuation.
+2. **Probation, on new calls.** Rounds repeat, so a marginal student could pass one by luck. Passing the gate therefore only starts a probation. The student answers new calls in shadow while the LLM keeps answering them, and the next round tests it once on the first 394 different inputs among those calls (at the default settings). The number is fixed in advance, and those calls were never used before. A site whose inputs keep repeating is tested on fewer, after four times as many calls, but never on fewer than 99.
 
    If the LLM refuses or returns something unusable where the student would have answered, that counts as a disagreement, here and in live audits. Failed requests and interrupted streams are left out, since there is nothing to compare.
 3. **Audits, for as long as it serves.** A random share of live answers is compared with the LLM, and the site is suspended when the upper bound on agreement falls below the target. This catches a student whose traffic has changed, and one that should not have passed.
 
-   A newer student that replaces a serving one passes only the gate, without a second probation, because the site has already shown that it can be learned. Its audit window starts again.
+   A newer student that replaces a serving one passes only the gate, without a second probation, because the site has already shown that it can be learned. It inherits the audits so far, and so does a worker that just started, so neither frequent learning nor frequent restarts keep a site from being judged. Each worker judges the audits it knows of, and each learning round those of all workers together. The count starts again when a suspended site comes back.
 
-`confirm_calls` sets the size of the probation test; `confirm_calls=0` skips probation, for decisions where a single gate is enough. Raising the agreement target or confidence level during learning requires sites to qualify again under the new settings. Use the same settings on all workers that learn or audit the plan.
+`confirm_calls` sets the size of the probation test. Fewer than 99 could not show 97% even if all agreed, so a smaller number counts as 99. `confirm_calls=0` skips probation, for decisions where a single gate is enough. Raising the agreement target or confidence level during learning requires sites to qualify again under the new settings. Use the same settings on all workers that learn or audit the plan.
 
 What that covers, and what it does not:
 
@@ -26,6 +28,7 @@ What that covers, and what it does not:
 - **It holds for traffic like the traffic it was measured on.** When your inputs change, audits notice and the site is suspended; the bound itself says nothing about inputs it has never seen.
 - **It is measured on students trained on four fifths of the calls.** The student that serves is trained on all of them, which usually makes it slightly better than the measurement.
 - **The whole answer counts.** A call with three fields agrees only when all three match.
+- **It is an average, and a rare answer hardly moves it.** If your LLM marks 1 message in 200 as urgent for a reason the text does not show, a student can miss every one of them and still agree 99.5% of the time. Give a rare answer that matters a question of its own, or leave it to your LLM.
 
 The target and confidence are settings: `Habits(target=0.99, confidence=0.99)`, or `thinkless habits learn --target 0.99 --confidence 0.99`. A stricter target needs more calls before a site is switched on.
 
@@ -36,7 +39,8 @@ A site can be active and a call can still be forwarded. The tests above say some
 - the student is less sure than the site's threshold;
 - the call is one of the 5% picked for an audit, or falls outside the share set with `habits traffic`;
 - it sets a request option the site has not seen, such as a stop sequence, a very small token limit, or an option ThinkLess doesn't know. Options that can't change what a decision looks like, such as `temperature` or `seed`, don't count;
-- its prompt has an instruction the site has not seen, or more messages than any call it learned from;
+- its prompt has an instruction the site has not seen, its usual lines in another order, or more messages than any call it learned from;
+- a tool it reports on failed, and the site has not seen that;
 - it is more than about twice as long as the longest call it learned from;
 - the student knows hardly any of the words in it.
 
@@ -69,7 +73,7 @@ thinkless habits replay logs/ --train-fraction 0.6 --price my-model=1,4 --json
 
 Replay trains once on the first half by default. It discovers sites and chooses thresholds on that part alone, using the usual per-site training limits. When every call has a readable timestamp it sorts by time. Otherwise it uses input order, with files sorted by name within each directory. Put earlier logs first. Keep repeated exports out of the sample.
 
-On the remaining calls each qualifying student enters probation. The first 394 confident predictions at default settings must pass before the next eligible call can be local. A failed probation stays failed for this run. Audits use the normal 5% sample with a fixed seed and can suspend a site. Unmatched calls, probation, audits and fallbacks stay in the evaluation denominator. A single snapshot can yield zero savings even when periodic retraining would eventually activate a site.
+On the remaining calls each qualifying student enters probation. The first 394 different inputs it is confident on, at default settings, must pass before the next eligible call can be local. A failed probation stays failed for this run. Audits use the normal 5% sample with a fixed seed and can suspend a site. Unmatched calls, probation, audits and fallbacks stay in the evaluation denominator. A single snapshot can yield zero savings even when periodic retraining would eventually activate a site.
 
 Agreement compares local answers to the recorded LLM. Check accuracy on human labels separately. Savings sum the original LLM cost of those local answers only, excluding local compute. A missing price on any such answer makes savings unavailable. Token rates are USD per million input and output tokens and require recorded usage. The JSON report includes site ids and counts, without prompts or answers. Replay reads the sample into memory and uses a temporary directory for its plan and models. It makes no network calls and leaves the live plan alone.
 

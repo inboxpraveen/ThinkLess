@@ -12,6 +12,7 @@ You are thinking about letting a small model answer questions a large one answer
 |---|---|
 | **It gives a wrong answer** | It can. Habits answers only where its answers have matched your LLM's at least 97% of the time, as a 95% lower bound, so up to about 3 in 100 of those may differ. An Engine accepts only answers above a threshold you choose |
 | **My LLM is wrong and it copies the mistake** | Yes, Habits does that. It is measured against your LLM. To check correctness, compare a sample with labels made by a person |
+| **It misses the rare case that matters** | It can. A student may agree 99% of the time and miss every one of your few urgent messages, if their text does not give them away. Ask about a rare case that matters [on its own](habits-details.md#the-tests), or leave it to your LLM |
 | **My traffic changes** | A message unlike the ones Habits learned from goes to your LLM. So does a random 5% of the others, and when those stop matching, the question goes back to your LLM. With an Engine, `thinkless trace drift` compares two periods and can fail a nightly job |
 | **It breaks** | Habits sends your request to your LLM as you wrote it. An Engine asks the next rule, model or LLM in its list, and tells you when none of them could answer |
 | **It is slow or my provider hangs** | An Engine has [deadlines and a circuit breaker](guides/production.md#limits). With Habits, your LLM client's own timeout applies, as it does today |

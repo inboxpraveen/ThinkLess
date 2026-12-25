@@ -56,7 +56,7 @@ A sink is any object with optional `on_start(span)`, `on_end(span)`, `flush()` a
 
 With `capture_content=True` (the default, `THINKLESS_CAPTURE_CONTENT`), traces include the run input, decision states, prompts, completions, extracted values and tool arguments and results. That is what makes a trace useful for debugging, and also what makes it sensitive.
 
-With `capture_content=False`, those fields are replaced by `[redacted]`, while structure, timings, labels, confidences and token counts are kept. Choice labels and yes/no values come from your question definitions, not from user input, so they are always recorded; extracted field values are treated as user content.
+With `capture_content=False`, those fields are replaced by `[redacted]`, while structure, timings, labels, confidences and token counts are kept. Choice labels and yes/no values come from your question definitions, not from user input, so they are always recorded; extracted field values, and what an `engine.rule` returned, are treated as user content.
 
 `OTelSink` drops content attributes by default even when the tracer captures them, because telemetry backends are often shared more widely than local audit files. Pass `include_content=True` to export them.
 

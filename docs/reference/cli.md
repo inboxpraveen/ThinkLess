@@ -17,7 +17,7 @@ The commands most people start with:
 
 Every command has `--help`. The reasoning model is chosen with `--llm backend[:model]` (for example `openrouter:qwen/qwen3.7-flash`) and its reasoning with `--reasoning default|off|minimal|low|medium|high`; see [LLM backends](../guides/llm-backends.md#spec-strings).
 
-Every command reads `./.env` first. Variables already set in the environment win, and values are never printed.
+Every command reads `./.env` first, in UTF-8 or as Windows editors save it. Variables already set in the environment win, and values are never printed.
 
 ## `thinkless doctor`
 
@@ -99,7 +99,7 @@ Sweeps thresholds for one question and provider on labeled JSON Lines and recomm
 | `trace show FILE [--trace ID]` | One trace as a tree with its summary; the newest in the file by default |
 | `trace view [PATHS...] [--out FILE] [--no-open]` | Write the self-contained HTML viewer |
 | `trace export PATHS... --out FILE` | Traced decisions as labeling rows for `calibrate`; filter with `--question`, `--status`, `--plane`, `--limit` |
-| `trace drift --baseline PATHS --current PATHS` | Compare two periods question by question; exits with 1 when a question drifted |
+| `trace drift --baseline PATHS --current PATHS` | Compare two periods question by question; exits with 1 when a question drifted and 2 when there is nothing to compare |
 
 ## `thinkless shadow`
 
