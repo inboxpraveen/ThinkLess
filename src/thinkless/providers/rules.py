@@ -44,10 +44,11 @@ class Rules(DecisionProvider):
 
     def __init__(self, name: str = "rules") -> None:
         self.name = name
-        self._rules: dict[str, list[RuleFunction]] = defaultdict(list)
+        # Each rule, and whether it takes the question as its second argument.
+        self._rules: dict[str, list[tuple[RuleFunction, bool]]] = defaultdict(list)
 
     def add(self, question: str, fn: RuleFunction) -> RuleFunction:
-        self._rules[question].append(fn)
+        self._rules[question].append((fn, _takes_question(fn)))
         return fn
 
     def rule(self, question: str) -> Callable[[RuleFunction], RuleFunction]:
@@ -123,9 +124,9 @@ class Rules(DecisionProvider):
         errors: dict[str, Any] = {}
         for key, question in questions.items():
             answers[key] = None
-            for fn in self._rules.get(question.key, ()):
+            for fn, takes_question in self._rules.get(question.key, ()):
                 try:
-                    value = _call(fn, state, question)
+                    value = fn(state, question) if takes_question else fn(state)
                     if value is None:
                         continue
                     answers[key] = _to_answer(question, value)
@@ -143,17 +144,15 @@ def _field_text(state: State, field: str | None) -> str:
     return render_state(state)
 
 
-def _call(fn: RuleFunction, state: State, question: Question) -> Any:
+def _takes_question(fn: RuleFunction) -> bool:
     try:
         params = inspect.signature(fn).parameters
     except (TypeError, ValueError):
-        return fn(state)
+        return False
     positional = [
         p for p in params.values() if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)
     ]
-    if len(positional) >= 2 or any(p.kind is p.VAR_POSITIONAL for p in params.values()):
-        return fn(state, question)
-    return fn(state)
+    return len(positional) >= 2 or any(p.kind is p.VAR_POSITIONAL for p in params.values())
 
 
 def _to_answer(question: Question, value: Any) -> Answer:

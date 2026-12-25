@@ -60,6 +60,10 @@ class Tracer:
     def add_sink(self, sink: Any) -> None:
         self.sinks.append(sink)
 
+    def watches(self, span: Span) -> bool:
+        """Whether anyone gets to see ``span``. If not, what describes it need not be built."""
+        return bool(self.sinks or span.collectors)
+
     def content(self, value: Any) -> Any:
         """Return ``value`` as JSON-safe data, or a marker when content capture is off."""
         return jsonable(value) if self.capture_content else REDACTED

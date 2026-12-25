@@ -467,12 +467,14 @@ class Engine:
                     for k, q in batch.items()
                 }
             )
-            if self.tracer.capture_content:
+            watched = self.tracer.watches(span)
+            if watched and self.tracer.capture_content:
                 span.set(state=self.tracer.content(state))
             decisions = self._cascade(state, batch, deadline)
             for decision in decisions.values():
                 decision.span_id = span.span_id
-            span.set(decisions=[self._trace_summary(d) for d in decisions.values()])
+            if watched:
+                span.set(decisions=[self._trace_summary(d) for d in decisions.values()])
         return decisions
 
     def decide_batch(
@@ -532,15 +534,18 @@ class Engine:
                     for k, q in batch.items()
                 },
             )
-            if self.tracer.capture_content:
+            watched = self.tracer.watches(span)
+            if watched and self.tracer.capture_content:
                 span.set_content(states=states)
             results = self._cascade_items(states, batch, deadline, concurrency)
             summaries = []
             for index, decisions in enumerate(results):
                 for decision in decisions.values():
                     decision.span_id = span.span_id
-                    summaries.append({"item": index, **self._trace_summary(decision)})
-            span.set(decisions=summaries)
+                    if watched:
+                        summaries.append({"item": index, **self._trace_summary(decision)})
+            if watched:
+                span.set(decisions=summaries)
         return results
 
     async def adecide_batch(
@@ -897,25 +902,29 @@ class Engine:
         probability: float | None,
         level: str | None,
     ) -> Decision:
-        probs = answer.probabilities
+        # Only what is not the default. Pydantic remembers the name of each field
+        # it is given, and past 18 of them that takes 2 KB for every decision.
+        optional: dict[str, Any] = {
+            "confidence": confidence,
+            "probability": probability,
+            "probabilities": answer.probabilities,
+            "level": level,
+            "fields": answer.fields,
+            "raw": answer.raw,
+            "truncated": result.input_truncated or None,
+        }
         return Decision(
             name=key,
             kind=question.kind,
             value=answer.value,
             status=status,
-            confidence=confidence,
-            probability=probability,
-            probabilities=probs,
-            level=level,
-            fields=answer.fields,
             threshold=threshold,
             provider=provider.name,
             plane=provider.plane,
             model=result.model,
             usage=result.usage,
             cost_usd=cost,
-            truncated=result.input_truncated,
-            raw=answer.raw,
+            **{name: value for name, value in optional.items() if value is not None},
         )
 
     def _trace_value(self, kind: Kind, value: Any) -> Any:
@@ -1109,6 +1118,7 @@ class Engine:
                             **{k: self.tracer.content(v) for k, v in results[0].content.items()}
                         )
 
+                watched = self.tracer.watches(span)
                 accepted: list[str] = []
                 outcomes: list[dict[str, Any]] = []
                 for (index, item, asked), call in zip(active, calls, strict=True):
@@ -1125,7 +1135,7 @@ class Engine:
                                     reason=call.skipped or f"error: {type(call.error).__name__}",
                                 )
                             )
-                            if call.skipped:
+                            if watched and call.skipped:
                                 outcomes.append(
                                     {"name": key, **tag, "accepted": False, "reason": call.skipped}
                                 )
@@ -1147,9 +1157,10 @@ class Engine:
                                     reason=reason,
                                 )
                             )
-                            outcomes.append(
-                                {"name": key, **tag, "accepted": False, "reason": reason}
-                            )
+                            if watched:
+                                outcomes.append(
+                                    {"name": key, **tag, "accepted": False, "reason": reason}
+                                )
                             continue
                         probability, num_outcomes, level = self._chosen(question, answer)
                         confidence = self._confidence(question, answer, probability, num_outcomes)
@@ -1178,18 +1189,21 @@ class Engine:
                                 cached=call.cached,
                             )
                         )
-                        outcomes.append(
-                            {
-                                "name": key,
-                                "kind": question.kind.value,
-                                **tag,
-                                "value": self._trace_value(question.kind, answer.value),
-                                "confidence": None if confidence is None else round(confidence, 4),
-                                "threshold": threshold,
-                                "accepted": ok,
-                                "reason": reason,
-                            }
-                        )
+                        if watched:
+                            outcomes.append(
+                                {
+                                    "name": key,
+                                    "kind": question.kind.value,
+                                    **tag,
+                                    "value": self._trace_value(question.kind, answer.value),
+                                    "confidence": None
+                                    if confidence is None
+                                    else round(confidence, 4),
+                                    "threshold": threshold,
+                                    "accepted": ok,
+                                    "reason": reason,
+                                }
+                            )
                         candidate = self._build(
                             key,
                             question,
@@ -1203,18 +1217,21 @@ class Engine:
                             probability,
                             level,
                         )
-                        candidate.cached = call.cached
+                        if call.cached:
+                            candidate.cached = True
                         if ok:
                             item.resolved[key] = candidate
                             del item.pending[key]
-                            accepted.append(f"{key}#{index}" if many else key)
+                            if watched:
+                                accepted.append(f"{key}#{index}" if many else key)
                         else:
                             previous = item.best.get(key)
                             if previous is None or (confidence or 0.0) > (
                                 previous.confidence or 0.0
                             ):
                                 item.best[key] = candidate
-                span.set(accepted=accepted, results=outcomes)
+                if watched:
+                    span.set(accepted=accepted, results=outcomes)
                 # Running out of time is an outcome the caller asked for, not a fault.
                 faults = [f for f in failures if not isinstance(f, DeadlineExceededError)]
                 if faults and self.on_error == "raise":
