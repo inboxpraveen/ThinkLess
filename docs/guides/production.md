@@ -46,7 +46,7 @@ Hosted providers are asked once per input. Pass `concurrency=8`, or whatever you
 
 ## Limits
 
-**Give every request a deadline.** `Engine(deadline_ms=...)`, or `decide(..., deadline_ms=...)` per call, limits how long a decision may take. When time is up, the rest of the cascade is skipped and open questions come back `uncertain` with the best answer so far, or `abstained` if nothing has answered.
+**Give every request a deadline.** `Engine(deadline_ms=...)`, or `decide(..., deadline_ms=...)` per call, limits how long a decision may take. When time is up, the rest of the cascade is skipped and open questions come back `uncertain` with the best answer so far, or `abstained` if nothing has answered. Time an async call spends waiting for a free thread counts too.
 
 A hosted call still running at that point is abandoned and marked `abandoned` in the trace. Timeouts and retries of the bundled clients are fitted into the time left. A local model's forward pass is not interrupted.
 
@@ -156,7 +156,7 @@ It lives in the memory of one process, at about 3 KB per entry, and a hit takes 
 
 **Export to your tracing backend.** `OTelSink` maps spans onto OpenTelemetry with GenAI semantic convention attributes. Call `engine.close()` on shutdown: it flushes the provider, so spans a batch processor still holds are exported. Alert on the numbers that drift: escalation rate per question, share of decisions reaching the LLM, and uncertain decisions per hour.
 
-**Check for drift on a schedule.** Traffic changes, and confidence distributions move with it. `thinkless trace drift` compares two periods of traces question by question: the share reaching the LLM, the share not accepted, the answer distribution and the mean confidence. It exits with status 1 when a question crosses a threshold, so a nightly job can page someone:
+**Check for drift on a schedule.** Traffic changes, and confidence distributions move with it. `thinkless trace drift` compares two periods of traces question by question: the share reaching the LLM, the share not accepted, the answer distribution and the mean confidence. It exits with status 1 when a question crosses a threshold, and with 2 when a path holds no decisions to compare, so a nightly job can page someone:
 
 ```bash
 thinkless trace drift --baseline traces/2026-09 --current traces/2026-10

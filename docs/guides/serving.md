@@ -106,8 +106,10 @@ With `--registered-only`, send the same question names, instructions and criteri
 
 - **One worker per GPU.** Each worker process loads its own copy of every model. Scale out with more processes on more machines, not with more workers on one GPU.
 - **Requests run concurrently and share the GPU.** Calls that arrive while a local model is busy wait for the current pass and then go through together, up to `--max-batch` (32). A request that arrives alone is not held back. Use `--batch-wait-ms` when throughput matters more than latency, or `--no-batching` to turn this off. Hosted providers already run concurrently and are left alone.
-- **Load is bounded.** The server works on `--max-concurrency` requests (64) at once and lets `--max-queue` more (512) wait. Past that it answers HTTP 503 with `Retry-After`, so a burst costs some callers a retry and not the process its memory. Bodies over `--max-body-bytes` (4 MiB) get HTTP 413. The time a request waits counts toward its deadline.
-- **Health checks** should hit `/healthz`, which does not touch the models and answers while every worker is busy. It reports the requests `in_flight` and the providers an open circuit breaker is skipping (`unavailable`).
+- **Load is bounded.** The server works on `--max-concurrency` requests (64) at once and lets `--max-queue` more (512) wait. Past that it answers HTTP 503 with `Retry-After`, so a burst costs some callers a retry and not the process its memory. Bodies over `--max-body-bytes` (4 MiB) get HTTP 413, and one that takes more than 30 seconds to arrive gets HTTP 408. The token is checked before the body is read. The time a request waits counts toward its deadline, and nothing is decided for a caller that has hung up.
+- **A request it cannot read** gets HTTP 422 with where and what is wrong. The answer never repeats the request, so customer text stays out of your callers' error logs.
+- **Health checks** should hit `/healthz`, which does not touch the models and answers while every worker is busy. It reports the requests `in_flight` and the providers an open circuit breaker is skipping (`unavailable`). When that is all of them, `status` is `degraded` in place of `ok`, still with HTTP 200, since a restart would not bring them back.
+- **Starting up.** A local model that cannot load stops the server. A hosted one that does not answer is logged, and the server starts without waiting for it.
 - **Traces** go wherever the engine's tracer sends them; every request is one root span named `decide` or `systemone`. With `JSONLSink` that is one file per request, so use `RollingJSONLSink` on a busy server.
 - **Shutdown.** On Ctrl+C or SIGTERM the server stops accepting requests, lets running ones finish for up to 10 seconds, stops the batch workers (calls still queued get an error rather than hanging), then closes the models and flushes the traces.
 
@@ -159,7 +161,7 @@ To add it to an MCP client, register the command. For example, in a client confi
 }
 ```
 
-`--transport streamable-http` serves the tools over HTTP instead of stdio. The server works with the MCP Python SDK 2.x (`MCPServer`), and falls back to 1.x (`FastMCP`) when that is what is installed; the tests run against 2.x.
+`--transport streamable-http` serves the tools over HTTP instead of stdio. That endpoint asks for no token, so keep it on a private interface or behind a proxy that does. The server works with the MCP Python SDK 2.x (`MCPServer`), and falls back to 1.x (`FastMCP`) when that is what is installed; the tests run against 2.x.
 
 In Python:
 

@@ -202,8 +202,8 @@ Before real traffic depends on it, read [Habits in production](guides/habits-pro
 A site's first model has to pass two tests before it answers anything, and a third kind of check never stops. Later models of the same site repeat the first test:
 
 1. **On past calls** it was not trained on, where it is confident, it must agree with your LLM at least 97% of the time, as a one-sided 95% lower bound.
-2. **On 394 new calls**, while your LLM still gives the answers.
-3. **On a random 5% of the calls it could answer.** Your LLM answers those, and the site goes back to your LLM when the last 200 of them show that agreement is below the target. That takes at least 20 audits, which is about 400 calls. A large drop is noticed quickly and a small one later.
+2. **On 394 new calls**, while your LLM still gives the answers. In both tests a message that repeats counts once, so that remembering it is not enough.
+3. **On a random 5% of the calls it could answer.** Your LLM answers those, and the site goes back to your LLM when the last 200 of them show that agreement is below the target. That takes at least 20 audits, which is about 400 calls, however often your app restarts or learns in between. A large drop is noticed quickly and a small one later.
 
 It holds only for traffic like the traffic it was measured on, which is why the live checks continue, and why a call that looks different from the ones it learned from goes to your LLM.
 

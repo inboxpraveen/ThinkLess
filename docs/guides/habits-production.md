@@ -60,7 +60,7 @@ Then restart the app with `mode="auto"`. Workers read a changed share within abo
 | Pause one site | `thinkless habits traffic Route 0` |
 | Pause everything | Restart with `THINKLESS_HABITS_MODE=off`, or `shadow` to keep measuring. It overrides the mode in your code |
 | Forget what it learned | `thinkless habits reset`. Running workers stop answering within about two seconds, and the recorded calls stay. |
-| Forget the recorded calls too | `thinkless habits reset --calls` |
+| Forget the recorded calls too | `thinkless habits reset --calls`, which also deletes kept conversations |
 | Remove it | Take out the `habits.wrap` line. Nothing else in your app depends on it. |
 
 ## When something goes wrong
@@ -69,10 +69,11 @@ Then restart the app with `mode="auto"`. Workers read a changed share within abo
 |---|---|
 | An error inside Habits | Forwards your request as you sent it, and logs a warning |
 | The disk is full or read-only | Keeps answering and forwarding, and warns at most once a minute. Audits still count. Nothing new is learned |
-| A damaged line in the call log | Skips it |
+| A damaged or odd line in the call log | Skips it, or the part it cannot read |
 | A damaged plan file | Running workers keep the plan they have. `thinkless habits learn` sets the damaged file aside and builds a new one |
 | Your LLM provider is down | Calls Habits is sure about are still answered. The rest fail as they would without it, and so do the calls picked for an audit |
 | The prompt, schema, model or request options change | The LLM answers until the new version has been learned and has passed the tests |
+| A site gets no calls for a while | It keeps its place for 90 days |
 | Messages change slowly over time | Audits notice when agreement falls, and the site is suspended |
 | The [proxy](../habits.md#2-wrap-your-client) process is down | Calls through it fail, as with any other service in the path. Run it like one, or wrap the client in your app |
 
@@ -103,7 +104,7 @@ Everything is in the Habits directory:
 
 ## Several workers
 
-Workers can share one directory on the same machine or on a shared volume. Each writes a call file of its own, they take turns learning, and all of them pick up a new plan within about two seconds. Upgrade every worker before you rely on a new setting, since older versions ignore it.
+Workers can share one directory on the same machine or on a shared volume. Each writes a call file of its own, they take turns learning, and all of them pick up a new plan within about two seconds. Their audits count together. Upgrade every worker before you rely on a new setting, since older versions ignore it.
 
 When workers have no disk in common, put [the proxy](../habits.md#2-wrap-your-client) in front of them, so that they share one log and one set of students.
 

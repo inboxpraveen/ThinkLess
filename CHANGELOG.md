@@ -2,6 +2,61 @@
 
 All notable changes are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [semantic versioning](https://semver.org/).
 
+## Unreleased
+
+Safer in production, and lighter. We went looking for ways to break ThinkLess, and fixed what we found.
+
+### Changed
+
+- **Habits tests a student only on messages it never saw.** A message that came back could be in both the training and the test, so a student that only remembered them could pass. Each different message now counts once, in the test and on probation. Results on traffic without repeats are the same.
+- **Audits add up.** They count across restarts, newer students and all workers. An app that restarted every few hundred calls never made enough of them to switch a bad site off.
+- **More changes to a prompt send the call to your LLM**: its lines in another order, a flag of one letter, an instruction added inside a message, and a tool that failed.
+- An answer that is not one of a question's options, or outside its scale, counts as an error (`error: invalid answer`) and the next provider is asked. It used to be accepted when its confidence was high.
+- `deadline_ms` includes the time an async call waits for a free thread.
+- A decision takes about a quarter less time and holds a third less memory. `import thinkless` is a third faster and needs 8 MB less. Habits trains in less memory: 280 MB where it took 1,240, for 200 possible answers and long inputs.
+- The documentation has a new look, and no longer loads fonts from Google.
+
+### Fixed
+
+Money and limits:
+
+- Ctrl-C in `decide_batch(concurrency=...)` stops the calls that have not been made. All of them were still sent and paid for.
+- A reply that was billed but holds no answer counts toward the spend limits, then fails like any other error. `generate()` raises `NoAnswerError`.
+
+Habits:
+
+- A suspension is kept when a round of learning fails or another host's clock is behind.
+- Learning from other logs (`habits learn --calls`) keeps the sites that are answering. So does a time without calls, for up to 90 days.
+- One record with an odd time no longer stops learning for every site, a lock left by a killed process expires, and probation can no longer go on for good.
+- Threads that log a call at the same moment share one write, and requests do not wait while a new plan is read.
+- An answer that ended in a provider error is not learned from, and does not count against the student.
+- An async client gets the answer it paid for when no worker thread can start.
+- `habits reset --calls` also deletes kept conversations, and what an interrupted reset left behind.
+- The call log leaves out credentials in responses. A site's name is never sent to the provider.
+- The `habits` commands print any site name, and say in one line why they cannot run.
+
+Server and proxy:
+
+- The token is checked before a request is read, and a body has 30 seconds to arrive. Nothing is decided for a caller that hung up.
+- HTTP 422 says what is wrong and no longer repeats the request.
+- A hosted model that is down does not keep the server from starting. `/healthz` says `degraded` when no provider is left.
+- The proxy refuses paths with `..`, and does not show credentials that are part of its upstream's URL.
+
+Traces and the command line:
+
+- A broken character, a NaN or an object that cannot be written as JSON no longer loses the trace.
+- With content capture off, traces leave out what `engine.rule` returned, and the shadow log answers that are not among the options.
+- `trace drift` and `trace export` exit with 2 when a path holds no decisions. They used to report that all is well.
+- Closing an engine no longer waits for an OpenTelemetry collector that does not answer.
+- A `.env` file saved by a Windows editor is read.
+
+### Upgrading
+
+- Habits sites learned by an earlier version forward their calls until the next learning run, which starts on its own after the first call.
+- A site whose traffic repeats the same few messages needs more of it, or does not qualify. It takes at least 99 different ones. For a fixed set of messages, use a cache.
+- `confirm_calls` from 1 to 98 counts as 99, since fewer cannot show 97% agreement.
+- The decision server needs `create_app(body_timeout_s=...)` if your callers take more than 30 seconds to send a request.
+
 ## 0.10.0 - 2026-12-24
 
 Fewer wrong answers from messy input, fewer paid calls, and documentation that starts with what ThinkLess does for you. This release includes what was prepared as 0.9.2 and 0.9.3, which never reached PyPI.
