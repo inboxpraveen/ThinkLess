@@ -92,7 +92,8 @@ def may_pass(error: BaseException) -> bool:
     status = getattr(error, "status_code", None) or getattr(error, "status", None)
     if isinstance(status, int):
         return status in RETRYABLE_STATUS or status >= 500
-    lost = {"APIConnectionError", "TransportError"}  # the SDKs' name for it, and httpx's
+    # The SDKs' name for it, httpx's, and a timeout of concurrent.futures in Python 3.10.
+    lost = {"APIConnectionError", "TransportError", "TimeoutError"}
     return isinstance(error, OSError) or any(cls.__name__ in lost for cls in type(error).__mro__)
 
 

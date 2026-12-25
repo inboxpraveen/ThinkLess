@@ -10,6 +10,7 @@ import math
 import threading
 import time
 from collections.abc import Callable, Mapping
+from concurrent.futures import TimeoutError as FutureTimeoutError
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -426,7 +427,7 @@ def test_a_model_that_hangs_does_not_keep_the_inputs_of_callers_that_left() -> N
 
     batched = Batched(Fixed(reply=hang, batches=True), timeout_s=0.05)
     for n in range(5):
-        with pytest.raises(TimeoutError):
+        with pytest.raises(FutureTimeoutError):  # not the built-in one before Python 3.11
             batched.answer("x" * 1000 + str(n), {"team": TEAM})
     waiting = [batched._queue.get_nowait() for _ in range(4)]
     assert [call.state for call in waiting] == [None] * 4

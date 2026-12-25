@@ -1,12 +1,23 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+import logging
+from collections.abc import Callable, Iterator, Mapping
 from typing import Any, ClassVar
 
 import pytest
 
 from thinkless import Answer, Engine, Kind, MemorySink, Plane, Question, Tracer
 from thinkless.providers import DecisionProvider, ProviderResult, State
+
+
+@pytest.fixture(autouse=True)
+def _logging_as_it_was() -> Iterator[None]:
+    """The CLI sets up logging for its process, and the next test would then see no warnings."""
+    logger = logging.getLogger("thinkless")
+    before = (list(logger.handlers), logger.level, logger.propagate)
+    yield
+    logger.handlers[:], logger.propagate = before[0], before[2]
+    logger.setLevel(before[1])
 
 
 class FakeProvider(DecisionProvider):
