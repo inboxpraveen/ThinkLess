@@ -309,6 +309,17 @@ def test_a_billed_reply_without_an_answer_is_charged(choices) -> None:
     assert [s.attributes["cost_usd"] for s in sink.spans if s.name == "generate"] == [0.25]
 
 
+@pytest.mark.parametrize("tokens", [0, 100])
+def test_a_failed_reply_of_unknown_price_blocks_the_limit_only_if_it_used_tokens(tokens) -> None:
+    usage = SimpleNamespace(prompt_tokens=tokens, completion_tokens=0)
+    completions = SimpleNamespace(create=lambda **_: _reply(usage=usage))
+    client = SimpleNamespace(chat=SimpleNamespace(completions=completions))
+    limit = SpendLimit(1.0)
+    llm = OpenAICompatibleLLM("no/price", client=client, provider="openrouter")
+    Engine([LLMDecider(llm)], spend_limit=limit).decide("x", YesNo("Urgent?", name="urgent"))
+    assert limit.blocked_reason == ("unknown_cost" if tokens else None)
+
+
 def test_an_error_sent_as_a_reply_says_what_went_wrong() -> None:
     reply = _reply(usage=None, error={"code": 502, "message": "Provider returned error"})
     completions = SimpleNamespace(create=lambda **_: reply)

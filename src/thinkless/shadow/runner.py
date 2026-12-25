@@ -27,9 +27,9 @@ from ..decision import Decision
 from ..engine import Engine, Run
 from ..limits import SpendLimit, _run_limit
 from ..pricing import LOCAL_PROVIDERS
-from ..questions import Extract, Kind, Question, Score, fitting
+from ..questions import Choice, Extract, Kind, MultiChoice, Question, Score, YesNo, fitting
 from ..tracing.tracer import REDACTED
-from .compare import agree
+from .compare import agree, comparable
 
 __all__ = ["SCHEMA_VERSION", "Shadow", "ShadowLog", "ShadowStats", "side_from_decision"]
 
@@ -137,12 +137,23 @@ def side_from_decision(decision: Decision, *, source: str = "engine") -> dict[st
 
 
 def _of_the_question(question: Question, value: Any) -> bool:
-    """Whether an answer is one the question offers, and so no text a user wrote."""
+    """Whether an answer is one the question offers, and so no text a user wrote.
+
+    The application may spell an option its own way, as the comparison allows.
+    """
     if isinstance(question, Extract):
         return False
-    if isinstance(question, Score) and value in question.levels:
+    if fitting(question, value) is not None:
         return True
-    return fitting(question, value) is not None
+    said = comparable(question, value)
+    if isinstance(question, YesNo):
+        return isinstance(said, bool)
+    if isinstance(question, MultiChoice):
+        return said is not None and set(said) <= set(comparable(question, question.labels))
+    if not isinstance(value, str) or not isinstance(question, (Choice, Score)):
+        return False
+    offered = question.levels if isinstance(question, Score) else question.labels
+    return any(said == comparable(question, option) for option in offered)
 
 
 def _comparable_value(question: Question, side: dict[str, Any]) -> Any:

@@ -58,6 +58,10 @@ def _allowed(given: bytes, api_key: str | None) -> bool:
     return api_key is None or hmac.compare_digest(given, f"Bearer {api_key}".encode())
 
 
+# The routes that need the token. What an application adds to the app is its own.
+GUARDED = frozenset({"/v1/questions", "/v1/decide", "/v1/systemone"})
+
+
 class _Gate:
     """Refuses a request before its body takes any memory, or once it takes too much.
 
@@ -84,7 +88,7 @@ class _Gate:
 
         path = scope["path"].removeprefix(scope.get("root_path", ""))
         given = headers.get(b"authorization", b"")
-        if path.startswith("/v1") and not _allowed(given, self.api_key):
+        if path in GUARDED and not _allowed(given, self.api_key):
             await refuse(401, "missing or invalid bearer token")
             return
         detail = f"the request body is over {self.max_bytes} bytes"
@@ -101,7 +105,7 @@ class _Gate:
             if complete:  # what still comes is the news that the client left
                 return await receive()
             message = None
-            with anyio.move_on_at(until):
+            with anyio.CancelScope(deadline=until):
                 message = await receive()
             if message is None:
                 raise HTTPException(status_code=408, detail="the request body took too long")

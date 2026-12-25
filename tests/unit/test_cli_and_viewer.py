@@ -337,6 +337,35 @@ def test_closing_does_not_wait_for_a_collector_that_is_gone(caplog) -> None:
     release.set()
 
 
+def test_an_exporter_that_fails_is_logged_like_any_other_sink(caplog, capsys) -> None:
+    pytest.importorskip("opentelemetry")
+    from thinkless.tracing.otel import OTelSink
+
+    class Provider:
+        def get_tracer(self, name: str) -> object:
+            return object()
+
+        def force_flush(self, timeout_millis: int) -> bool:
+            raise RuntimeError("the exporter broke")
+
+    Tracer([OTelSink(Provider())]).flush()
+    assert "the exporter broke" in caplog.text
+    assert "Traceback" not in capsys.readouterr().err
+
+
+def test_a_trace_file_may_have_any_name(tmp_path) -> None:
+    engine = Engine([FakeProvider("fake", {"urgent": yes_answer(0.99)})])
+    engine.tracer.add_sink(JSONLSink(tmp_path / "traces"))
+    engine.decide("x", YesNo("Urgent?", name="urgent"))
+    (written,) = (tmp_path / "traces").glob("*.jsonl")
+    path = written.rename(tmp_path / "all.log")
+    assert runner.invoke(app, ["trace", "show", str(path)]).exit_code == 0
+    page = tmp_path / "page.html"
+    viewed = runner.invoke(app, ["trace", "view", str(path), "--no-open", "--out", str(page)])
+    assert viewed.exit_code == 0
+    assert "urgent" in page.read_text(encoding="utf-8")
+
+
 def test_mcp_checks_the_transport_and_says_that_http_is_open(tmp_path, monkeypatch) -> None:
     pytest.importorskip("mcp")
     (tmp_path / "decisions_mcp.py").write_text(

@@ -43,7 +43,7 @@ def jsonable(value: Any, *, depth: int = 0) -> Any:
             return jsonable(value.model_dump(mode="json"), depth=depth + 1)
         if dataclasses.is_dataclass(value) and not isinstance(value, type):
             members = {f.name: getattr(value, f.name) for f in dataclasses.fields(value)}
-            return jsonable(members, depth=depth + 1)
+            return jsonable(members, depth=depth)
     except Exception:  # it holds something its own serializer does not take
         return _repr(value)
     if isinstance(value, Path):

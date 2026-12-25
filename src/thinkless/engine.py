@@ -23,7 +23,7 @@ from ._hub import is_out_of_memory, release_memory
 from .breaker import CircuitBreaker
 from .cache import DecisionCache, cache_key
 from .confidence import from_selected_probability
-from .deadline import DeadlineExceededError, deadline_scope
+from .deadline import DeadlineExceededError, deadline_scope, may_pass
 from .decision import Answer, Attempt, Decision, Plane, Status, Usage
 from .errors import ConfigurationError
 from .limits import SpendLimit, SpendLimitError, _run_limit
@@ -748,7 +748,7 @@ class Engine:
         try:
             yield
         except Exception as exc:
-            if not provider.remote:
+            if not provider.remote or not may_pass(exc):
                 raise
             logger.warning(
                 "provider %s did not answer at warmup: %s: %s",

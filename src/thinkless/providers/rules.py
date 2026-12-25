@@ -197,10 +197,9 @@ def _to_answer(question: Question, value: Any) -> Answer:
     if isinstance(question, Extract):
         if not isinstance(value, Mapping):
             raise ValueError(f"rule for {question.key!r} must return a dict of fields or None")
-        unknown = [name for name in value if name not in question.fields]
-        if unknown:
+        if value and not any(name in question.fields for name in value):
             raise ValueError(
-                f"rule answered {unknown[0]!r}, which is not a field of {question.key!r}"
+                f"rule answered {next(iter(value))!r}, which is not a field of {question.key!r}"
             )
         values = {name: value.get(name) for name in question.fields}
         confidences = {name: (1.0 if values[name] is not None else None) for name in values}
