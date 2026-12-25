@@ -20,9 +20,11 @@ student starts answering.
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from bisect import bisect_right
+from collections.abc import Hashable, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
+from itertools import accumulate
 
 __all__ = [
     "AUDIT_WINDOW",
@@ -129,10 +131,12 @@ class GateResult:
 
     Attributes:
         threshold: Answers with at least this joint confidence are given locally.
-        accepted: Held-out calls at or above the threshold.
+        accepted: Different held-out inputs at or above the threshold.
         agreed: How many of those matched the LLM.
         calls: Held-out calls in total.
         lower_bound: The Clopper-Pearson lower bound on agreement at the threshold.
+            With repeated inputs, the lower of the bounds over inputs and over calls.
+        answered: Held-out calls at or above the threshold.
     """
 
     threshold: float
@@ -140,10 +144,11 @@ class GateResult:
     agreed: int
     calls: int
     lower_bound: float
+    answered: int
 
     @property
     def coverage(self) -> float:
-        return self.accepted / self.calls if self.calls else 0.0
+        return self.answered / self.calls if self.calls else 0.0
 
     @property
     def agreement(self) -> float:
@@ -157,6 +162,7 @@ def select_threshold(
     target: float = 0.97,
     confidence: float = 0.95,
     step: float = 1.1,
+    inputs: Sequence[Hashable] | None = None,
 ) -> GateResult | None:
     """The least selective threshold that passes, testing in fixed sequence.
 
@@ -172,18 +178,28 @@ def select_threshold(
         target: Required agreement.
         confidence: Level of the lower bound, and one minus the chance of
             passing a threshold whose true agreement is below ``target``.
+        inputs: What identifies each answer's input, oldest first. A message
+            that came a hundred times says as much about the next new message as
+            one that came once, so a threshold has to pass twice: with each input
+            counted once, by its newest answer, and with every call counted.
+            ``None`` when no input repeats.
 
     Returns:
         ``None`` when even the most selective candidate fails.
     """
-    pairs = sorted(zip(scores, agreed, strict=True), key=lambda pair: pair[0], reverse=True)
+    every = sorted(zip(scores, agreed, strict=True), key=lambda pair: pair[0], reverse=True)
+    pairs = every
+    if inputs is not None:
+        newest = {name: at for at, name in enumerate(inputs)}
+        if len(newest) < len(every):
+            pairs = [(scores[at], agreed[at]) for at in newest.values()]
+            pairs.sort(key=lambda pair: pair[0], reverse=True)
     n = len(pairs)
     if n < min_evidence(target, confidence):
         return None
     first = max(min_evidence(target, confidence), min(n // 2, first_candidate(target, confidence)))
-    prefix = [0]
-    for _, ok in pairs:
-        prefix.append(prefix[-1] + int(ok))
+    prefix = [0, *accumulate(int(ok) for _, ok in pairs)]
+    repeated = [0, *accumulate(int(ok) for _, ok in every)]
     best: GateResult | None = None
     k = first
     while k <= n:
@@ -193,9 +209,13 @@ def select_threshold(
         while end < n and pairs[end][0] >= threshold:
             end += 1
         bound = binomial_lower_bound(prefix[end], end, confidence)
+        answered = end
+        if pairs is not every:
+            answered = bisect_right(every, -threshold, key=lambda pair: -pair[0])
+            bound = min(bound, binomial_lower_bound(repeated[answered], answered, confidence))
         if bound < target:
             break
-        best = GateResult(threshold, end, prefix[end], n, bound)
+        best = GateResult(threshold, end, prefix[end], len(every), bound, answered)
         if end == n:
             break
         # The last candidate is always all n answers, so the sequence still

@@ -13,11 +13,10 @@ from pydantic import BaseModel
 from ..pricing import default_prices
 from .apis import APIS
 from .calls import Observation
-from .gate import binomial_lower_bound
-from .learn import LearnOptions, confirmation_size, learn_sites, save_plan
+from .learn import LearnOptions, Trial, confirmation_size, learn_sites, save_plan
 from .report import Rates, estimate_cost
 from .runtime import Habits
-from .sites import discover
+from .sites import discover, variable_text
 from .wire import agrees
 
 
@@ -99,7 +98,7 @@ def replay(
     if all(stamp is not None for stamp in stamps):
         order = "timestamp"
         rows = [row for _, row in sorted(zip(stamps, rows, strict=True), key=lambda p: p[0] or 0)]
-    needed = confirmation_size(options)
+    trials: dict[str, Trial] = {}
     prices = default_prices()
     baseline = saved = 0.0
     unknown = unknown_local = unmatched = 0
@@ -136,12 +135,11 @@ def replay(
                     continue
                 matched = agrees(ticket.local[0], row.output.fields if row.output else None)
                 if site.status == "probation":
-                    site.probation += 1
-                    site.probation_agreed += matched
-                    if site.probation == needed:
-                        bound = binomial_lower_bound(
-                            site.probation_agreed, needed, options.confidence
-                        )
+                    trial = trials.setdefault(site.id, Trial(options))
+                    trial.add(variable_text(row.call, plan["sites"][site.id]["template"]), matched)
+                    site.probation, site.probation_agreed = trial.inputs, trial.agreed
+                    if trial.over:
+                        bound = trial.lower_bound()
                         site.probation_lower_bound = bound
                         if bound < options.target:
                             site.status = "failed_probation"
@@ -174,7 +172,7 @@ def replay(
         unmatched=unmatched,
         target=options.target,
         confidence=options.confidence,
-        confirm_calls=needed,
+        confirm_calls=confirmation_size(options),
         audit=audit,
         local=local,
         agreed=agreed,

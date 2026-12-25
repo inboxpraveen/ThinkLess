@@ -40,7 +40,7 @@ from ..errors import ThinkLessError
 from ..logs import get_logger
 from .calls import Observation, iter_files, read_calls
 from .features import MAX_CHARS as FEATURE_CHARS
-from .features import featurize, pack
+from .features import featurize, pack, reading
 from .gate import (
     AUDIT_WINDOW,
     GateResult,
@@ -331,20 +331,30 @@ def _cross_fit(
     labels: Mapping[str, Sequence[str]],
     kinds: Mapping[str, str],
     features: Sequence[Mapping[int, float]],
+    inputs: Sequence[bytes],
     *,
     folds: int,
     seed: int,
     stop: Callable[[], bool] | None = None,
 ) -> tuple[list[float], list[bool]] | None:
-    """Joint confidence and agreement for every call, each from a student that never saw it."""
+    """Joint confidence and agreement for every call, each from a student that never saw its input.
+
+    Calls with the same input are in the same fold, or a student that only
+    remembers what it saw would be tested on just that.
+    """
     order = list(range(len(texts)))
     random.Random(seed).shuffle(order)
-    fold_of = {index: position % folds for position, index in enumerate(order)}
+    fold_of_input: dict[bytes, int] = {}
+    for position, index in enumerate(order):
+        fold_of_input.setdefault(inputs[index], position % folds)
+    fold_of = [fold_of_input[name] for name in inputs]
     scores = [0.0] * len(texts)
     agreed = [False] * len(texts)
     for fold in range(folds):
         train = [i for i in range(len(texts)) if fold_of[i] != fold]
         held = [i for i in range(len(texts)) if fold_of[i] == fold]
+        if not held:
+            continue
         model = SiteModel.fit(
             [texts[i] for i in train],
             {name: [values[i] for i in train] for name, values in labels.items()},
@@ -396,7 +406,10 @@ def _entry(site: SiteProfile) -> dict[str, Any]:
 
 
 def _evidence(
-    gate: GateResult | None, agreed: Sequence[bool], baseline: float | None = None
+    gate: GateResult | None,
+    agreed: Sequence[bool],
+    baseline: float | None = None,
+    inputs: int | None = None,
 ) -> dict[str, Any]:
     """The gate's evidence, plus how predictable the LLM is on the site.
 
@@ -409,6 +422,8 @@ def _evidence(
     worth knowing whether or not ThinkLess answers.
     """
     found: dict[str, Any] = {"calls": len(agreed)}
+    if inputs is not None and inputs < len(agreed):
+        found["inputs"] = inputs
     if agreed:
         found["predictability"] = round(sum(agreed) / len(agreed), 4)
     if baseline is not None:
@@ -418,7 +433,7 @@ def _evidence(
     found.update(
         accepted=gate.accepted,
         agreed=gate.agreed,
-        coverage=round(gate.accepted / len(agreed), 4),
+        coverage=round(gate.answered / len(agreed), 4),
         agreement=round(gate.agreement, 4),
         lower_bound=round(gate.lower_bound, 4),
     )
@@ -506,26 +521,28 @@ def suspension_reason(audits: int, agreed: int) -> str:
 
 def _newest_within(
     site: SiteProfile, options: LearnOptions, needed: int
-) -> tuple[list[Observation], list[str]]:
-    """The newest answered calls, and their texts, within the call and text budgets.
+) -> tuple[list[Observation], list[str], list[bytes]]:
+    """The newest answered calls, their texts and what identifies those, within the budgets.
 
     The text budget counts what the features read (the first and last
-    characters of a long input), and never leaves fewer calls than the gate
-    needs.
+    characters of a long input), and never leaves fewer different inputs than
+    the gate needs.
     """
     chosen: list[Observation] = []
     texts: list[str] = []
+    inputs: list[bytes] = []
+    different: set[bytes] = set()
     used = 0
     for observation in reversed(site.answered[-options.max_calls :]):
         text = _text(site, observation)
         used += min(len(text), FEATURE_CHARS)
-        if len(chosen) >= needed and used > options.max_text_chars:
+        if len(different) >= needed and used > options.max_text_chars:
             break
         chosen.append(observation)
         texts.append(text)
-    chosen.reverse()
-    texts.reverse()
-    return chosen, texts
+        inputs.append(reading(text))
+        different.add(inputs[-1])
+    return chosen[::-1], texts[::-1], inputs[::-1]
 
 
 def _train_and_gate(
@@ -538,15 +555,22 @@ def _train_and_gate(
 ) -> None:
     """Train a new student for a decision site and fill in its plan entry."""
     needed = max(options.min_calls, min_evidence(options.target, options.confidence))
-    answered, texts = _newest_within(site, options, needed)
+    answered, texts, inputs = _newest_within(site, options, needed)
     # Kept until the site passes again, also when this round cannot tell.
     suspended_at = before.get("suspended_at")
     entry["status"] = "suspended" if suspended_at else "learning"
     if suspended_at:
         entry["suspended_at"] = suspended_at
-    if len(answered) < needed:
-        entry["reason"] = f"{len(answered)} of {needed} answered calls needed"
+    different = len(set(inputs))
+    if different < needed:
         entry["evidence"] = {"calls": len(answered)}
+        entry["reason"] = f"{len(answered)} of {needed} answered calls needed"
+        if len(answered) >= needed:
+            entry["evidence"]["inputs"] = different
+            entry["reason"] = (
+                f"{different} of {needed} different inputs needed; the {len(answered)} "
+                "answered calls repeat the same ones"
+            )
         return
     labels = {
         name: [o.output.fields.get(name, "~missing") for o in answered if o.output is not None]
@@ -558,7 +582,14 @@ def _train_and_gate(
     stop = cancel.is_set if cancel is not None else None
     try:
         measured = _cross_fit(
-            texts, labels, kinds, features, folds=options.folds, seed=options.seed, stop=stop
+            texts,
+            labels,
+            kinds,
+            features,
+            inputs,
+            folds=options.folds,
+            seed=options.seed,
+            stop=stop,
         )
         model = SiteModel.fit(texts, labels, kinds, features=features, seed=options.seed, stop=stop)
     except TrainingStopped:
@@ -572,6 +603,7 @@ def _train_and_gate(
         recent = [i for i, o in enumerate(answered) if (o.ts or "") > suspended_at]
         scores = [scores[i] for i in recent]
         agreed = [agreed[i] for i in recent]
+        inputs = [inputs[i] for i in recent]
     # A score of 0 marks an input unlike the training calls. No threshold admits those.
     rated = [i for i, score in enumerate(scores) if score > 0]
     gate = select_threshold(
@@ -579,6 +611,7 @@ def _train_and_gate(
         [agreed[i] for i in rated],
         target=options.target,
         confidence=options.confidence,
+        inputs=[inputs[i] for i in rated],
     )
     # Workers can miss an intervening reset, so a published name is never reused.
     stem = f"{site.id}-{uuid.uuid4().hex}"
@@ -588,7 +621,7 @@ def _train_and_gate(
     entry["learned_at"] = _now()
     joint = Counter(zip(*labels.values(), strict=True))
     baseline = max(joint.values()) / len(answered) if joint else None
-    entry["evidence"] = _evidence(gate, agreed, baseline)
+    entry["evidence"] = _evidence(gate, agreed, baseline, len(set(inputs)))
     if gate is None:
         entry["reason"] = (
             f"agreement with the LLM has not reached {options.target:.0%} "
@@ -613,21 +646,68 @@ def confirmation_size(options: LearnOptions) -> int:
     return first_candidate(options.target, options.confidence)
 
 
+class Trial:
+    """The test a student on probation takes: its confident answers on new calls.
+
+    It ends after a number of different inputs decided in advance, and every call
+    until then counts too. A site that keeps getting the same inputs may never
+    have that many: after ``PATIENCE`` times as many calls, the fewest that can
+    show the target do. When it ends depends on the inputs alone and not on how
+    the student did, so it is a single test.
+    """
+
+    PATIENCE = 4
+
+    def __init__(self, options: LearnOptions) -> None:
+        self.needed = confirmation_size(options)
+        self._fewest = min_evidence(options.target, options.confidence)
+        self._confidence = options.confidence
+        self._first: dict[bytes, bool] = {}
+        self._calls = self._matched = 0
+
+    def add(self, text: str, agreed: bool) -> None:
+        self._first.setdefault(reading(text), agreed)
+        self._calls += 1
+        self._matched += agreed
+
+    @property
+    def inputs(self) -> int:
+        return len(self._first)
+
+    @property
+    def agreed(self) -> int:
+        """How many of the different inputs agreed, by the first answer to each."""
+        return sum(self._first.values())
+
+    @property
+    def over(self) -> bool:
+        return self.inputs >= self.needed or (
+            self._calls >= self.PATIENCE * self.needed and self.inputs >= self._fewest
+        )
+
+    def lower_bound(self) -> float:
+        return min(
+            binomial_lower_bound(self.agreed, self.inputs, self._confidence),
+            binomial_lower_bound(self._matched, self._calls, self._confidence),
+        )
+
+
 def _confirm(
     site: SiteProfile, entry: dict[str, Any], before: Mapping[str, Any], options: LearnOptions
 ) -> bool:
     """Test a student on probation on the new calls it was scored on in shadow.
 
-    The test uses the first ``confirm_calls`` confident answers the student
-    gave after its probation began, a fixed number decided in advance, so it
-    is a single test on data the student never saw. Returns ``True`` when the
+    The test uses the first ``confirm_calls`` different inputs it was confident on
+    after its probation began. See :class:`Trial`. Returns ``True`` when the
     entry is settled for this round (confirmed, or still collecting), and
     ``False`` when the student failed and a new one should be trained.
     """
     since = str(before.get("probation_since") or "")
     student = before.get("student")
-    outcomes: list[bool] = []
+    trial = Trial(options)
     for observation in site.observations:
+        if trial.over:
+            break
         local = observation.local or {}
         if (observation.ts or "") <= since:
             continue
@@ -635,23 +715,25 @@ def _confirm(
             continue
         agreement = observation.agreement
         if agreement is not None:
-            outcomes.append(agreement)
-    needed = confirmation_size(options)
+            trial.add(_text(site, observation), agreement)
     kept = ["student", "threshold", "evidence", "probation_since", "trained_on", "learned_at"]
-    if len(outcomes) < needed:
+    if not trial.over:
         for key in kept:
             entry[key] = before.get(key)
         _keep_seen(entry, before)
         _keep_response(entry, before)
         entry["status"] = "probation"
         entry["reason"] = (
-            f"checking the student in shadow on new calls: {len(outcomes)} of {needed} "
-            f"so far, {sum(outcomes)} agreed with the LLM"
+            f"checking the student in shadow on new calls: {trial.inputs} of {trial.needed} "
+            f"so far, {trial.agreed} agreed with the LLM"
         )
         return True
-    agreed = sum(outcomes[:needed])
-    bound = binomial_lower_bound(agreed, needed, options.confidence)
-    confirmation = {"calls": needed, "agreed": agreed, "lower_bound": round(bound, 4)}
+    bound = trial.lower_bound()
+    confirmation = {
+        "calls": trial.inputs,
+        "agreed": trial.agreed,
+        "lower_bound": round(bound, 4),
+    }
     if bound < options.target:
         entry["last_probation"] = {**confirmation, "student": student}
         return False
@@ -664,7 +746,7 @@ def _confirm(
     entry["activated_at"] = entry["serving_since"] = _now()
     entry.pop("probation_since", None)
     entry["reason"] = (
-        f"{agreed} of {needed} new calls agreed with the LLM in shadow "
+        f"{trial.agreed} of {trial.inputs} new calls agreed with the LLM in shadow "
         f"(lower bound {bound:.1%}), after passing on held-out calls"
     )
     return True

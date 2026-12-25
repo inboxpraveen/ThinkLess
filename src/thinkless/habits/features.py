@@ -8,6 +8,7 @@ inflections, and work for languages without spaces between words.
 
 from __future__ import annotations
 
+import hashlib
 import math
 import re
 import zlib
@@ -17,7 +18,7 @@ from functools import lru_cache
 
 import numpy as np
 
-__all__ = ["BIAS", "PackedFeatures", "featurize", "pack"]
+__all__ = ["BIAS", "PackedFeatures", "featurize", "pack", "reading"]
 
 _WORD = re.compile(r"\w+", re.UNICODE)
 BIAS = 0
@@ -45,14 +46,24 @@ _grams = lru_cache(maxsize=1 << 12)(_cut)
 _LOG = [0.0] + [1.0 + math.log(c) for c in range(1, 64)]
 
 
-def featurize(text: str) -> dict[int, float]:
-    """Sparse, L2-normalized features of ``text`` as ``{feature id: weight}``."""
+def _words(text: str) -> list[str]:
+    """The words a student reads: of a long text, those at its start and its end."""
     if len(text) > MAX_CHARS:
         half = MAX_CHARS // 2
         text = text[:half] + "\n" + text[-half:]
+    return _WORD.findall(text.lower())
+
+
+def reading(text: str) -> bytes:
+    """A digest of what a student reads of ``text``, the same for texts it cannot tell apart."""
+    return hashlib.blake2b(" ".join(_words(text)).encode("utf-8"), digest_size=16).digest()
+
+
+def featurize(text: str) -> dict[int, float]:
+    """Sparse, L2-normalized features of ``text`` as ``{feature id: weight}``."""
     tokens: list[str] = []
     before: str | None = None
-    for word in _WORD.findall(text.lower()):
+    for word in _words(text):
         tokens.append("w" + word)
         if before is not None:
             tokens.append("b" + before + " " + word)
