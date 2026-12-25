@@ -8,6 +8,7 @@ from typing import Annotated
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
 habits_app = typer.Typer(
@@ -46,8 +47,13 @@ def _rates(specs: list[str] | None) -> dict[str, tuple[float, float]]:
     try:
         return parse_rates(specs or [])
     except ValueError as exc:
-        err.print(f"[red]{exc}[/red]")
+        err.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(2) from exc
+
+
+def _print_json(value: object) -> None:
+    """JSON in plain ASCII, which every terminal, pipe and file can hold."""
+    typer.echo(json.dumps(value, indent=2, default=str))
 
 
 def _plural(count: int, word: str) -> str:
@@ -78,7 +84,7 @@ def _load(paths: list[Path] | None, directory: Path) -> list:
     sources = paths or [directory / "calls"]
     missing = [p for p in sources if not p.exists()]
     if missing:
-        err.print(f"[red]Not found:[/red] {', '.join(str(p) for p in missing)}")
+        err.print(f"[red]Not found:[/red] {escape(', '.join(str(p) for p in missing))}")
         raise typer.Exit(1)
     observations = list(read_calls(sources))
     if not observations:
@@ -91,7 +97,7 @@ def _answer(site) -> str:  # type: ignore[no-untyped-def]
     answer = "\n".join(f.describe() for f in site.fields[:3]) or "no answers"
     if len(site.fields) > 3:
         answer += f"\n+{len(site.fields) - 3} more fields"
-    return answer
+    return escape(answer)
 
 
 def _print_report(report, *, with_plan: bool) -> None:  # type: ignore[no-untyped-def]
@@ -106,7 +112,7 @@ def _print_report(report, *, with_plan: bool) -> None:  # type: ignore[no-untype
         for column in ("LLM cost", "Answer", "Verdict"):
             table.add_column(column, justify="right" if column == "LLM cost" else "left")
     for site in report.sites:
-        name = f"{site.name}\n[dim]{site.id} {site.model}[/dim]"
+        name = f"{escape(site.name)}\n[dim]{site.id} {escape(site.model or '')}[/dim]"
         calls = f"{site.calls:,}\n[dim]{_pct(site.share)}[/dim]"
         if with_plan:
             audits = f"{site.audit_agreed}/{site.audits}" if site.audits else "-"
@@ -178,16 +184,17 @@ def scan(
         _load(paths, directory), local=local_answers(sources), rates=_rates(price)
     )
     if as_json:
-        console.print_json(json.dumps(report.to_dict(), default=str))
+        _print_json(report.to_dict())
         return
     _print_report(report, with_plan=False)
     if examples:
         for site in report.sites:
             if site.verdict == "generation":
                 continue
-            console.print(f"\n[bold]{site.name}[/bold] [dim]{site.id}[/dim]")
+            console.print(f"\n[bold]{escape(site.name)}[/bold] [dim]{site.id}[/dim]")
             for example in site.examples:
-                console.print(f"  {example['input'][:120]!r}  ->  {example['answer']}")
+                line = f"  {example['input'][:120]!r}  ->  {example['answer']}"
+                console.print(line, markup=False)
     calls = report.calls
     decision_share = report.decision_calls / calls if calls else 0.0
     known = report.cost_usd
@@ -309,7 +316,7 @@ def learn_command(
     confirm_calls: ConfirmOption = None,
 ) -> None:
     """Train a student per decision site and decide which sites may be answered locally."""
-    from ..habits.learn import LearnOptions, learn
+    from ..habits.learn import LearningInProgressError, LearnOptions, learn
 
     if calls:
         _load(calls, directory)
@@ -322,9 +329,16 @@ def learn_command(
         )
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from exc
-    with console.status("Learning"):
-        plan = learn(directory, calls=calls, options=options)
-    table = Table(title=f"Plan: {directory / 'plan.json'}", title_justify="left")
+    try:
+        with console.status("Learning"):
+            plan = learn(directory, calls=calls, options=options)
+    except LearningInProgressError as exc:
+        err.print(f"Nothing learned: {exc}. Retry after that run.", markup=False)
+        raise typer.Exit(1) from None
+    except OSError as exc:
+        err.print(f"Could not write to {directory}: {exc}", markup=False)
+        raise typer.Exit(1) from None
+    table = Table(title=escape(f"Plan: {directory / 'plan.json'}"), title_justify="left")
     for column in (
         "Site",
         "Status",
@@ -351,10 +365,10 @@ def learn_command(
             # Closing less than half the gap between always giving the most
             # common answer and matching every time.
             if predictability < baseline + (1.0 - baseline) / 2:
-                unpredictable.append(entry["name"])
+                unpredictable.append(escape(entry["name"]))
         table.add_row(
-            f"{entry['name']}\n[dim]{entry['id']}[/dim]",
-            f"{entry['status']}\n[dim]{entry.get('reason') or ''}[/dim]",
+            f"{escape(entry['name'])}\n[dim]{entry['id']}[/dim]",
+            f"{entry['status']}\n[dim]{escape(entry.get('reason') or '')}[/dim]",
             "-" if entry.get("threshold") is None else f"{entry['threshold']:.3f}",
             held,
             _pct(evidence.get("coverage")),
@@ -398,7 +412,7 @@ def status(
         rates=_rates(price),
     )
     if as_json:
-        console.print_json(json.dumps(report.to_dict(), default=str))
+        _print_json(report.to_dict())
         return
     _print_report(report, with_plan=True)
     if plan is None:
@@ -507,7 +521,7 @@ def eject_command(
     try:
         written = eject(directory, site, out, allow_unproven=unproven)
     except (KeyError, ValueError) as exc:
-        err.print(f"[red]{exc.args[0] if exc.args else exc}[/red]")
+        err.print(f"[red]{escape(str(exc.args[0] if exc.args else exc))}[/red]")
         raise typer.Exit(1) from None
     console.print(
         f"Wrote {written} and its student, {written.stem}_student.json and .npz. "
@@ -522,12 +536,12 @@ def reset(
     yes: Annotated[bool, typer.Option("--yes", help="Do not ask for confirmation.")] = False,
 ) -> None:
     """Forget the plan and the students, so every call goes to the LLM again."""
-    from ..habits.learn import LearningInProgressError, reset_plan
+    from ..habits.learn import LearningInProgressError, leftovers, reset_plan
 
     targets = [directory / "plan.json", directory / "models"]
     if calls:
-        targets.append(directory / "calls")
-    present = [t for t in targets if t.exists()]
+        targets += [directory / "calls", directory / "chains"]
+    present = [t for t in targets if t.exists()] + leftovers(directory)
     if not present and not (directory / ".learning.lock").exists():
         console.print("Nothing to reset.")
         return
@@ -537,6 +551,9 @@ def reset(
     try:
         reset_plan(directory, calls=calls)
     except LearningInProgressError as exc:
-        err.print(f"Reset could not proceed: {exc}. Retry after that learning run.")
-        raise typer.Exit(1) from exc
+        err.print(f"Reset could not proceed: {exc}. Retry after that learning run.", markup=False)
+        raise typer.Exit(1) from None
+    except OSError as exc:
+        err.print(f"Reset could not finish: {exc}. Run it again.", markup=False)
+        raise typer.Exit(1) from None
     console.print("Reset. Every call goes to the LLM until the next plan activates a site.")

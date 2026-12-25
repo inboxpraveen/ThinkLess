@@ -2727,17 +2727,18 @@ def test_a_suspension_written_during_learning_is_kept() -> None:
             entry["suspended_at"] = stamp
         return {"sites": {"s1": entry}}
 
-    since = "2026-11-22T10:00:00.000+00:00"
-    during = "2026-11-22T10:00:05.000+00:00"
-    before = "2026-11-22T09:00:00.000+00:00"
-    learned = plan("active", "v1")
-    _keep_suspensions(learned, plan("suspended", "v1", during), since)
-    assert learned["sites"]["s1"]["status"] == "suspended"
-    # A newer student passed its own gate, or the run already saw the suspension.
-    for current in (plan("suspended", "v0", during), plan("suspended", "v1", before)):
-        learned = plan("active", "v1")
-        _keep_suspensions(learned, current, since)
-        assert learned["sites"]["s1"]["status"] == "active"
+    stamp = "2026-11-22T10:00:00.000+00:00"
+    suspended = plan("suspended", "v1", stamp)
+    # Whether the run kept the student or trained another on the calls before it.
+    for student in ("v1", "v2"):
+        learned = plan("active", student)
+        _keep_suspensions(learned, suspended, plan("active", "v1"))
+        assert learned["sites"]["s1"]["status"] == "suspended"
+        assert learned["sites"]["s1"]["suspended_at"] == stamp
+    # The run already knew, and its new student passed on calls made since.
+    learned = plan("active", "v2")
+    _keep_suspensions(learned, suspended, suspended)
+    assert learned["sites"]["s1"]["status"] == "active"
 
 
 def test_a_site_retrained_elsewhere_is_served_again(tmp_path: Path) -> None:

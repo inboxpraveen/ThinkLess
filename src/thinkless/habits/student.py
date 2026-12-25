@@ -21,7 +21,7 @@ import json
 import os
 import re
 from collections import Counter
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -176,6 +176,24 @@ class _Prepared:
         return np.concatenate(rows), np.concatenate(values), starts
 
 
+STEP_CELLS = 1 << 22
+"""Most numbers a training step holds in one buffer, 16 MB of them."""
+
+
+def _parts(bounds: np.ndarray, most: int) -> Iterator[tuple[int, int, int, int]]:
+    """Runs of whole groups with at most ``most`` rows, or one group that has more.
+
+    ``bounds`` holds where each group starts, and the end. Yields the first
+    group, the one after the last, and the rows they span.
+    """
+    first, last = 0, len(bounds) - 1
+    while first < last:
+        end = int(np.searchsorted(bounds, bounds[first] + most, side="right")) - 1
+        end = min(max(end, first + 1), last)
+        yield first, end, int(bounds[first]), int(bounds[end])
+        first = end
+
+
 class LinearModel:
     """Multinomial logistic regression on sparse features, trained with AdaGrad.
 
@@ -226,8 +244,12 @@ class LinearModel:
         rng = np.random.default_rng(seed)
         # Every step works in the same few buffers. New arrays of this size come
         # from the operating system each time, which took a third of the training.
-        wide = np.empty((0, len(classes)), np.float32)  # a row per feature of the batch
+        wide = np.empty((0, len(classes)), np.float32)  # a row per feature read at once
         grad, old, seen = (np.empty_like(wide) for _ in range(3))  # a row per distinct one
+        # Long inputs with many classes are read in parts. That changes nothing in
+        # the result: an example's scores are summed on their own, and so is the
+        # change to each feature.
+        most = max(1, STEP_CELLS // len(classes))
         for _ in range(epochs):
             if stop is not None and stop():
                 raise TrainingStopped
@@ -239,12 +261,14 @@ class LinearModel:
                 total = int(sizes.sum())
                 at = np.repeat(starts[members] - offsets, sizes) + np.arange(total)
                 index, value = all_rows[at], all_values[at]
-                if total > len(wide):
-                    wide = np.empty((total, len(classes)), np.float32)
-                part = wide[:total]
-                np.take(weights, index, axis=0, out=part, mode="clip")
-                part *= value[:, None]
-                logits = np.add.reduceat(part, offsets, axis=0)
+                logits = np.empty((len(members), len(classes)), np.float32)
+                for a, b, low, high in _parts(np.append(offsets, total), most):
+                    if high - low > len(wide):
+                        wide = np.empty((high - low, len(classes)), np.float32)
+                    part = wide[: high - low]
+                    np.take(weights, index[low:high], axis=0, out=part, mode="clip")
+                    part *= value[low:high, None]
+                    np.add.reduceat(part, offsets[a:b] - low, axis=0, out=logits[a:b])
                 logits -= logits.max(axis=1, keepdims=True)
                 probs = np.exp(logits)
                 probs /= probs.sum(axis=1, keepdims=True)
@@ -254,25 +278,29 @@ class LinearModel:
                 order_nz = np.argsort(index, kind="stable")
                 ordered = index[order_nz]
                 firsts = np.flatnonzero(np.r_[True, ordered[1:] != ordered[:-1]])
-                unique = ordered[firsts]
-                np.take(probs, owner[order_nz], axis=0, out=part, mode="clip")
-                part *= value[order_nz, None]
-                if len(unique) > len(grad):
-                    grad, old, seen = (
-                        np.empty((len(unique), len(classes)), np.float32) for _ in range(3)
-                    )
-                g, w, h = grad[: len(unique)], old[: len(unique)], seen[: len(unique)]
-                np.add.reduceat(part, firsts, axis=0, out=g)
-                scratch = part[: len(unique)]  # read above, free again
-                np.take(weights, unique, axis=0, out=w, mode="clip")
-                g += np.multiply(w, l2, out=scratch)
-                np.take(history, unique, axis=0, out=h, mode="clip")
-                h += np.multiply(g, g, out=scratch)
-                history[unique] = h
-                g *= rate
-                g /= np.sqrt(h, out=h)
-                w -= g
-                weights[unique] = w
+                for a, b, low, high in _parts(np.append(firsts, total), most):
+                    if high - low > len(wide):
+                        wide = np.empty((high - low, len(classes)), np.float32)
+                    part = wide[: high - low]
+                    nz, unique = order_nz[low:high], ordered[firsts[a:b]]
+                    np.take(probs, owner[nz], axis=0, out=part, mode="clip")
+                    part *= value[nz, None]
+                    if len(unique) > len(grad):
+                        grad, old, seen = (
+                            np.empty((len(unique), len(classes)), np.float32) for _ in range(3)
+                        )
+                    g, w, h = grad[: len(unique)], old[: len(unique)], seen[: len(unique)]
+                    np.add.reduceat(part, firsts[a:b] - low, axis=0, out=g)
+                    scratch = part[: len(unique)]  # read above, free again
+                    np.take(weights, unique, axis=0, out=w, mode="clip")
+                    g += np.multiply(w, l2, out=scratch)
+                    np.take(history, unique, axis=0, out=h, mode="clip")
+                    h += np.multiply(g, g, out=scratch)
+                    history[unique] = h
+                    g *= rate
+                    g /= np.sqrt(h, out=h)
+                    w -= g
+                    weights[unique] = w
         return cls(classes, lookup, weights)
 
     def proba(self, example: Features) -> np.ndarray:
