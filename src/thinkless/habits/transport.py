@@ -503,7 +503,13 @@ def _wrap_genai(client: Any, habits: Habits | None) -> bool:
     if async_http is not None and _wrap_http(async_http, habits):
         options = getattr(api_client, "_http_options", None)
         if options is not None and getattr(options, "httpx_async_client", None) is None:
-            options.httpx_async_client = async_http
+            try:
+                options.httpx_async_client = async_http
+            except ValueError:  # it has no such field yet
+                logger.warning(
+                    "with aiohttp installed, this version of google-genai sends async calls "
+                    "past Habits; a newer one does not"
+                )
         # The SDK sends async requests through one inner client per event
         # loop, built on demand; each is wrapped as it is built.
         inner_cls = getattr(async_http, "_inner_client_cls", None)

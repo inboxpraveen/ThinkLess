@@ -9,6 +9,7 @@ import random
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -176,6 +177,26 @@ def test_workers_that_restart_often_still_suspend_a_site(tmp_path: Path) -> None
     assert _site(load_plan(tmp_path))["status"] == "suspended"
 
 
+def test_audits_are_recalled_after_a_plan_that_could_not_be_read_at_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _serving(tmp_path).close()
+    worker = _worker(tmp_path)
+    _calls(worker, 8, changed=False)
+    worker.close()
+    worker = _worker(tmp_path)
+
+    def busy(directory: Path) -> None:
+        raise PermissionError("in use by another process")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("thinkless.habits.runtime.load_plan", busy)
+        assert worker.plan is None
+    worker._refresh_plan(force=True)
+    assert [len(audits) for audits in worker._audits.values()] == [8]
+    worker.close()
+
+
 def test_a_newer_student_does_not_wipe_out_the_audits(tmp_path: Path) -> None:
     habits = _serving(tmp_path)
     first = _site(habits.plan)
@@ -322,7 +343,80 @@ def test_probation_counts_each_input_once() -> None:
     assert trial.lower_bound() < 0.5
 
 
+def test_the_gate_judges_a_frequent_message_by_the_student_that_will_answer_it() -> None:
+    # Held out, nothing hints at its answer. The student that serves has learned it.
+    inputs = [*range(500), *["again"] * 60]
+    scores, agreed = [0.9] * 500 + [0.8] * 60, [True] * 500 + [False] * 60
+    assert select_threshold(scores, agreed, inputs=inputs) is not None
+    held_out = select_threshold(scores, agreed, inputs=inputs)
+    live = select_threshold(scores, agreed, inputs=inputs, calls=[(0.9, True)] * 560)
+    assert held_out is not None
+    assert live is not None
+    assert (held_out.answered, live.answered) == (500, 560)
+    # What it cannot learn still counts every time.
+    wavering = [(0.9, True)] * 500 + [(0.9, i % 2 == 0) for i in range(60)]
+    assert select_threshold(scores, agreed, inputs=inputs, calls=wavering) is None
+
+
+def test_one_frequent_message_does_not_take_a_site_away(tmp_path: Path) -> None:
+    rng = random.Random(4)
+    habits = Habits(tmp_path, learn_every=None, confirm_calls=0)
+    for i in range(900):
+        if i % 8 == 0:
+            _reply(habits, "shoes table garden phone morning", "cancel")
+        else:
+            _reply(habits, *ticket(rng))
+    entry = _site(habits.learn())
+    assert entry["status"] == "active"
+    assert entry["evidence"]["coverage"] > 0.9
+    assert _reply(habits, "shoes table garden phone morning", "cancel")
+    habits.close()
+
+
 # ------------------------------------------------------------- probation that ends
+
+
+def test_probation_starts_over_when_the_student_cannot_read_the_new_prompt(tmp_path: Path) -> None:
+    habits = Habits(tmp_path, learn_every=None, confirm_calls=99, audit=0.0)
+    rng = random.Random(7)
+
+    def send(count: int, system: str) -> int:
+        answered = 0
+        for _ in range(count):
+            text, intent = ticket(rng)
+            body = request_body(text)
+            body["messages"][0]["content"] = system
+            sent = habits.begin(body, {"x-thinkless-site": "Route"})
+            assert sent is not None
+            answered += sent.answered_locally
+            if not sent.answered_locally:
+                reply = {"intent": intent, "wants_human": "person" in text}
+                habits.finish(sent, completion(json.dumps(reply)))
+        return answered
+
+    send(400, "You route tickets.\nAnswer in JSON.")
+    first = _site(habits.learn())
+    assert first["status"] == "probation"
+    after = "Answer in JSON.\nYou route tickets."  # a deploy moves the lines
+    send(60, after)
+    waiting = _site(habits.learn())
+    assert (waiting["student"], waiting["status"]) == (first["student"], "probation")
+    send(60, after)
+    second = _site(habits.learn())
+    assert (second["student"] != first["student"], second["status"]) == (True, "probation")
+    send(120, after)
+    assert _site(habits.learn())["status"] == "active"
+    assert send(100, after) > 80
+    habits.close()
+
+
+def test_probation_on_a_few_messages_does_not_go_on_for_good() -> None:
+    trial = Trial(LearnOptions(confirm_calls=200))
+    for i in range(800):
+        assert not trial.over
+        trial.add(f"message {i % 80}", True)
+    assert trial.over
+    assert trial.lower_bound() < 0.97  # 80 cannot show it
 
 
 def test_a_student_that_cannot_be_read_is_trained_again(tmp_path: Path) -> None:
@@ -380,6 +474,39 @@ def test_a_site_without_calls_is_not_kept_for_good(tmp_path: Path, why: str) -> 
         plan["sites"], logs = {"gone": before}, here / "calls"
     save_plan(plan, here)
     assert before["id"] not in learn(here, calls=[logs], options=options)["sites"]
+
+
+def test_a_prompt_without_a_fixed_line_replaces_no_other_site() -> None:
+    quiet = {"id": "quiet", "base": "b", "status": "active", "template": ["a line"]}
+    plan: dict[str, Any] = {"sites": {"loose": {"id": "loose", "base": "b", "template": []}}}
+    learn_module._keep_unseen(plan, {"sites": {"quiet": quiet}}, LearnOptions())
+    assert set(plan["sites"]) == {"loose", "quiet"}
+
+
+def test_a_suspension_goes_with_the_site_that_replaces_another(tmp_path: Path) -> None:
+    _record(tmp_path)
+    plan = _suspend(learn(tmp_path, options=NOW), "2099-01-01T00:00:00.000+00:00")
+    entry = _site(plan)
+    # As an earlier version, which did not count a line of one letter, wrote it down.
+    entry = {**entry, "id": "before", "template": entry["template"][1:]}
+    save_plan({**plan, "sites": {"before": entry}}, tmp_path)
+    found = _site(learn(tmp_path, options=NOW))
+    assert found["id"] != "before"
+    assert (found["status"], found["suspended_at"]) == ("suspended", entry["suspended_at"])
+
+
+def test_a_quiet_site_of_an_earlier_version_does_not_start_learning(tmp_path: Path) -> None:
+    _record(tmp_path)
+    plan = learn(tmp_path, options=NOW)
+    entry = _site(plan)
+    del entry["seen"]["order"]
+    for unseen, outdated in ((None, True), (entry["activated_at"], False)):
+        changed = {**entry, **({"unseen_since": unseen} if unseen else {})}
+        save_plan({**plan, "sites": {entry["id"]: changed}}, tmp_path)
+        habits = Habits(tmp_path)
+        habits.refresh()
+        assert habits._outdated is outdated
+        habits.close()
 
 
 # ------------------------------------------------------ killed processes, open files
@@ -471,6 +598,18 @@ def test_other_logs_are_read_within_the_same_limits(tmp_path: Path) -> None:
     assert read(max_observations=60) == every[-60:]
     assert read(max_read_chars=1000) == every[-10:]
     assert read(max_read_chars=7000) == every[-70:]
+
+
+def test_calls_that_repeat_do_not_go_past_the_text_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The newest 1,000 calls repeat 90 messages. The other 30 are far back.
+    texts = [f"rare {i} " + "x" * 90 for i in range(30)]
+    texts += [f"often {i % 90} " + "x" * 90 for i in range(1000)]
+    monkeypatch.setattr(learn_module, "_text", lambda site, observation: observation)
+    site: Any = SimpleNamespace(answered=texts)
+    options = LearnOptions(max_text_chars=20_000)
+    chosen, _, inputs = learn_module._newest_within(site, options, 99)
+    assert len(set(inputs)) == 99
+    assert len(chosen) < 220
 
 
 def test_texts_of_dropped_calls_are_not_kept(monkeypatch: pytest.MonkeyPatch) -> None:

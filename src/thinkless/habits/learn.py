@@ -27,7 +27,7 @@ import threading
 import time
 import uuid
 from collections import Counter, deque
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -322,8 +322,13 @@ class LearnOptions:
             raise ValueError("folds must be at least 2")
 
 
-def _now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+def _now(timespec: str = "seconds") -> str:
+    return datetime.now(timezone.utc).isoformat(timespec=timespec)
+
+
+def _moment() -> str:
+    """Now, as exact as the times of the calls it is compared with."""
+    return _now("milliseconds")
 
 
 def _cross_fit(
@@ -370,6 +375,32 @@ def _cross_fit(
             scores[i] = score
             agreed[i] = all(answer[name] == labels[name][i] for name in labels)
     return scores, agreed
+
+
+def _as_served(
+    model: SiteModel,
+    texts: Sequence[str],
+    labels: Mapping[str, Sequence[str]],
+    features: Sequence[Mapping[int, float]],
+    inputs: Sequence[bytes],
+    measured: tuple[Sequence[float], Sequence[bool]],
+) -> list[tuple[float, bool]]:
+    """Confidence and agreement for every call, as the student that will serve gives them.
+
+    It has learned the inputs that come again, so for those its own answer is
+    taken. Held out, a frequent message with an answer of its own is always
+    wrong, and would count against the site each time it came.
+    """
+    times = Counter(inputs)
+    own: dict[bytes, tuple[dict[str, str], float]] = {}
+    calls = list(zip(*measured, strict=True))
+    for i, name in enumerate(inputs):
+        if times[name] > 1:
+            if name not in own:
+                own[name] = model.predict(texts[i], features[i])
+            answer, score = own[name]
+            calls[i] = (score, all(answer[field] == labels[field][i] for field in labels))
+    return calls
 
 
 def _field_specs(site: SiteProfile) -> dict[str, Any]:
@@ -504,7 +535,7 @@ def _check_audits(site: SiteProfile, entry: dict[str, Any], options: LearnOption
     if upper is None:
         return
     entry["status"] = "suspended"
-    entry["suspended_at"] = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+    entry["suspended_at"] = _moment()
     entry["reason"] = suspension_reason(len(audits), sum(audits))
     entry["failed_audits"] = {
         "audits": len(audits),
@@ -525,8 +556,8 @@ def _newest_within(
     """The newest answered calls, their texts and what identifies those, within the budgets.
 
     The text budget counts what the features read (the first and last
-    characters of a long input), and never leaves fewer different inputs than
-    the gate needs.
+    characters of a long input). Past it, only inputs that are new are added,
+    until there are as many as the gate needs.
     """
     chosen: list[Observation] = []
     texts: list[str] = []
@@ -535,13 +566,17 @@ def _newest_within(
     used = 0
     for observation in reversed(site.answered[-options.max_calls :]):
         text = _text(site, observation)
+        name = reading(text)
         used += min(len(text), FEATURE_CHARS)
-        if len(different) >= needed and used > options.max_text_chars:
-            break
+        if used > options.max_text_chars:
+            if len(different) >= needed:
+                break
+            if name in different:
+                continue
         chosen.append(observation)
         texts.append(text)
-        inputs.append(reading(text))
-        different.add(inputs[-1])
+        inputs.append(name)
+        different.add(name)
     return chosen[::-1], texts[::-1], inputs[::-1]
 
 
@@ -598,12 +633,14 @@ def _train_and_gate(
         entry["reason"] = "a field could not be learned from its answers"
         return
     scores, agreed = measured
+    live = _as_served(model, texts, labels, features, inputs, measured)
     if suspended_at:
         # After a suspension, only calls made since then count as evidence.
         recent = [i for i, o in enumerate(answered) if (o.ts or "") > suspended_at]
         scores = [scores[i] for i in recent]
         agreed = [agreed[i] for i in recent]
         inputs = [inputs[i] for i in recent]
+        live = [live[i] for i in recent]
     # A score of 0 marks an input unlike the training calls. No threshold admits those.
     rated = [i for i, score in enumerate(scores) if score > 0]
     gate = select_threshold(
@@ -612,6 +649,7 @@ def _train_and_gate(
         target=options.target,
         confidence=options.confidence,
         inputs=[inputs[i] for i in rated],
+        calls=[(score, ok) for score, ok in live if score > 0],
     )
     # Workers can miss an intervening reset, so a published name is never reused.
     stem = f"{site.id}-{uuid.uuid4().hex}"
@@ -651,16 +689,15 @@ class Trial:
 
     It ends after a number of different inputs decided in advance, and every call
     until then counts too. A site that keeps getting the same inputs may never
-    have that many: after ``PATIENCE`` times as many calls, the fewest that can
-    show the target do. When it ends depends on the inputs alone and not on how
-    the student did, so it is a single test.
+    have that many: after ``PATIENCE`` times as many calls, it is judged on those
+    it had. When it ends depends on the inputs alone and not on how the student
+    did, so it is a single test.
     """
 
     PATIENCE = 4
 
     def __init__(self, options: LearnOptions) -> None:
         self.needed = confirmation_size(options)
-        self._fewest = min_evidence(options.target, options.confidence)
         self._confidence = options.confidence
         self._first: dict[bytes, bool] = {}
         self._calls = self._matched = 0
@@ -681,9 +718,7 @@ class Trial:
 
     @property
     def over(self) -> bool:
-        return self.inputs >= self.needed or (
-            self._calls >= self.PATIENCE * self.needed and self.inputs >= self._fewest
-        )
+        return self.inputs >= self.needed or self._calls >= self.PATIENCE * self.needed
 
     def lower_bound(self) -> float:
         return min(
@@ -700,23 +735,31 @@ def _confirm(
     The test uses the first ``confirm_calls`` different inputs it was confident on
     after its probation began. See :class:`Trial`. Returns ``True`` when the
     entry is settled for this round (confirmed, or still collecting), and
-    ``False`` when the student failed and a new one should be trained.
+    ``False`` when the student failed, or cannot read what the site gets now,
+    and a new one should be trained.
     """
     since = str(before.get("probation_since") or "")
     student = before.get("student")
     trial = Trial(options)
+    read = unread = 0
     for observation in site.observations:
         if trial.over:
             break
         local = observation.local or {}
         if (observation.ts or "") <= since:
             continue
-        if local.get("student") != student or not local.get("confident"):
+        if local.get("student") != student:
+            unread += observation.output is not None
+            continue
+        read += 1
+        if not local.get("confident"):
             continue
         agreement = observation.agreement
         if agreement is not None:
             trial.add(_text(site, observation), agreement)
     kept = ["student", "threshold", "evidence", "probation_since", "trained_on", "learned_at"]
+    if not trial.over and unread >= trial.needed and unread > read:
+        return False  # the prompt or its options changed, and no such call is ever scored
     if not trial.over:
         for key in kept:
             entry[key] = before.get(key)
@@ -743,7 +786,8 @@ def _confirm(
     _keep_response(entry, before)
     entry["evidence"] = {**dict(before.get("evidence") or {}), "confirmation": confirmation}
     entry["status"] = "active"
-    entry["activated_at"] = entry["serving_since"] = _now()
+    entry["activated_at"] = _now()
+    entry["serving_since"] = _moment()
     entry.pop("probation_since", None)
     entry["reason"] = (
         f"{trial.agreed} of {trial.inputs} new calls agreed with the LLM in shadow "
@@ -767,6 +811,34 @@ def _prune_models(root: Path, entries: Mapping[str, Any]) -> None:
                 logger.debug("could not delete %s: %s", path, exc)
 
 
+def _same_prompt(one: Iterable[str], other: Iterable[str]) -> bool:
+    """Whether one of two templates reads as the other with lines added.
+
+    One without any line says nothing about where its calls come from.
+    """
+    a, b = frozenset(one), frozenset(other)
+    return bool(a and b) and (a <= b or b <= a)
+
+
+def _suspended_before(
+    site: SiteProfile, earlier: Mapping[str, Any], current: Collection[str]
+) -> dict[str, Any]:
+    """The suspension of the site that this one replaces, if there is one.
+
+    A line more or less in a prompt makes another site of the same calls. What
+    the audits said about those still counts.
+    """
+    times = [
+        str(entry.get("suspended_at") or "")
+        for site_id, entry in earlier.items()
+        if site_id not in current
+        and entry.get("status") == "suspended"
+        and entry["base"] == site.base
+        and _same_prompt(entry.get("template") or (), site.template)
+    ]
+    return {"status": "suspended", "suspended_at": max(times)} if any(times) else {}
+
+
 def learn_sites(
     sites: Iterable[SiteProfile],
     directory: str | Path,
@@ -784,10 +856,12 @@ def learn_sites(
     entries: dict[str, Any] = {}
     earlier = (previous or {}).get("sites", {})
     stricter = previous is not None and _stricter(options, previous)
+    sites = list(sites)
+    current = {site.id for site in sites}
     for site in sites:
         if cancel is not None and cancel.is_set():
             raise LearningCancelledError("learning was stopped")
-        before = earlier.get(site.id) or {}
+        before = earlier.get(site.id) or _suspended_before(site, earlier, current)
         try:
             entry = _entry(site)
         except Exception:  # one odd site must not keep the others from learning
@@ -832,7 +906,7 @@ def learn_sites(
             # answers only once it passes one more test on those.
             needed = confirmation_size(options)
             entry["status"] = "probation"
-            entry["probation_since"] = _now()
+            entry["probation_since"] = _moment()
             entry.pop("activated_at", None)
             entry["reason"] = (
                 f"{entry['reason']}; now checked in shadow on {needed} new calls "
@@ -855,7 +929,7 @@ def learn_sites(
             # When the site earned its place. A newer student does not change that, or
             # each one would wipe out what the audits showed so far.
             earned = before.get("serving_since") or before.get("activated_at")
-            entry["serving_since"] = earned if _serving(before) and earned else _now()
+            entry["serving_since"] = earned if _serving(before) and earned else _moment()
             _check_audits(site, entry, options)
     return {
         "schema": PLAN_SCHEMA,
@@ -952,17 +1026,17 @@ def _keep_unseen(
         return
     stricter = _stricter(options, previous)
     oldest = (datetime.now(timezone.utc) - timedelta(days=UNSEEN_DAYS)).isoformat()
-    bases: dict[str, list[frozenset[str]]] = {}
+    bases: dict[str, list[list[str]]] = {}
     for entry in plan["sites"].values():
-        bases.setdefault(entry["base"], []).append(frozenset(entry.get("template") or ()))
+        bases.setdefault(entry["base"], []).append(entry.get("template") or [])
     for site_id, before in (previous.get("sites") or {}).items():
         status = before.get("status")
         if site_id in plan["sites"] or status not in ("active", "probation", "suspended"):
             continue
         if stricter and status != "suspended":
             continue  # it qualified under a target that no longer counts
-        template = frozenset(before.get("template") or ())
-        if any(t <= template or template <= t for t in bases.get(before["base"], ())):
+        template = before.get("template") or []
+        if any(_same_prompt(template, other) for other in bases.get(before["base"], ())):
             continue
         since = before.get("unseen_since") or _now()
         if str(since) >= oldest:
