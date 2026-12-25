@@ -13,7 +13,7 @@ Safer in production, and lighter. We went looking for ways to break ThinkLess, a
 - **More changes to a prompt send the call to your LLM**: its lines in another order, a flag of one letter, an instruction added inside a message, and a tool that failed.
 - An answer that is not one of a question's options, or outside its scale, counts as an error (`error: invalid answer`) and the next provider is asked. It used to be accepted when its confidence was high.
 - `deadline_ms` includes the time an async call waits for a free thread.
-- A decision takes about a quarter less time and holds a third less memory. `import thinkless` is a third faster and needs 8 MB less. Habits trains in less memory: 280 MB where it took 1,240, for 200 possible answers and long inputs.
+- A decision takes about a quarter less time and holds a third less memory. `import thinkless` is a quarter faster and needs 8 MB less. Habits learns in about a third less time and in less memory: 280 MB where it took 1,240, for 200 possible answers and long inputs.
 - The documentation has a new look, and no longer loads fonts from Google.
 
 ### Fixed
