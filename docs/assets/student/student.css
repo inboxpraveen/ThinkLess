@@ -1,75 +1,69 @@
-#student-test { margin: 1rem 0 2rem; }
+#student-test { margin: 1rem 0 2rem; font-family: var(--display); }
+.md-typeset #student-test > p { max-width: 36rem; }
 .st-input {
   width: 100%;
   box-sizing: border-box;
-  padding: 0.6rem 0.7rem;
-  font: inherit;
-  color: var(--md-default-fg-color);
-  background: var(--md-code-bg-color);
-  border: 1px solid var(--md-default-fg-color--lighter);
-  border-radius: 0.3rem;
+  padding: 0.7rem 0.8rem;
+  font: 400 1.05rem/1.4 var(--reading);
+  color: var(--ink);
+  background: var(--wash);
+  border: 1.5px solid var(--ink);
+  border-radius: 0;
   resize: vertical;
 }
-.st-input:focus { outline: 2px solid var(--md-accent-fg-color); outline-offset: 1px; }
+.st-input:focus { outline: 3px solid var(--spot); outline-offset: 2px; }
 .st-examples { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-bottom: 1rem; }
 .st-chip {
-  font: inherit;
-  font-size: 0.7rem;
+  font: 500 0.76rem/1.3 var(--display);
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  padding: 0.25rem 0.6rem;
-  color: var(--md-default-fg-color);
-  background: var(--md-code-bg-color);
-  border: 1px solid var(--md-default-fg-color--lightest);
-  border-radius: 1rem;
+  padding: 0.38rem 0.7rem 0.3rem;
+  color: var(--ink);
+  background: transparent;
+  border: 1.5px solid var(--rule);
   cursor: pointer;
 }
-.st-chip:hover { border-color: var(--md-accent-fg-color); }
+.st-chip:hover { border-color: var(--ink); }
 .st-result {
-  padding: 0.8rem 1rem;
-  border: 1px solid var(--md-default-fg-color--lightest);
-  border-radius: 0.4rem;
+  padding: 0.9rem 0 1rem;
+  border-block: 3px solid var(--ink);
   min-height: 6rem;
 }
 .st-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.6rem; }
-.st-head strong { font-size: 1rem; }
-.st-muted { color: var(--md-default-fg-color--light); font-size: 0.7rem; }
+.st-head strong { font-size: 1.15rem; }
+.md-typeset .st-muted { font: 400 0.78rem/1.45 var(--display); color: var(--ink-3); }
+/* Answered here: filled. Sent on: outlined. The words say the same. */
 .st-badge {
   display: inline-block;
-  padding: 0.05rem 0.5rem;
-  border-radius: 1rem;
-  font-size: 0.65rem;
-  font-weight: 700;
+  padding: 0.16rem 0.5rem 0.08rem;
+  font: 650 0.72rem/1.3 var(--display);
   white-space: nowrap;
+  border: 1.5px solid var(--ink);
 }
-.st-local { background: #1b7f4d; color: #fff; }
-.st-llm { background: #8a5a00; color: #fff; }
+.st-local { background: var(--ink); color: var(--paper); }
+.st-llm { background: transparent; color: var(--ink); }
 .st-bars { margin: 0.6rem 0 0.2rem; }
 .st-bar-row {
   display: grid;
   grid-template-columns: minmax(8rem, 16rem) 1fr 3.5rem;
   gap: 0.6rem;
   align-items: center;
-  font-size: 0.7rem;
+  font-size: 0.8rem;
 }
 .st-bar-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.st-bar-track { height: 0.5rem; background: var(--md-default-fg-color--lightest); border-radius: 0.25rem; }
-.st-bar { height: 100%; background: var(--md-primary-fg-color); border-radius: 0.25rem; }
+.st-bar-track { height: 0.6rem; background: var(--wash-2); }
+.st-bar { height: 100%; background: var(--spot); }
 .st-bar-value { text-align: right; font-variant-numeric: tabular-nums; }
-.st-counters { font-variant-numeric: tabular-nums; min-height: 1.4em; }
+.md-typeset .st-counters { font: 500 0.84rem/1.45 var(--display); font-variant-numeric: tabular-nums; min-height: 1.4em; }
 .st-table { max-height: 24rem; overflow: auto; }
-.st-table table { font-size: 0.68rem; }
-.st-miss td { background: rgba(200, 60, 40, 0.12); }
-.st-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: 0.6rem; }
-.st-stat {
-  padding: 0.7rem;
-  border: 1px solid var(--md-default-fg-color--lightest);
-  border-radius: 0.4rem;
-}
-.st-stat strong { display: block; font-size: 1.2rem; }
-.st-stat span { font-size: 0.68rem; color: var(--md-default-fg-color--light); }
+.md-typeset .st-table table:not([class]) { font-size: 0.76rem; }
+.st-miss td { background: color-mix(in srgb, #d8402a 16%, transparent); }
+.st-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: 0 1.2rem; }
+.st-stat { padding: 0.7rem 0 1rem; border-top: 3px solid var(--ink); }
+.st-stat strong { display: block; font-size: 1.7rem; font-weight: 750; line-height: 1.1; letter-spacing: -0.03em; }
+.st-stat span { display: block; font-size: 0.78rem; line-height: 1.35; color: var(--ink-2); }
 @media (max-width: 600px) {
   .st-bar-row { grid-template-columns: 1fr 4rem; }
   .st-bar-track { display: none; }

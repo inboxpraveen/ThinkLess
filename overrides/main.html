@@ -1,5 +1,10 @@
 {% extends "base.html" %}
 
+{% block fonts %}
+  <link rel="preload" href="{{ 'assets/fonts/anek-latin.woff2' | url }}" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="{{ 'assets/fonts/newsreader.woff2' | url }}" as="font" type="font/woff2" crossorigin>
+{% endblock %}
+
 {#- Link previews for shared docs pages: the same 1280x640 card as the GitHub repository. -#}
 {% block extrahead %}
   {%- set description = page.meta.description if page and page.meta and page.meta.description else config.site_description -%}

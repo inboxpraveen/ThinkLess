@@ -1,0 +1,24 @@
+{% extends "main.html" %}
+
+{#- The page's text up to the marker goes beside the drawing, the rest below as usual. -#}
+{% set parts = page.content.split("<!-- end of the opening -->") %}
+
+{% block hero %}
+  <section class="opening">
+    <div class="opening-inner md-grid">
+      <div class="opening-text md-typeset">
+        {{ parts[0] }}
+      </div>
+      <div class="railway md-typeset"></div>
+    </div>
+  </section>
+{% endblock %}
+
+{% block content %}
+  {{ parts[1] }}
+{% endblock %}
+
+{% block scripts %}
+  {{ super() }}
+  <script src="{{ 'assets/railway/stage.js' | url }}" defer></script>
+{% endblock %}
