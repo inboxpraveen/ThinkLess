@@ -9,6 +9,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
+import httpx
 import pytest
 
 from tests.conftest import FakeProvider, yes_answer
@@ -23,6 +24,14 @@ from thinkless.server.app import create_app
 URGENT = YesNo("Is it urgent?", name="urgent")
 BODY = {"state": "x", "questions": ["urgent"]}
 JSON = {"content-type": "application/json"}
+
+
+class RefusedError(RuntimeError):
+    """An error reply, as the SDKs raise it."""
+
+    def __init__(self, status: int) -> None:
+        super().__init__(f"HTTP {status}")
+        self.status_code = status
 
 
 def _held(release: threading.Event) -> Engine:
@@ -270,3 +279,39 @@ def test_a_hosted_model_that_is_down_does_not_stop_the_server(caplog) -> None:
         TestClient(create_app(Engine([Broken("gliner", {}), good]), [URGENT])),
     ):
         pass
+
+
+@pytest.mark.parametrize("error", [RefusedError(401), ImportError("no module named openai")])
+def test_a_hosted_model_that_can_never_work_stops_the_server_at_the_start(error) -> None:
+    class Hosted(FakeProvider):
+        remote = True
+
+        def warmup(self) -> None:
+            raise error
+
+    app = create_app(Engine([Hosted("jev", {})]), [URGENT])
+    with pytest.raises(type(error)), TestClient(app):
+        pass
+
+
+@pytest.mark.parametrize(
+    "error", [RefusedError(429), RefusedError(503), httpx.ConnectError("refused")]
+)
+def test_a_hosted_model_that_may_come_back_does_not(error) -> None:
+    class Hosted(FakeProvider):
+        remote = True
+
+        def warmup(self) -> None:
+            raise error
+
+    with TestClient(create_app(Engine([Hosted("jev", {})]), [URGENT])) as client:
+        assert client.get("/healthz").status_code == 200
+
+
+def test_routes_the_application_adds_are_its_own_to_protect() -> None:
+    app = create_app(Engine([]), [URGENT], api_key="right", warmup=False)
+    app.add_api_route("/v1/extra", lambda: {"ok": True})
+    client = TestClient(app)
+    assert client.get("/v1/extra").status_code == 200
+    for method, path in (("get", "questions"), ("post", "decide"), ("post", "systemone")):
+        assert client.request(method, f"/v1/{path}").status_code == 401

@@ -8,7 +8,18 @@ import pytest
 from typer.testing import CliRunner
 
 from tests.conftest import FakeProvider, choice_answer
-from thinkless import Answer, Choice, Engine, Extract, MemorySink, Plane, Score, Tracer, YesNo
+from thinkless import (
+    Answer,
+    Choice,
+    Engine,
+    Extract,
+    MemorySink,
+    MultiChoice,
+    Plane,
+    Score,
+    Tracer,
+    YesNo,
+)
 from thinkless.bench.metrics import wilson_interval
 from thinkless.cli.shadow import shadow_app
 from thinkless.shadow import Shadow, agree, build_report, check_rollout, export_labels, read_log
@@ -672,3 +683,28 @@ def test_cli_report_and_export(tmp_path) -> None:
     exported = runner.invoke(shadow_app, ["export", str(log), "--out", str(out)])
     assert exported.exit_code == 0, exported.output
     assert "Wrote 5 rows" in exported.output
+
+
+@pytest.mark.parametrize(
+    ("question", "primary", "kept"),
+    [
+        (URGENT, "Yes", True),
+        (URGENT, "it is my mother, Ann", False),
+        (INTENT, "Refund ", True),
+        (INTENT, "refund for Ann", False),
+        (Score("How bad?", levels=["low", "high"], name="bad"), "High", True),
+        (Score("How bad?", levels=["low", "high"], name="bad"), 4471, False),
+        (MultiChoice("Which?", options=["a", "b"], name="which"), ["A", "b"], True),
+        (MultiChoice("Which?", options=["a", "b"], name="which"), ["a", "Ann"], False),
+        (ORDER, {"order_id": "4471"}, False),
+    ],
+)
+def test_capture_off_keeps_an_answer_only_if_it_is_an_option(
+    tmp_path, question, primary, kept
+) -> None:
+    log = tmp_path / "s.jsonl"
+    engine = Engine([FakeProvider("fake", {})])
+    with Shadow(engine, log=log, background=False, capture_content=False) as shadow:
+        shadow.compare("x", question, lambda: primary)
+    (record,) = read_log(log)
+    assert record["primary"]["value"] == (primary if kept else "[redacted]")

@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import enum
 import json
 import logging
 import math
 import threading
 import time
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +29,7 @@ from thinkless import (
     YesNo,
 )
 from thinkless._clean import clean_state
+from thinkless._json import jsonable
 from thinkless.decision import Answer, Status
 from thinkless.providers import Rules
 from thinkless.providers.base import DecisionProvider, ProviderResult
@@ -468,3 +471,65 @@ def test_a_rule_is_inspected_once(monkeypatch) -> None:
     monkeypatch.setattr(inspect, "signature", None)
     decision = Engine([rules]).decide("x", YesNo("Is it urgent?", name="urgent"))
     assert decision.value is True
+
+
+# ---------------------------------------------------- what callers rely on
+
+
+def test_a_rule_that_finds_more_than_was_asked_still_answers() -> None:
+    order = Extract(fields={"order_id": "The order number"}, name="order")
+    rules = Rules()
+    rules.extract("order", order_id=r"#(\d+)", email=r"(\S+@\S+)")
+    decision = Engine([rules]).decide("order #42 from a@b.c", order)
+    assert decision.value == {"order_id": "42"}
+    # None of these is a field: that rule answers some other question.
+    wrong = Rules()
+    wrong.add("order", lambda state: {"id": "42"})
+    assert not Engine([wrong]).decide("order #42", order).accepted
+
+
+def test_a_name_that_is_not_text_does_not_stop_the_application(tmp_path: Path) -> None:
+    class Stage(enum.Enum):
+        TRIAGE = "triage"
+
+    sink = MemorySink()
+    engine = Engine([Fixed()], tracer=Tracer([sink, JSONLSink(tmp_path)]))
+    with engine.run(4471), engine.step(Stage.TRIAGE):
+        engine.rule(404, True)
+    assert {s.name for s in sink.spans} == {"4471", "triage", "404"}
+    assert len(list(tmp_path.glob("*.jsonl"))) == 1
+
+
+def test_each_item_made_while_iterating_is_cleaned_on_its_own() -> None:
+    class Rows(list[Any]):
+        def __iter__(self) -> Any:
+            return (("row " + str(n) + chr(0),) for n in range(len(self)))
+
+    assert clean_state({"rows": Rows([0] * 8)})["rows"] == [["row " + str(n)] for n in range(8)]
+
+
+def test_a_console_added_during_a_run_prints_it_as_one_trace() -> None:
+    printed: list[Any] = []
+    tracer = Tracer()
+    engine = Engine([Fixed()], tracer=tracer)
+    with engine.run("ticket"):
+        tracer.add_sink(ConsoleSink(render=printed.append))
+        engine.decide("a", TEAM)
+        engine.decide("b", TEAM)
+    assert len(printed) == 1
+    assert [s["name"] for s in printed[0]][-1] == "ticket"
+
+
+def test_nested_dataclasses_are_traced_as_deep_as_before() -> None:
+    @dataclass
+    class Node:
+        value: int
+        child: Any = None
+
+    node = Node(0)
+    for value in range(1, 7):
+        node = Node(value, node)
+    found = jsonable(node)
+    for value in range(6, -1, -1):
+        assert found["value"] == value
+        found = found["child"]

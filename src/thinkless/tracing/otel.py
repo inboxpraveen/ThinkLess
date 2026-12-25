@@ -114,9 +114,14 @@ class OTelSink:
         force_flush = getattr(self._provider, "force_flush", None)
         if force_flush is None:
             return
-        flushing = threading.Thread(
-            target=force_flush, args=(timeout_millis,), name="thinkless-otel-flush", daemon=True
-        )
+
+        def flush() -> None:
+            try:
+                force_flush(timeout_millis)
+            except Exception as exc:
+                logger.warning("OpenTelemetry export failed: %s: %s", type(exc).__name__, exc)
+
+        flushing = threading.Thread(target=flush, name="thinkless-otel-flush", daemon=True)
         flushing.start()
         flushing.join(timeout_millis / 1000.0 + 0.5)
         if flushing.is_alive():

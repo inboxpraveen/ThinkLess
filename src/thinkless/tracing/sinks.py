@@ -15,7 +15,7 @@ import os
 import re
 import threading
 import time
-from collections import defaultdict
+from collections import defaultdict, deque
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import IO, Any
@@ -35,6 +35,8 @@ __all__ = [
 # Traces a JSONLSink remembers the file of. Spans that end after their root
 # did add a trace that no root will ever remove.
 OPEN_TRACES_KEPT = 10_000
+# Finished traces a ConsoleSink remembers, to know a span that comes too late.
+PRINTED_TRACES_KEPT = 1000
 
 
 class MemorySink:
@@ -246,25 +248,20 @@ class ConsoleSink:
 
     def __init__(self, render: Callable[[list[dict[str, Any]]], None] | None = None) -> None:
         self._lock = threading.Lock()
-        self._pending: dict[str, list[dict[str, Any]]] = {}
+        self._pending: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        self._printed: deque[str] = deque(maxlen=PRINTED_TRACES_KEPT)
         self._render = render
-
-    def on_start(self, span: Span) -> None:
-        if span.is_root:
-            with self._lock:
-                self._pending[span.trace_id] = []
 
     def on_end(self, span: Span) -> None:
         with self._lock:
-            spans = self._pending.get(span.trace_id)
-            if spans is None:
-                spans = []  # it outlived its root, and is printed on its own
-            elif not span.is_root:
-                spans.append(span.to_dict())
+            # A span that outlived its root is printed on its own.
+            late = span.trace_id not in self._pending and span.trace_id in self._printed
+            self._pending[span.trace_id].append(span.to_dict())
+            if not (span.is_root or late):
                 return
-            else:
-                del self._pending[span.trace_id]
-            spans.append(span.to_dict())
+            spans = self._pending.pop(span.trace_id)
+            if not late:
+                self._printed.append(span.trace_id)
         render = self._render
         if render is None:
             from .console import print_trace

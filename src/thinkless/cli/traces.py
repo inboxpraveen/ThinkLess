@@ -16,13 +16,11 @@ console = Console()
 
 
 def existing(paths: Iterable[Path]) -> list[Path]:
-    """The paths, or an error for one that cannot hold traces."""
+    """The paths, or an error for one that is not there."""
     found = list(paths)
     for path in found:
         if not path.exists():
             raise typer.BadParameter(f"{path} does not exist")
-        if path.is_file() and path.suffix != ".jsonl":
-            raise typer.BadParameter(f"{path} is not a .jsonl trace file")
     return found
 
 
@@ -31,6 +29,9 @@ def with_decisions(paths: Iterable[Path]) -> list[Path]:
     from ..tracing.export import iter_decisions
 
     found = existing(paths)
+    for path in found:
+        if path.is_file() and path.suffix != ".jsonl":  # it would be passed over
+            raise typer.BadParameter(f"{path} is not a .jsonl trace file")
     if next(iter_decisions(found), None) is None:
         raise typer.BadParameter(f"no decisions recorded in {', '.join(map(str, found))}")
     return found

@@ -39,7 +39,7 @@ Server and proxy:
 
 - The token is checked before a request is read, and a body has 30 seconds to arrive. Nothing is decided for a caller that hung up.
 - HTTP 422 says what is wrong and no longer repeats the request.
-- A hosted model that is down does not keep the server from starting. `/healthz` says `degraded` when no provider is left.
+- A hosted model that is down or busy does not keep the server from starting. A wrong key still does. `/healthz` says `degraded` when no provider is left.
 - The proxy refuses paths with `..`, and does not show credentials that are part of its upstream's URL.
 
 Traces and the command line:
@@ -55,6 +55,8 @@ Traces and the command line:
 - Habits sites learned by an earlier version forward their calls until the next learning run, which starts on its own after the first call.
 - A site whose traffic repeats the same few messages needs more of it, or does not qualify. It takes at least 99 different ones. For a fixed set of messages, use a cache.
 - `confirm_calls` from 1 to 98 counts as 99, since fewer cannot show 97% agreement.
+- `Decision.model_dump(exclude_unset=True)` leaves out more fields, those that hold their default. A plain `model_dump()` is the same.
+- An extracted field that a model fills with the word "None" counts as not found, like "null" and "n/a" before.
 - The decision server needs `create_app(body_timeout_s=...)` if your callers take more than 30 seconds to send a request.
 
 ## 0.10.0 - 2026-12-24

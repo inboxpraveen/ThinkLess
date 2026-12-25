@@ -199,10 +199,11 @@ class OpenAICompatibleLLM(LLM):
         )
         if message is None:
             # Gateways send this with HTTP 200 when the model behind them fails,
-            # and may bill it all the same.
+            # and may bill it all the same. One that used nothing was not billed.
+            used = completion.usage.total_tokens or completion.cost_usd is not None
             raise NoAnswerError(
                 f"{self.model} sent no answer: {_reply_error(response)}",
-                None if usage is None else completion,
+                completion if used else None,
             )
         return completion
 

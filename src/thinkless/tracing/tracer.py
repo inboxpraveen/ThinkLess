@@ -78,7 +78,7 @@ class Tracer:
             span_id=new_span_id(),
             parent_id=parent.span_id if parent else None,
             kind=kind,
-            name=clean_text(name),
+            name=clean_text(name if isinstance(name, str) else str(jsonable(name))),
             plane=plane,
             attributes={k: jsonable(v) for k, v in attributes.items()},
             collectors=parent.collectors if parent else (),

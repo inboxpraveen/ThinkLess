@@ -84,6 +84,18 @@ def _retry_delay(error: Exception, attempt: int) -> float | None:
     return backoff_s(attempt, headers.get("retry-after"))
 
 
+def may_pass(error: BaseException) -> bool:
+    """Whether a hosted model may answer later: nobody was there, or it was busy or broken.
+
+    A wrong key, a model that does not exist or a missing package stays wrong.
+    """
+    status = getattr(error, "status_code", None) or getattr(error, "status", None)
+    if isinstance(status, int):
+        return status in RETRYABLE_STATUS or status >= 500
+    lost = {"APIConnectionError", "TransportError"}  # the SDKs' name for it, and httpx's
+    return isinstance(error, OSError) or any(cls.__name__ in lost for cls in type(error).__mro__)
+
+
 def within(timeout: Any, left: float) -> Any:
     """``timeout`` with every part of it at most ``left`` seconds.
 

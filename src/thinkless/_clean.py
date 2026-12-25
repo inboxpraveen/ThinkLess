@@ -42,7 +42,10 @@ def clean_state(state: Any) -> Any:
 
 
 def _clean(value: Any, path: tuple[int, ...], done: dict[tuple[int, int], Any]) -> Any:
-    """``done`` has what each object became at each depth: one object can be reached in many ways."""
+    """``done`` has what each object became at each depth: one object can be reached in many ways.
+
+    It keeps the object too. An id belongs to another object once its own is gone.
+    """
     if isinstance(value, str):
         return clean_text(value)
     if isinstance(value, (bytes, bytearray)):
@@ -53,8 +56,8 @@ def _clean(value: Any, path: tuple[int, ...], done: dict[tuple[int, int], Any]) 
         return CUT
     known = (id(value), len(path))
     if known not in done:
-        done[known] = _clean_items(value, (*path, id(value)), done)
-    return done[known]
+        done[known] = (value, _clean_items(value, (*path, id(value)), done))
+    return done[known][1]
 
 
 def _clean_items(value: Any, path: tuple[int, ...], done: dict[tuple[int, int], Any]) -> Any:
