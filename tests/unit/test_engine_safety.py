@@ -430,3 +430,41 @@ def test_a_model_that_hangs_does_not_keep_the_inputs_of_callers_that_left() -> N
     release.set()
     batched.close()
     assert Batched(Fixed(remote=True, batches=True)).remote
+
+
+def test_a_decision_stays_small_and_an_unwatched_trace_is_not_built() -> None:
+    spelled: list[Any] = []
+
+    class Watching(Tracer):
+        def content(self, value: Any) -> Any:
+            spelled.append(value)
+            return super().content(value)
+
+    provider = Fixed(True, name="fast")
+    engine = Engine([provider], tracer=Watching(), cache=DecisionCache())
+    question = YesNo("Is it urgent?", name="urgent")
+    for decision in (engine.decide("x", question), engine.decide("x", question)):
+        # Python grows a set from 0.7 KB to 2 KB at its 19th entry, once per decision.
+        assert len(decision.model_fields_set) <= 18
+        assert decision.attempts[0].provider == "fast"
+        assert decision.span_id
+        assert decision.latency_ms >= 0.0
+    assert decision.cached
+    assert spelled == []
+
+    with engine.run("ticket") as run:  # a run keeps its own summary, sinks or not
+        engine.decide("y", question)
+    assert run.summary().decisions == 1
+    assert "y" in spelled
+
+
+def test_a_rule_is_inspected_once(monkeypatch) -> None:
+    import inspect
+
+    rules = Rules()
+    rules.add("urgent", lambda state: None)
+    rules.add("urgent", lambda state, question: question.key == "urgent")
+    rules.add("urgent", lambda *args: False)
+    monkeypatch.setattr(inspect, "signature", None)
+    decision = Engine([rules]).decide("x", YesNo("Is it urgent?", name="urgent"))
+    assert decision.value is True
