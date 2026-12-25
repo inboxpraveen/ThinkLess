@@ -23,12 +23,23 @@ _WORD = re.compile(r"\w+", re.UNICODE)
 BIAS = 0
 """Feature id present in every example, so no example is empty."""
 MAX_CHARS = 4000
+CACHED_WORD_CHARS = 24
+"""Longer words are rare and have many n-grams, so they are cut up every time."""
 
 
-@lru_cache(maxsize=1 << 18)
 def _hash(token: str) -> int:
-    # Tokens repeat across calls, so the cache saves most of the hashing.
     return zlib.crc32(token.encode("utf-8")) or 1
+
+
+def _cut(word: str) -> tuple[str, ...]:
+    """The character n-grams of one word."""
+    padded = f"<{word}>"
+    return tuple("c" + padded[j : j + n] for n in (3, 4) for j in range(len(padded) - n + 1))
+
+
+# Words repeat across calls. The cache is small on purpose: every process that
+# answers calls holds it, and what it holds is text from the inputs.
+_grams = lru_cache(maxsize=1 << 12)(_cut)
 
 
 _LOG = [0.0] + [1.0 + math.log(c) for c in range(1, 64)]
@@ -39,18 +50,16 @@ def featurize(text: str) -> dict[int, float]:
     if len(text) > MAX_CHARS:
         half = MAX_CHARS // 2
         text = text[:half] + "\n" + text[-half:]
-    words = _WORD.findall(text.lower())
-    counts: Counter[str] = Counter()
-    for i, word in enumerate(words):
-        counts["w" + word] += 1
-        if i:
-            counts["b" + words[i - 1] + " " + word] += 1
-        padded = f"<{word}>"
-        for n in (3, 4):
-            for j in range(len(padded) - n + 1):
-                counts["c" + padded[j : j + n]] += 1
+    tokens: list[str] = []
+    before: str | None = None
+    for word in _WORD.findall(text.lower()):
+        tokens.append("w" + word)
+        if before is not None:
+            tokens.append("b" + before + " " + word)
+        tokens += _grams(word) if len(word) <= CACHED_WORD_CHARS else _cut(word)
+        before = word
     features: dict[int, float] = {}
-    for token, count in counts.items():
+    for token, count in Counter(tokens).items():
         key = _hash(token)
         features[key] = features.get(key, 0.0) + (
             _LOG[count] if count < len(_LOG) else 1.0 + math.log(count)

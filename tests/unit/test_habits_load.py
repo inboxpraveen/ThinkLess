@@ -284,3 +284,38 @@ def test_the_proxy_names_the_upstream_failure(tmp_path: Path, caplog, error, sai
     # The details are for whoever runs the proxy.
     assert "10.0.0.7" not in sent.text
     assert f"{error.__name__}: no route to 10.0.0.7" in caplog.text
+
+
+def test_fields_of_one_site_share_what_they_know(tmp_path) -> None:
+    from thinkless.habits.student import SiteModel
+
+    texts = [f"{word} order {i % 7}" for i, word in enumerate(["refund", "cancel", "track"] * 40)]
+    labels = {
+        "intent": [text.split()[0] for text in texts],
+        "money": [str(text.startswith("refund")).lower() for text in texts],
+    }
+    fitted = SiteModel.fit(texts, labels, {"intent": "choice", "money": "yes_no"})
+    assert fitted is not None
+    fitted.save(tmp_path / "student")
+    loaded = SiteModel.load(tmp_path / "student")
+    for model in (fitted, loaded):
+        intent, money = model.fields["intent"], model.fields["money"]
+        assert intent.lookup is money.lookup
+        assert intent.vocab == money.vocab
+        assert set(intent.vocab) == model.known
+    new = ["please refund order 3", "cancel", "", "nothing like the others"]
+    assert [fitted.predict(text) for text in new] == [loaded.predict(text) for text in new]
+    assert loaded.predict("refund order 1")[0] == {"intent": "refund", "money": "true"}
+
+
+def test_the_word_cache_stays_small() -> None:
+    from thinkless.habits import features
+
+    features._grams.cache_clear()
+    for i in range(6000):
+        features.featurize(f"number{i} {'x' * 500}{i}")
+    info = features._grams.cache_info()
+    assert info.currsize <= 1 << 12
+    # A 500 character word has a thousand n-grams. Keeping those would add up.
+    assert features.featurize("y" * 500)
+    assert features._grams.cache_info().misses == info.misses
