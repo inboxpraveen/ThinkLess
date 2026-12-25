@@ -163,6 +163,7 @@ def select_threshold(
     confidence: float = 0.95,
     step: float = 1.1,
     inputs: Sequence[Hashable] | None = None,
+    calls: Sequence[tuple[float, bool]] | None = None,
 ) -> GateResult | None:
     """The least selective threshold that passes, testing in fixed sequence.
 
@@ -183,17 +184,22 @@ def select_threshold(
             one that came once, so a threshold has to pass twice: with each input
             counted once, by its newest answer, and with every call counted.
             ``None`` when no input repeats.
+        calls: The score and agreement of every call, for the second of those. The
+            student that will answer has learned the inputs that repeat, and a
+            held-out one has not, so its answer to those is the one that counts.
+            Defaults to ``scores`` and ``agreed``.
 
     Returns:
         ``None`` when even the most selective candidate fails.
     """
-    every = sorted(zip(scores, agreed, strict=True), key=lambda pair: pair[0], reverse=True)
-    pairs = every
+    every = pairs = list(zip(scores, agreed, strict=True))
     if inputs is not None:
         newest = {name: at for at, name in enumerate(inputs)}
         if len(newest) < len(every):
-            pairs = [(scores[at], agreed[at]) for at in newest.values()]
-            pairs.sort(key=lambda pair: pair[0], reverse=True)
+            pairs = [every[at] for at in newest.values()]
+            every = every if calls is None else list(calls)
+            every.sort(key=lambda pair: pair[0], reverse=True)
+    pairs.sort(key=lambda pair: pair[0], reverse=True)
     n = len(pairs)
     if n < min_evidence(target, confidence):
         return None

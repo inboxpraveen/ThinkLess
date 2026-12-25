@@ -231,6 +231,7 @@ class Habits:
         self._plan_signature: tuple[int, int, int] | None = None
         self._plan_checked = 0.0
         self._plan_loaded = False
+        self._recalled = False
         self._models: dict[str, SiteModel | None] = {}
         self._by_base: dict[str, list[dict[str, Any]]] = {}
         self._audits: dict[str, deque[bool]] = {}
@@ -315,10 +316,13 @@ class Habits:
             stem = entry.get("student")
             if stem and entry.get("status") in SCORED and stem not in models:
                 models[stem] = loaded[stem] if stem in loaded else self._load_model(str(stem))
-        recalled = {} if self._plan_loaded else self._recall_audits(plan)
+        recalled = {} if self._recalled else self._recall_audits(plan)
+        self._recalled = True
         with self._lock:
             self._outdated = any(
-                entry.get("status") in SCORED and "order" not in (entry.get("seen") or {})
+                entry.get("status") in SCORED
+                and "order" not in (entry.get("seen") or {})
+                and "unseen_since" not in entry  # the log has nothing to say about it
                 for entry in (plan or {}).get("sites", {}).values()
             )
             self._plan = plan

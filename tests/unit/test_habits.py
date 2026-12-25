@@ -2202,12 +2202,11 @@ def test_learning_reads_the_most_recent_calls(tmp_path: Path) -> None:
     plan = learn(tmp_path, options=LearnOptions(max_observations=60))
     (site,) = plan["sites"].values()
     assert site["calls"] == 60
-    # A text budget keeps the newest calls whose inputs fit in it, but never
-    # fewer than the gate needs.
+    # A text budget keeps the newest calls whose inputs fit in it, and past that
+    # one call for each different input the gate still needs.
     plan = learn(tmp_path, options=LearnOptions(max_text_chars=1))
     (site,) = plan["sites"].values()
-    recent = [o.call.messages[-1].text for o in read_calls([tmp_path / "calls"])]
-    assert len(set(recent[-site["evidence"]["calls"] :])) == 100
+    assert (site["calls"], site["evidence"]["calls"]) == (150, 100)
     with pytest.raises(ValueError, match="max_text_chars"):
         LearnOptions(max_text_chars=0)
 

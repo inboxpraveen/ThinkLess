@@ -27,7 +27,7 @@ Habits:
 
 - A suspension is kept when a round of learning fails or another host's clock is behind.
 - Learning from other logs (`habits learn --calls`) keeps the sites that are answering. So does a time without calls, for up to 90 days.
-- One record with an odd time no longer stops learning for every site, a lock left by a killed process expires, and probation can no longer go on for good.
+- One record with an odd time no longer stops learning for every site, a lock left by a killed process expires, and probation can no longer go on for good, also when the prompt changes during it.
 - Threads that log a call at the same moment share one write, and requests do not wait while a new plan is read.
 - An answer that ended in a provider error is not learned from, and does not count against the student.
 - An async client gets the answer it paid for when no worker thread can start.
@@ -52,7 +52,7 @@ Traces and the command line:
 
 ### Upgrading
 
-- Habits sites learned by an earlier version forward their calls until the next learning run, which starts on its own after the first call.
+- Habits sites learned by an earlier version keep answering, and learn again after the first call. A site whose prompt has a line of a single letter or digit then starts over, as after any change to a prompt.
 - A site whose traffic repeats the same few messages needs more of it, or does not qualify. It takes at least 99 different ones. For a fixed set of messages, use a cache.
 - `confirm_calls` from 1 to 98 counts as 99, since fewer cannot show 97% agreement.
 - `Decision.model_dump(exclude_unset=True)` leaves out more fields, those that hold their default. A plain `model_dump()` is the same.
