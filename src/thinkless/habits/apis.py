@@ -29,6 +29,7 @@ from urllib.parse import unquote
 
 from .options import read_options
 from .wire import (
+    FAILED_TOOL,
     MEDIA,
     Call,
     Message,
@@ -69,9 +70,25 @@ class Api(Protocol):
     def collect_stream(self, chunks: Iterable[bytes]) -> dict[str, Any] | None: ...
 
 
+def provider_failed(body: Any) -> bool:
+    """Whether a response that came as HTTP 200 says that the provider failed.
+
+    Gateways answer this way when the model behind them is down or stops halfway.
+    """
+    if not isinstance(body, Mapping):
+        return False
+    if body.get("error"):
+        return True
+    choices = body.get("choices")
+    return isinstance(choices, list) and any(
+        isinstance(c, Mapping) and (c.get("error") or c.get("finish_reason") == "error")
+        for c in choices
+    )
+
+
 def completed_output(api: Api, call: Call, body: Any) -> Output | None:
     """Read a completed teacher response. Malformed envelopes have no usable label."""
-    if not isinstance(body, Mapping) or not body:
+    if not isinstance(body, Mapping) or not body or provider_failed(body):
         return None
     try:
         return api.parse_response(call, body)
@@ -430,10 +447,11 @@ class MessagesApi:
             content = item.get("content")
             blocks = content if isinstance(content, list) else []
             role = str(item.get("role") or "user")
-            if role == "user" and any(
-                isinstance(b, Mapping) and b.get("type") == "tool_result" for b in blocks
-            ):
-                role = "tool"
+            results = [
+                b for b in blocks if isinstance(b, Mapping) and b.get("type") == "tool_result"
+            ]
+            if role == "user" and results:
+                role = FAILED_TOOL if any(b.get("is_error") for b in results) else "tool"
             text, other = _parts(content)
             has_media = has_media or other
             messages.append(Message(role, text))
@@ -911,8 +929,13 @@ class ConverseApi:
                 return None
             blocks = item.get("content") or []
             role = str(item.get("role") or "user")
-            if role == "user" and any(isinstance(b, Mapping) and "toolResult" in b for b in blocks):
-                role = "tool"
+            results = [
+                _mapping(b["toolResult"])
+                for b in blocks
+                if isinstance(b, Mapping) and "toolResult" in b
+            ]
+            if role == "user" and results:
+                role = FAILED_TOOL if any(r.get("status") == "error" for r in results) else "tool"
             text, other = _converse_blocks(blocks)
             has_media = has_media or other
             messages.append(Message(role, text))

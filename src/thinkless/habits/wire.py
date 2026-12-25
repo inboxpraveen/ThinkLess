@@ -68,6 +68,8 @@ def agrees(local: Mapping[str, str], llm: Mapping[str, str] | None) -> bool:
 MEDIA = "the input holds images, audio or files"
 CUT = ("length", "max_tokens", "model_context_window_exceeded")
 """Finish reasons, in lower case, of an answer that hit a token limit."""
+FAILED_TOOL = "failed tool"
+"""The role of a tool result the caller marked as an error. Its text can read like a success."""
 TEXT_FIELD = "$text"
 TOOLS_FIELD = "$tools"
 ROOT_FIELD = "$"
@@ -167,10 +169,10 @@ class Call:
 
     @property
     def roles(self) -> str:
-        """A coarse shape of the conversation: whether tools ran, and who spoke last."""
-        has_tool = any(m.role == "tool" for m in self.messages)
-        last = self.messages[-1].role if self.messages else "none"
-        return f"{'tool+' if has_tool else ''}{last}"
+        """A coarse shape of the conversation: whether tools ran or failed, and who spoke last."""
+        roles = {m.role for m in self.messages}
+        tool = next((f"{role}+" for role in (FAILED_TOOL, "tool") if role in roles), "")
+        return f"{tool}{self.messages[-1].role if self.messages else 'none'}"
 
 
 def _render_tool_calls(calls: Any) -> str:
@@ -347,9 +349,11 @@ def make_output(
 
     Returns:
         ``None`` when the answer breaks the call's contract: malformed JSON, no
-        call to the forced tool or several, or text cut off by a token limit
-        that was not meant to cut it.
+        call to the forced tool or several, text cut off by a token limit
+        that was not meant to cut it, or by an error.
     """
+    if str(finish_reason).lower() == "error":
+        return None
     if str(finish_reason).lower() in CUT and "max_tokens" not in call.settings:
         return None
     common: dict[str, Any] = {
@@ -582,6 +586,8 @@ def collect_stream(chunks: Iterable[bytes]) -> dict[str, Any] | None:
             continue
         if not isinstance(event, Mapping):
             continue
+        if event.get("error"):
+            return None  # the provider failed halfway: what came before is not an answer
         seen = True
         model = event.get("model") or model
         if isinstance(event.get("usage"), Mapping):
