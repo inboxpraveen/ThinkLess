@@ -713,7 +713,8 @@ class Engine:
             p for p in self.providers if not self._limits() or p.price_key in LOCAL_PROVIDERS
         ]
         for provider in providers:
-            provider.warmup()
+            with self._warming(provider):
+                provider.warmup()
         if self.llm is not None and (not self._limits() or self.llm.provider in LOCAL_PROVIDERS):
             self.llm.warmup()
         if questions is None:
@@ -723,8 +724,24 @@ class Engine:
             if provider.plane is Plane.LLM:
                 continue
             asked = {k: q for k, q in batch.items() if provider.supports(q)}
-            for _ in range(rounds if asked else 0):
-                provider.answer(state, asked)
+            with self._warming(provider):
+                for _ in range(rounds if asked else 0):
+                    provider.answer(state, asked)
+
+    @contextmanager
+    def _warming(self, provider: DecisionProvider) -> Iterator[None]:
+        """A local model that cannot load never works. A hosted one may be back in a minute."""
+        try:
+            yield
+        except Exception as exc:
+            if not provider.remote:
+                raise
+            logger.warning(
+                "provider %s did not answer at warmup: %s: %s",
+                provider.name,
+                type(exc).__name__,
+                exc,
+            )
 
     def close(self) -> None:
         """Close the providers and the LLM, and flush the traces.

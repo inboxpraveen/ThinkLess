@@ -3,14 +3,38 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Annotated
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
 console = Console()
+
+
+def existing(paths: Iterable[Path]) -> list[Path]:
+    """The paths, or an error for one that cannot hold traces."""
+    found = list(paths)
+    for path in found:
+        if not path.exists():
+            raise typer.BadParameter(f"{path} does not exist")
+        if path.is_file() and path.suffix != ".jsonl":
+            raise typer.BadParameter(f"{path} is not a .jsonl trace file")
+    return found
+
+
+def with_decisions(paths: Iterable[Path]) -> list[Path]:
+    """The paths, or an error when they hold no decision: a wrong path must not look like no drift."""
+    from ..tracing.export import iter_decisions
+
+    found = existing(paths)
+    if next(iter_decisions(found), None) is None:
+        raise typer.BadParameter(f"no decisions recorded in {', '.join(map(str, found))}")
+    return found
+
 
 PathsArg = Annotated[list[Path], typer.Argument(help="Trace files or directories.")]
 
@@ -32,12 +56,17 @@ def trace_export(
     from ..tracing.export import export_trace_labels
 
     written = export_trace_labels(
-        paths, out, question=question, statuses=status, planes=plane, limit=limit
+        with_decisions(paths),
+        out,
+        question=question,
+        statuses=status,
+        planes=plane,
+        limit=limit,
     )
     console.print(f"Wrote {written} rows to {out}.")
     if written == 0:
         console.print(
-            "Nothing to export. Traces written with capture_content=False hold no input to label."
+            "No decision matched. Traces written with capture_content=False hold no input to label."
         )
 
 
@@ -55,12 +84,14 @@ def trace_drift(
 ) -> None:
     """Compare two periods of traces and flag questions whose decisions moved.
 
-    Exits with status 1 when any question is flagged, so it can run in a
-    scheduled job.
+    Exits with status 1 when any question is flagged, and with 2 when a period
+    has no decisions to compare, so it can run in a scheduled job.
     """
     from ..tracing.export import drift_report
 
-    report = drift_report(baseline, current, min_decisions=min_decisions)
+    report = drift_report(
+        with_decisions(baseline), with_decisions(current), min_decisions=min_decisions
+    )
     if as_json:
         typer.echo(json.dumps(report.model_dump(mode="json"), indent=2))
     else:
@@ -76,7 +107,7 @@ def trace_drift(
             table.add_column(column)
         for q in report.questions:
             table.add_row(
-                q.question,
+                escape(q.question),
                 f"{q.baseline} to {q.current}",
                 f"{q.llm_share[0] * 100:.0f}% to {q.llm_share[1] * 100:.0f}%",
                 f"{q.uncertain_share[0] * 100:.0f}% to {q.uncertain_share[1] * 100:.0f}%",

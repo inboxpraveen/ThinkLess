@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import codecs
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from .errors import ConfigurationError
 
 __all__ = ["Settings", "load_env", "resolve_device"]
 
@@ -54,7 +57,15 @@ def load_env(path: str | Path = ".env", *, override: bool = False) -> list[str]:
     if not target.is_file():
         return []
     loaded = []
-    for raw in target.read_text(encoding="utf-8").splitlines():
+    data = target.read_bytes()
+    # Windows PowerShell writes UTF-16 with "echo KEY=... > .env", and some
+    # editors put a byte order mark before UTF-8.
+    encoding = "utf-16" if data[:2] in (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE) else "utf-8-sig"
+    try:
+        text = data.decode(encoding)
+    except UnicodeDecodeError as exc:
+        raise ConfigurationError(f"{target} is not UTF-8 text; save it as UTF-8") from exc
+    for raw in text.splitlines():
         line = raw.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
