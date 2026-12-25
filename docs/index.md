@@ -1,5 +1,6 @@
 ---
 title: ThinkLess
+template: home.html
 description: Your app asks an LLM the same small questions all day. ThinkLess learns the answers from your own LLM and gives the ones it is sure about locally, in milliseconds.
 ---
 
@@ -17,6 +18,8 @@ client = habits.wrap(OpenAI())      # the only change to your code
 ```
 
 [Is this for you?](use-cases/index.md){ .md-button .md-button--primary } [Try it in your browser](student-test.md){ .md-button }
+
+<!-- end of the opening -->
 
 ## Which way in is yours?
 

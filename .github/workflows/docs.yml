@@ -10,6 +10,7 @@ on:
       - "docs/**"
       - "mkdocs.yml"
       - "overrides/**"
+      - "scripts/docs_hooks.py"
       - "src/**"
       - ".github/workflows/docs.yml"
   workflow_dispatch:
