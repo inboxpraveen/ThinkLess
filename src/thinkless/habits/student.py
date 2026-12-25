@@ -93,22 +93,87 @@ def _frequencies(
 
 
 class _Lookup:
-    """Feature id to weight row, for whole arrays of ids at once."""
+    """Feature id to weight row, for whole arrays of ids at once.
 
-    def __init__(self, vocab: Mapping[int, int]) -> None:
-        ids = np.fromiter(vocab.keys(), dtype=np.int64, count=len(vocab))
-        rows = np.fromiter(vocab.values(), dtype=np.int64, count=len(vocab))
-        order = np.argsort(ids)
-        self._ids = ids[order]
-        self._rows = rows[order]
+    Two arrays instead of a ``dict``: a student has up to 65,536 features, and
+    every process that answers calls holds the students of all its sites.
+    """
+
+    __slots__ = ("_rows", "ids")
+
+    def __init__(self, ids: np.ndarray, rows: np.ndarray | None = None) -> None:
+        order = np.argsort(ids, kind="stable")
+        self.ids: np.ndarray = ids[order].astype(np.int64, copy=False)
+        """The known ids, sorted."""
+        self._rows = (order if rows is None else rows[order]).astype(np.int32, copy=False)
+
+    @classmethod
+    def of(cls, vocab: Mapping[int, int]) -> _Lookup:
+        return cls(
+            np.fromiter(vocab.keys(), dtype=np.int64, count=len(vocab)),
+            np.fromiter(vocab.values(), dtype=np.int64, count=len(vocab)),
+        )
 
     def rows(self, keys: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """Rows of the ids in the vocabulary, and which of ``keys`` those are."""
-        if not len(self._ids):
-            return np.zeros(0, np.int64), np.zeros(len(keys), bool)
-        at = np.searchsorted(self._ids, keys).clip(max=len(self._ids) - 1)
-        mask = self._ids[at] == keys
-        return self._rows[at[mask]].astype(np.int32), mask
+        if not len(self.ids):
+            return np.zeros(0, np.int32), np.zeros(len(keys), bool)
+        at = np.searchsorted(self.ids, keys)
+        np.minimum(at, len(self.ids) - 1, out=at)
+        mask = self.ids[at] == keys
+        return self._rows[at[mask]], mask
+
+    def same(self, other: _Lookup) -> bool:
+        return np.array_equal(self.ids, other.ids) and np.array_equal(self._rows, other._rows)
+
+    def by_row(self) -> tuple[np.ndarray, np.ndarray]:
+        """The ids and their rows, in the order of the rows."""
+        order = np.argsort(self._rows, kind="stable")
+        return self.ids[order], self._rows[order]
+
+
+class _Prepared:
+    """The training examples of one site, read once for all its fields."""
+
+    def __init__(self, examples: Sequence[Features]) -> None:
+        self.arrays = [_arrays(example) for example in examples]
+        self.unique, self.first, self.counts = _frequencies(self.arrays)
+        self._read: dict[tuple[int, int], tuple[_Lookup, np.ndarray, np.ndarray, np.ndarray]] = {}
+
+    def ranked(self, most: int) -> np.ndarray:
+        """Positions in ``unique``, most frequent first, ties in the order first seen."""
+        return np.lexsort((self.first, -self.counts))[:most]
+
+    def read(
+        self, max_features: int, min_count: int
+    ) -> tuple[_Lookup, np.ndarray, np.ndarray, np.ndarray]:
+        """The vocabulary, and in it the rows and weights of every example one after
+        the other and where each example starts. Kept for the site's next field."""
+        key = (max_features, min_count)
+        if key not in self._read:
+            lookup = self._vocabulary(max_features, min_count)
+            self._read[key] = (lookup, *self._rows(lookup))
+        return self._read[key]
+
+    def _vocabulary(self, max_features: int, min_count: int) -> _Lookup:
+        # Features seen in a single call cannot generalize; dropping them keeps
+        # the weights small enough to stay in cache while training.
+        ranked = self.ranked(max_features)
+        kept = self.unique[ranked][self.counts[ranked] >= min_count]
+        if not (kept == BIAS).any():
+            kept = np.append(kept, BIAS)
+        return _Lookup(kept)
+
+    def _rows(self, lookup: _Lookup) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        rows: list[np.ndarray] = []
+        values: list[np.ndarray] = []
+        for keys, weights in self.arrays:
+            row, mask = lookup.rows(keys)
+            rows.append(row)
+            values.append(weights[mask])
+        starts = np.zeros(len(rows) + 1, np.int64)
+        np.cumsum([len(row) for row in rows], out=starts[1:])
+        return np.concatenate(rows), np.concatenate(values), starts
 
 
 class LinearModel:
@@ -123,17 +188,22 @@ class LinearModel:
     kind = "linear"
 
     def __init__(
-        self, labels: Sequence[str], vocab: Mapping[int, int], weights: np.ndarray
+        self, labels: Sequence[str], vocab: Mapping[int, int] | _Lookup, weights: np.ndarray
     ) -> None:
         self.labels = list(labels)
-        self.vocab = dict(vocab)
         self.weights = weights
-        self._lookup: _Lookup | None = None
+        self.lookup = vocab if isinstance(vocab, _Lookup) else _Lookup.of(vocab)
+
+    @property
+    def vocab(self) -> dict[int, int]:
+        """Feature id to weight row, as a new ``dict``."""
+        ids, rows = self.lookup.by_row()
+        return dict(zip(ids.tolist(), rows.tolist(), strict=True))
 
     @classmethod
     def fit(
         cls,
-        examples: Sequence[Features],
+        examples: Sequence[Features] | _Prepared,
         labels: Sequence[str],
         *,
         epochs: int = 6,
@@ -147,83 +217,87 @@ class LinearModel:
     ) -> LinearModel:
         classes = sorted(set(labels))
         column = {label: i for i, label in enumerate(classes)}
-        keys = [_arrays(example) for example in examples]
-        # Features seen in a single call cannot generalize; dropping them keeps
-        # the weights small enough to stay in cache while training. Ranked by
-        # count, ties in the order first seen.
-        unique, first, counts = _frequencies(keys)
-        ranked = np.lexsort((first, -counts))[:max_features]
-        kept = [int(f) for f in unique[ranked][counts[ranked] >= min_count]]
-        if BIAS not in kept:
-            kept.append(BIAS)
-        vocab = {feature: row for row, feature in enumerate(kept)}
-        lookup = _Lookup(vocab)
-        rows: list[np.ndarray] = []
-        values: list[np.ndarray] = []
-        for example_keys, example_values in keys:
-            row, mask = lookup.rows(example_keys)
-            rows.append(row)
-            values.append(example_values[mask])
+        prepared = examples if isinstance(examples, _Prepared) else _Prepared(examples)
+        lookup, all_rows, all_values, starts = prepared.read(max_features, min_count)
+        lengths = np.diff(starts)
         target = np.array([column[label] for label in labels], dtype=np.int64)
-        weights = np.zeros((len(kept), len(classes)), dtype=np.float32)
+        weights = np.zeros((len(lookup.ids), len(classes)), dtype=np.float32)
         history = np.full_like(weights, 1e-6)
         rng = np.random.default_rng(seed)
+        # Every step works in the same few buffers. New arrays of this size come
+        # from the operating system each time, which took a third of the training.
+        wide = np.empty((0, len(classes)), np.float32)  # a row per feature of the batch
+        grad, old, seen = (np.empty_like(wide) for _ in range(3))  # a row per distinct one
         for _ in range(epochs):
             if stop is not None and stop():
                 raise TrainingStopped
-            order = rng.permutation(len(examples))
+            order = rng.permutation(len(target))
             for start in range(0, len(order), batch):
                 members = order[start : start + batch]
-                lengths = np.array([len(rows[m]) for m in members])
-                index = np.concatenate([rows[m] for m in members])
-                value = np.concatenate([values[m] for m in members])
-                offsets = np.concatenate(([0], np.cumsum(lengths)[:-1]))
-                logits = np.add.reduceat(weights[index] * value[:, None], offsets, axis=0)
+                sizes = lengths[members]
+                offsets = np.concatenate(([0], np.cumsum(sizes)[:-1]))
+                total = int(sizes.sum())
+                at = np.repeat(starts[members] - offsets, sizes) + np.arange(total)
+                index, value = all_rows[at], all_values[at]
+                if total > len(wide):
+                    wide = np.empty((total, len(classes)), np.float32)
+                part = wide[:total]
+                np.take(weights, index, axis=0, out=part, mode="clip")
+                part *= value[:, None]
+                logits = np.add.reduceat(part, offsets, axis=0)
                 logits -= logits.max(axis=1, keepdims=True)
                 probs = np.exp(logits)
                 probs /= probs.sum(axis=1, keepdims=True)
                 probs[np.arange(len(members)), target[members]] -= 1.0
-                owner = np.repeat(np.arange(len(members)), lengths)
+                owner = np.repeat(np.arange(len(members)), sizes)
                 # Sum the per-feature gradients with one sort and a segmented sum.
                 order_nz = np.argsort(index, kind="stable")
                 ordered = index[order_nz]
-                starts = np.flatnonzero(np.r_[True, ordered[1:] != ordered[:-1]])
-                unique = ordered[starts]
-                contrib = probs[owner[order_nz]] * value[order_nz, None]
-                grad = np.add.reduceat(contrib, starts, axis=0)
-                grad += l2 * weights[unique]
-                seen = history[unique] + grad * grad
-                history[unique] = seen
-                weights[unique] -= rate * grad / np.sqrt(seen)
-        return cls(classes, vocab, weights)
+                firsts = np.flatnonzero(np.r_[True, ordered[1:] != ordered[:-1]])
+                unique = ordered[firsts]
+                np.take(probs, owner[order_nz], axis=0, out=part, mode="clip")
+                part *= value[order_nz, None]
+                if len(unique) > len(grad):
+                    grad, old, seen = (
+                        np.empty((len(unique), len(classes)), np.float32) for _ in range(3)
+                    )
+                g, w, h = grad[: len(unique)], old[: len(unique)], seen[: len(unique)]
+                np.add.reduceat(part, firsts, axis=0, out=g)
+                scratch = part[: len(unique)]  # read above, free again
+                np.take(weights, unique, axis=0, out=w, mode="clip")
+                g += np.multiply(w, l2, out=scratch)
+                np.take(history, unique, axis=0, out=h, mode="clip")
+                h += np.multiply(g, g, out=scratch)
+                history[unique] = h
+                g *= rate
+                g /= np.sqrt(h, out=h)
+                w -= g
+                weights[unique] = w
+        return cls(classes, lookup, weights)
 
     def proba(self, example: Features) -> np.ndarray:
-        if isinstance(example, PackedFeatures):
-            if self._lookup is None:
-                self._lookup = _Lookup(self.vocab)
-            keys, packed = example.arrays()
-            index, mask = self._lookup.rows(keys)
-            value = packed[mask]
-        else:
-            pairs = [(self.vocab[f], v) for f, v in example.items() if f in self.vocab]
-            index = np.array([p[0] for p in pairs], dtype=np.int64)
-            value = np.array([p[1] for p in pairs], dtype=np.float32)
-        if not len(index):
+        keys, values = _arrays(example)
+        rows, mask = self.lookup.rows(keys)
+        return self._proba(rows, values[mask])
+
+    def _proba(self, rows: np.ndarray, values: np.ndarray) -> np.ndarray:
+        if not len(rows):
             return np.full(len(self.labels), 1.0 / len(self.labels))
-        logits = (self.weights[index] * value[:, None]).sum(axis=0).astype(np.float64)
+        logits = (self.weights[rows] * values[:, None]).sum(axis=0).astype(np.float64)
         logits -= logits.max()
         probs = np.exp(logits)
         return np.asarray(probs / probs.sum())
 
     def predict(self, example: Features, text: str) -> tuple[str, float]:
-        probs = self.proba(example)
+        return self._best(self.proba(example))
+
+    def _best(self, probs: np.ndarray) -> tuple[str, float]:
         best = int(probs.argmax())
         return self.labels[best], float(probs[best])
 
     def arrays(self, prefix: str) -> dict[str, np.ndarray]:
-        keys = np.array(list(self.vocab), dtype=np.int64)
-        order = np.array([self.vocab[k] for k in self.vocab], dtype=np.int64)
-        return {f"{prefix}.keys": keys, f"{prefix}.weights": self.weights[order]}
+        ids, rows = self.lookup.by_row()
+        return {f"{prefix}.keys": ids, f"{prefix}.weights": self.weights[rows]}
 
     def meta(self) -> dict[str, Any]:
         return {"kind": self.kind, "labels": self.labels}
@@ -232,9 +306,9 @@ class LinearModel:
     def restore(
         cls, meta: Mapping[str, Any], arrays: Mapping[str, np.ndarray], prefix: str
     ) -> LinearModel:
-        keys = arrays[f"{prefix}.keys"]
-        vocab = {int(k): i for i, k in enumerate(keys.tolist())}
-        return cls(meta["labels"], vocab, np.asarray(arrays[f"{prefix}.weights"], dtype=np.float32))
+        lookup = _Lookup(arrays[f"{prefix}.keys"])
+        weights = np.asarray(arrays[f"{prefix}.weights"], dtype=np.float32)
+        return cls(meta["labels"], lookup, weights)
 
 
 class ConstantModel:
@@ -381,32 +455,33 @@ class ShapeExtractor:
         return cls(meta["pattern"], meta["empty"], meta["rates"])
 
 
-def _share(example: Features, known: Collection[int]) -> float:
-    """How much of an input's weight lies on known features. Nothing to read is 0."""
-    total = found = 0.0
-    for feature, value in example.items():
-        if feature == BIAS:
-            continue
-        total += value * value
-        if feature in known:
-            found += value * value
-    return found / total if total else 0.0
+def _share(keys: np.ndarray, values: np.ndarray, known: np.ndarray) -> float:
+    """How much of an input's weight lies on known features. Nothing to read is 0.
+
+    ``known`` marks which of ``keys`` are known.
+    """
+    words = keys != BIAS
+    squares = values[words].astype(np.float64)
+    squares *= squares
+    total = squares.sum()
+    return float(squares[known[words]].sum() / total) if total else 0.0
 
 
-def _familiarity(examples: Sequence[Features]) -> tuple[frozenset[int], float]:
+def _familiarity(prepared: _Prepared) -> tuple[np.ndarray, float]:
     """The features to know, and the smallest share of them an input should have.
 
     That is half of what nearly every training call has. Each call is measured
     as if it were new: a feature counts as known when two other calls had it.
     """
-    unique, first, counts = _frequencies([_arrays(example) for example in examples])
-    ranked = np.lexsort((first, -counts))[:KNOWN_KEPT]
-    known = frozenset(unique[ranked][counts[ranked] >= 2].tolist())
-    others = frozenset(unique[ranked][counts[ranked] >= 3].tolist())
-    step = max(1, len(examples) // FLOOR_SAMPLE)
-    shares = [_share(example, others) for example in examples[::step]]
+    ranked = prepared.ranked(KNOWN_KEPT)
+    unique, counts = prepared.unique[ranked], prepared.counts[ranked]
+    others = _Lookup(unique[counts >= 3])
+    step = max(1, len(prepared.arrays) // FLOOR_SAMPLE)
+    shares = [
+        _share(keys, values, others.rows(keys)[1]) for keys, values in prepared.arrays[::step]
+    ]
     usual = float(np.quantile(shares, FLOOR_QUANTILE, method="lower")) if shares else 0.0
-    return known, FLOOR_SLACK * usual
+    return unique[counts >= 2], FLOOR_SLACK * usual
 
 
 FieldModel = LinearModel | ConstantModel | ShapeExtractor
@@ -440,20 +515,37 @@ class SiteModel:
         self,
         fields: Mapping[str, FieldModel],
         *,
-        known: Collection[int] | None = None,
+        known: np.ndarray | Collection[int] | None = None,
         floor: float = 0.0,
     ) -> None:
         self.fields = dict(fields)
-        linear = next((m for m in self.fields.values() if isinstance(m, LinearModel)), None)
-        self._own = None if linear is not None or known is None else frozenset(known)
-        self.known: Collection[int] = linear.vocab if linear is not None else (self._own or ())
+        shared: _Lookup | None = None
+        for model in self.fields.values():
+            if not isinstance(model, LinearModel):
+                continue
+            # Fields trained on the same calls know the same features: keep one copy.
+            if shared is not None and shared.same(model.lookup):
+                model.lookup = shared
+            shared = shared or model.lookup
+        self._own: _Lookup | None = None
+        if shared is None and known is not None:
+            ids = known if isinstance(known, np.ndarray) else np.array(sorted(known), np.int64)
+            self._own = _Lookup(ids)
+        self._known = shared or self._own or _Lookup(np.zeros(0, np.int64))
         self.floor = floor
+
+    @property
+    def known(self) -> Collection[int]:
+        """The ids of the features the training calls had."""
+        return frozenset(self._known.ids.tolist())
 
     def familiar(self, example: Features) -> bool:
         """Whether the input is made of what the training calls were made of."""
-        if self.floor <= 0.0:
-            return True
-        return _share(example, self.known) >= self.floor
+        keys, values = _arrays(example)
+        return self._familiar(keys, values, self._known.rows(keys)[1])
+
+    def _familiar(self, keys: np.ndarray, values: np.ndarray, known: np.ndarray) -> bool:
+        return self.floor <= 0.0 or _share(keys, values, known) >= self.floor
 
     @classmethod
     def fit(
@@ -474,7 +566,7 @@ class SiteModel:
             kinds: Per field, its kind from the site profile.
             features: Precomputed features of ``texts``.
         """
-        examples = list(features) if features is not None else [featurize(t) for t in texts]
+        prepared = _Prepared(features if features is not None else [featurize(t) for t in texts])
         models: dict[str, FieldModel] = {}
         for name, field_labels in labels.items():
             kind = kinds[name]
@@ -489,22 +581,27 @@ class SiteModel:
                     label, seen = distinct.most_common(1)[0]
                     models[name] = ConstantModel(label, seen)
                 else:
-                    models[name] = LinearModel.fit(examples, field_labels, seed=seed, stop=stop)
+                    models[name] = LinearModel.fit(prepared, field_labels, seed=seed, stop=stop)
             else:
                 return None
-        known, floor = _familiarity(examples)
+        known, floor = _familiarity(prepared)
         return cls(models, known=known, floor=floor)
 
     def predict(self, text: str, features: Features | None = None) -> tuple[dict[str, str], float]:
         """Each field's label, and the joint confidence, 0 for an unfamiliar input."""
         example = features if features is not None else featurize(text)
+        keys, values = _arrays(example)
+        rows, known = self._known.rows(keys)
         answer: dict[str, str] = {}
         confidence = 1.0
         for name, model in self.fields.items():
-            label, probability = model.predict(example, text)
+            if isinstance(model, LinearModel) and model.lookup is self._known:
+                label, probability = model._best(model._proba(rows, values[known]))
+            else:
+                label, probability = model.predict(example, text)
             answer[name] = label
             confidence *= probability
-        return answer, confidence if self.familiar(example) else 0.0
+        return answer, confidence if self._familiar(keys, values, known) else 0.0
 
     def save(self, path: str | Path) -> None:
         """Write ``<path>.json`` and ``<path>.npz``, atomically."""
@@ -517,7 +614,7 @@ class SiteModel:
             arrays.update(model.arrays(prefix))
             meta[name] = {"prefix": prefix, **model.meta()}
         if self._own is not None:
-            arrays["known"] = np.array(sorted(self._own), dtype=np.uint32)
+            arrays["known"] = self._own.ids.astype(np.uint32)
         npz = target.with_name(target.name + ".npz")
         tmp_npz = npz.with_suffix(".tmp.npz")
         with tmp_npz.open("wb") as weights:
@@ -543,5 +640,4 @@ class SiteModel:
         fields: dict[str, FieldModel] = {}
         for name, spec in meta["fields"].items():
             fields[name] = _KINDS[spec["kind"]].restore(spec, arrays, spec["prefix"])
-        known = arrays["known"].tolist() if "known" in arrays else None
-        return cls(fields, known=known, floor=float(meta.get("floor", 0.0)))
+        return cls(fields, known=arrays.get("known"), floor=float(meta.get("floor", 0.0)))
