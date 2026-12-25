@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 from ..deadline import call_sdk
 from ..decision import Usage
 from ..logs import get_logger
-from .base import LLM, Completion, Message
+from .base import LLM, Completion, Message, NoAnswerError
 
 __all__ = ["OpenAICompatibleLLM", "reported_cost"]
 
@@ -184,14 +184,7 @@ class OpenAICompatibleLLM(LLM):
         usage = getattr(response, "usage", None)
         choice = next(iter(getattr(response, "choices", None) or ()), None)
         message = getattr(choice, "message", None)
-        if message is None:
-            # Gateways send this with HTTP 200 when the model behind them fails.
-            problem = _reply_error(response)
-            if usage is None:
-                raise RuntimeError(f"{self.model} sent no answer: {problem}")
-            # It was billed all the same, so its cost has to reach the spend limits.
-            logger.warning("%s sent no answer: %s", self.model, problem)
-        return Completion(
+        completion = Completion(
             text=getattr(message, "content", None) or "",
             model=getattr(response, "model", None) or self.model,
             usage=Usage(
@@ -204,6 +197,14 @@ class OpenAICompatibleLLM(LLM):
             cost_usd=reported_cost(usage),
             logprobs=_token_logprobs(choice) if logprobs else None,
         )
+        if message is None:
+            # Gateways send this with HTTP 200 when the model behind them fails,
+            # and may bill it all the same.
+            raise NoAnswerError(
+                f"{self.model} sent no answer: {_reply_error(response)}",
+                None if usage is None else completion,
+            )
+        return completion
 
     def close(self) -> None:
         """Close the HTTP connections of a client this object created.
@@ -223,7 +224,7 @@ def _reply_error(response: Any) -> str:
     if error is None:
         error = (getattr(response, "model_extra", None) or {}).get("error")
     text = error.get("message") if isinstance(error, Mapping) else error
-    return str(text or "the reply has no choices")[:300]
+    return str(text or "there is no message in the reply")[:300]
 
 
 def _cached_tokens(usage: Any) -> int:

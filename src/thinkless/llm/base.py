@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from .._clean import clean_state
 from ..decision import Usage
 
-__all__ = ["LLM", "Completion", "Message", "as_messages"]
+__all__ = ["LLM", "Completion", "Message", "NoAnswerError", "as_messages"]
 
 Message = dict[str, str]
 
@@ -42,6 +42,19 @@ class Completion(BaseModel):
     logprobs: list[dict[str, Any]] | None = None
     """Per generated token, when asked for and returned: ``{"token", "logprob",
     "top": [[token, logprob], ...]}``."""
+
+
+class NoAnswerError(RuntimeError):
+    """A backend replied without an answer in the reply.
+
+    ``billed`` is what the backend charged for it, with no text, when it
+    reported any usage. The engine counts that toward the spend limits and
+    then treats the call as the failure it is.
+    """
+
+    def __init__(self, message: str, billed: Completion | None = None) -> None:
+        super().__init__(message)
+        self.billed = billed
 
 
 class LLM(ABC):

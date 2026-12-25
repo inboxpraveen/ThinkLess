@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from .base import LLM, Completion, Message, as_messages
+from .base import LLM, Completion, Message, NoAnswerError, as_messages
 from .factory import from_spec
 from .scripted import ScriptedLLM
 
@@ -23,6 +23,7 @@ __all__ = [
     "AnthropicLLM",
     "Completion",
     "Message",
+    "NoAnswerError",
     "OpenAICompatibleLLM",
     "OpenRouterLLM",
     "ScriptedLLM",

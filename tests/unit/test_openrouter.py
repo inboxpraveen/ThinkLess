@@ -7,6 +7,7 @@ import pytest
 
 from thinkless import (
     Choice,
+    CircuitBreaker,
     ConfigurationError,
     Engine,
     MemorySink,
@@ -16,7 +17,7 @@ from thinkless import (
     YesNo,
     load_env,
 )
-from thinkless.llm import LLM, Completion, Message, OpenRouterLLM, from_spec
+from thinkless.llm import LLM, Completion, Message, NoAnswerError, OpenRouterLLM, from_spec
 from thinkless.llm.openai_compat import OpenAICompatibleLLM, reported_cost
 from thinkless.providers import LLMDecider
 
@@ -278,7 +279,6 @@ def test_failed_retry_keeps_first_completions_usage_and_cost() -> None:
 
 
 def _reply(**fields):
-
     usage = SimpleNamespace(prompt_tokens=100, completion_tokens=0, cost=0.25)
     base = {"model": "m", "choices": None, "usage": usage, "error": None}
     return SimpleNamespace(**{**base, **fields})
@@ -286,22 +286,30 @@ def _reply(**fields):
 
 @pytest.mark.parametrize("choices", ["none", "empty", "null message"])
 def test_a_billed_reply_without_an_answer_is_charged(choices) -> None:
-
     hollow = SimpleNamespace(message=None, finish_reason="error", logprobs=None)
     reply = _reply(choices={"none": None, "empty": [], "null message": [hollow]}[choices])
     completions = SimpleNamespace(create=lambda **_: reply)
     client = SimpleNamespace(chat=SimpleNamespace(completions=completions))
     limit = SpendLimit(1.0)
     llm = OpenAICompatibleLLM("m", client=client, provider="openrouter")
-    engine = Engine([LLMDecider(llm)], llm=llm, spend_limit=limit)
+    sink = MemorySink()
+    breaker = CircuitBreaker(failures=1)
+    engine = Engine(
+        [LLMDecider(llm)], llm=llm, spend_limit=limit, breaker=breaker, tracer=Tracer([sink])
+    )
     decision = engine.decide("x", YesNo("Urgent?", name="urgent"))
     assert not decision.accepted
-    assert limit.spent_usd >= 0.25
-    assert engine.generate("hello").text == ""
+    assert limit.spent_usd == pytest.approx(0.25)
+    # It is a failure like any other, so a gateway that keeps doing this is left alone.
+    engine.decide("x", YesNo("Urgent?", name="urgent"))
+    assert limit.spent_usd == pytest.approx(0.25)
+    with pytest.raises(NoAnswerError, match="no message"):
+        engine.generate("hello")
+    assert limit.spent_usd == pytest.approx(0.5)
+    assert [s.attributes["cost_usd"] for s in sink.spans if s.name == "generate"] == [0.25]
 
 
 def test_an_error_sent_as_a_reply_says_what_went_wrong() -> None:
-
     reply = _reply(usage=None, error={"code": 502, "message": "Provider returned error"})
     completions = SimpleNamespace(create=lambda **_: reply)
     client = SimpleNamespace(chat=SimpleNamespace(completions=completions))
