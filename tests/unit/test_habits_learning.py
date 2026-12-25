@@ -360,7 +360,7 @@ def test_the_gate_judges_a_frequent_message_by_the_student_that_will_answer_it()
 
 def test_one_frequent_message_does_not_take_a_site_away(tmp_path: Path) -> None:
     rng = random.Random(4)
-    habits = Habits(tmp_path, learn_every=None, confirm_calls=0)
+    habits = Habits(tmp_path, learn_every=None, confirm_calls=0, audit=0.0)
     for i in range(900):
         if i % 8 == 0:
             _reply(habits, "shoes table garden phone morning", "cancel")
