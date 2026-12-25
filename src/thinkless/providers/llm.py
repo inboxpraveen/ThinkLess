@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from typing import Any, ClassVar
 
 from ..decision import Answer, Decision, Plane, Usage
-from ..llm.base import LLM, Completion
+from ..llm.base import LLM, Completion, NoAnswerError
 from ..logs import get_logger
 from ..questions import Choice, Extract, Kind, MultiChoice, Question, Score, YesNo
 from .base import DecisionProvider, ProviderResult, State, render_state
@@ -309,13 +309,18 @@ class LLMDecider(DecisionProvider):
         if meter is not None:
             meter.count += 1
         options: dict[str, Any] = {"logprobs": self.logprobs} if self.logprobs is not None else {}
-        completion = self.llm.complete(
-            [{"role": "user", "content": prompt}],
-            system=system,
-            max_tokens=budget,
-            json_mode=True,
-            **options,
-        )
+        try:
+            completion = self.llm.complete(
+                [{"role": "user", "content": prompt}],
+                system=system,
+                max_tokens=budget,
+                json_mode=True,
+                **options,
+            )
+        except NoAnswerError as exc:
+            if meter is not None and exc.billed is not None:
+                meter.record(exc.billed)
+            raise
         if meter is not None:
             meter.record(completion)
         return completion

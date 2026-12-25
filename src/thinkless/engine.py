@@ -27,7 +27,7 @@ from .deadline import DeadlineExceededError, deadline_scope
 from .decision import Answer, Attempt, Decision, Plane, Status, Usage
 from .errors import ConfigurationError
 from .limits import SpendLimit, SpendLimitError, _run_limit
-from .llm.base import LLM, Completion, Message, as_messages
+from .llm.base import LLM, Completion, Message, NoAnswerError, as_messages
 from .logs import get_logger
 from .pricing import LOCAL_PROVIDERS, PriceTable, default_prices
 from .providers.base import BatchItem, DecisionProvider, ProviderResult, State
@@ -612,21 +612,30 @@ class Engine:
         ) as span:
             if self.tracer.capture_content:
                 span.set(system=self.tracer.content(system), messages=self.tracer.content(messages))
-            completion = model.complete(
-                messages, system=system, max_tokens=max_tokens, temperature=temperature
-            )
-            cost, source = self._cost(
-                model.provider, completion.model, completion.usage, completion.cost_usd
-            )
-            self._charge(cost, source)
-            span.set(
-                model=completion.model,
-                usage=completion.usage.model_dump(),
-                cost_usd=cost,
-                cost_known=source != "unknown",
-                cost_source=source,
-                stop_reason=completion.stop_reason,
-            )
+
+            def account(completion: Completion) -> None:
+                cost, source = self._cost(
+                    model.provider, completion.model, completion.usage, completion.cost_usd
+                )
+                self._charge(cost, source)
+                span.set(
+                    model=completion.model,
+                    usage=completion.usage.model_dump(),
+                    cost_usd=cost,
+                    cost_known=source != "unknown",
+                    cost_source=source,
+                    stop_reason=completion.stop_reason,
+                )
+
+            try:
+                completion = model.complete(
+                    messages, system=system, max_tokens=max_tokens, temperature=temperature
+                )
+            except NoAnswerError as exc:
+                if exc.billed is not None:
+                    account(exc.billed)
+                raise
+            account(completion)
             if self.tracer.capture_content:
                 span.set(completion=completion.text)
         return completion
