@@ -15,15 +15,17 @@ import numpy as np
 import pytest
 from typer.testing import CliRunner
 
-from tests.unit.test_habits import FakeLLM, client_for, request_body, ticket
+from tests.unit.test_habits import FakeLLM, client_for, completion, request_body, ticket
 from thinkless.cli.main import app
 from thinkless.habits import Habits
 from thinkless.habits import calls as calls_module
 from thinkless.habits import student as student_module
 from thinkless.habits.calls import read_calls
 from thinkless.habits.features import featurize, pack
+from thinkless.habits.gate import binomial_lower_bound, select_threshold
 from thinkless.habits.learn import (
     LearnOptions,
+    Trial,
     confirmation_size,
     learn,
     load_plan,
@@ -224,6 +226,100 @@ def test_audits_from_before_a_site_came_back_do_not_count(
     assert not any(worker._audits.values())
     assert _site(worker.learn())["status"] == "active"
     worker.close()
+
+
+# ------------------------------------------------- inputs that come again and again
+
+
+def _reply(habits: Habits, text: str, intent: str) -> bool:
+    """Send one message; the LLM would answer ``intent``. Whether Habits answered it."""
+    ticket_ = habits.begin(request_body(text), {"x-thinkless-site": "Route"})
+    assert ticket_ is not None
+    if ticket_.answered_locally:
+        return True
+    habits.finish(ticket_, completion(json.dumps({"intent": intent, "wants_human": False})))
+    return False
+
+
+def _noise(rng: random.Random) -> tuple[str, str]:
+    """A message whose answer cannot be learned from its text."""
+    words = ["blue", "paris", "lamp", "seven", "river", "stone", "maybe", "cloud", "tiger", "oak"]
+    return " ".join(rng.choices(words, k=8)), rng.choice(["refund", "cancel", "other"])
+
+
+def test_a_student_that_only_remembers_does_not_pass(tmp_path: Path) -> None:
+    rng = random.Random(1)
+    known = [_noise(rng) for _ in range(150)]
+    habits = Habits(tmp_path, learn_every=None, confirm_calls=0, audit=0.0, seed=0)
+    for _ in range(1200):  # the same messages over and over, always with the same answer
+        _reply(habits, *rng.choice(known))
+    entry = _site(habits.learn())
+    assert entry["status"] == "learning"
+    assert entry["evidence"]["predictability"] < 0.6
+    assert entry["evidence"]["inputs"] == 150
+    assert not any(_reply(habits, *_noise(rng)) for _ in range(100))
+    habits.close()
+
+
+def test_a_few_messages_repeated_are_too_few(tmp_path: Path) -> None:
+    habits = Habits(tmp_path, learn_every=None, confirm_calls=0)
+    for i in range(400):
+        _reply(
+            habits,
+            f"Refund order {i % 40}, please!" if i % 2 else f"refund order {i % 40} please",
+            "refund",
+        )
+    entry = _site(habits.learn())
+    assert entry["status"] == "learning"
+    assert entry["reason"].startswith("40 of 100 different inputs needed; the 400 answered calls")
+    habits.close()
+
+
+def test_a_frequent_message_answered_differently_counts_every_time() -> None:
+    # 300 different inputs agree. One more came 100 times, and the LLM changes its mind on it.
+    inputs = [*range(300), *["again"] * 100]
+    scores = [0.9] * 400
+    agreed = [True] * 300 + [i % 2 == 1 for i in range(100)]
+    assert select_threshold(scores, agreed, inputs=inputs) is None
+    assert select_threshold(scores[:300], agreed[:300], inputs=inputs[:300]) is not None
+    steady = select_threshold(scores, [True] * 400, inputs=inputs)
+    assert steady is not None
+    assert (steady.accepted, steady.answered, steady.calls) == (301, 400, 400)
+    assert steady.coverage == 1.0
+    assert steady.lower_bound == binomial_lower_bound(301, 301)
+
+
+def test_inputs_that_do_not_repeat_are_judged_as_before() -> None:
+    rng = random.Random(2)
+    scores = [round(rng.random(), 2) for _ in range(2000)]
+    agreed = [rng.random() < 0.9 + score / 10 for score in scores]
+    plain = select_threshold(scores, agreed, target=0.95)
+    assert plain is not None
+    assert select_threshold(scores, agreed, target=0.95, inputs=range(2000)) == plain
+
+
+def test_probation_counts_each_input_once() -> None:
+    options = LearnOptions(confirm_calls=100)
+    trial = Trial(options)
+    for i in range(99):
+        for text in (f"Message {i}!", f"message {i}"):
+            trial.add(text, True)
+    assert (trial.inputs, trial.over) == (99, False)
+    trial.add("message 99", True)
+    assert trial.over
+    # A site with fewer different inputs than that is judged on those, after many calls.
+    trial = Trial(LearnOptions(confirm_calls=200))
+    for i in range(800):
+        assert not trial.over
+        trial.add(f"message {i % 120}", True)
+    assert trial.over
+    assert trial.lower_bound() == binomial_lower_bound(120, 120)
+    # The first answer to each input agreed, and the later ones did not.
+    trial = Trial(options)
+    for i in range(400):
+        trial.add(f"message {i % 99}", i < 99)
+    assert trial.agreed == trial.inputs == 99
+    assert trial.lower_bound() < 0.5
 
 
 # ------------------------------------------------------------- probation that ends

@@ -53,7 +53,7 @@ PHRASES = {
 def message(rng: random.Random) -> str:
     intent = rng.choice(list(PHRASES))
     opener = rng.choice(["Hi,", "Hello team.", "", "Quick one:"])
-    order = rng.choice(["", f" for order #{rng.randint(1000, 99999)}"])
+    order = f" (order {rng.randint(1000, 99999)})"
     human = " and let me talk to a person" if rng.random() < 0.2 else ""
     return f"{opener} {rng.choice(PHRASES[intent])}{order}{human} please".strip()
 

@@ -2206,7 +2206,8 @@ def test_learning_reads_the_most_recent_calls(tmp_path: Path) -> None:
     # fewer than the gate needs.
     plan = learn(tmp_path, options=LearnOptions(max_text_chars=1))
     (site,) = plan["sites"].values()
-    assert site["evidence"]["calls"] == 100
+    recent = [o.call.messages[-1].text for o in read_calls([tmp_path / "calls"])]
+    assert len(set(recent[-site["evidence"]["calls"] :])) == 100
     with pytest.raises(ValueError, match="max_text_chars"):
         LearnOptions(max_text_chars=0)
 
