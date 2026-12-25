@@ -23,10 +23,10 @@ You are thinking about letting a small model answer questions a large one answer
 
 ## What has been tested
 
-- **Habits on recorded traffic.** Two public datasets, replayed with the answers a real LLM had given, so that every local answer could be checked. On 13,083 bank messages 98.3% of the local answers matched. On 10,000 comments it found the LLM too hard to predict and answered nothing. Two more replays with human labels in place of the LLM matched 97.8% and 98.2%. [Results](habits-details.md#full-results)
+- **Habits on recorded traffic.** Two public datasets, replayed with the answers a real LLM had given, so that every local answer could be checked. On 13,083 bank messages 98.2% of the local answers matched. On 10,000 comments it found the LLM too hard to predict and answered nothing. Two more replays with human labels in place of the LLM matched 98.1% and 98.2%. [Results](habits-details.md#full-results)
 - **An agent built on an Engine.** 53 support tickets with four hosted LLMs and one local model. [Benchmarks](benchmarks.md)
 - **Individual models.** Eight public tasks, with every answer published so that the scores can be recomputed. [Leaderboard](decision-benchmark/leaderboard.md)
-- **The code.** Every change runs about 700 tests on Linux, Windows and macOS with Python 3.10 to 3.13, and once more with the oldest supported dependencies. They cover damaged files, full disks, broken replies, slow and failing providers, and many threads at once.
+- **The code.** Every change runs about 900 tests on Linux, Windows and macOS with Python 3.10 to 3.13, and once more with the oldest supported dependencies. They cover damaged files, full disks, broken replies, slow and failing providers, and many threads at once.
 
 You can rerun all of it. The [Habits replays](https://github.com/inboxpraveen/ThinkLess/tree/main/benchmarks/habits) cost nothing, because the LLM's answers are in the repository.
 

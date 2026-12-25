@@ -26,9 +26,9 @@ description: Plain answers to common questions about ThinkLess, including cost, 
 
 **How do I find out whether it will save me money?** Run `thinkless habits scan` on your LLM logs to see which calls are small decisions and what they cost. Then run `thinkless habits replay` to estimate how many it would have answered. Both run on your machine and make no API calls. To measure on live traffic, run Habits [in shadow mode](guides/habits-production.md#1-start-in-shadow).
 
-**How much does it save?** It depends on how much of your traffic repeats and how predictable your LLM's answers are. In our tests it saved nothing on toxic comments, 26% on bank messages it learned from scratch, and 40 to 44% for an agent whose decisions were set up by hand. Those figures are for the tasks tested, not a whole LLM bill.
+**How much does it save?** It depends on how much of your traffic repeats and how predictable your LLM's answers are. In our tests it saved nothing on toxic comments, 28% on bank messages it learned from scratch, and 40 to 44% for an agent whose decisions were set up by hand. Those figures are for the tasks tested, not a whole LLM bill.
 
-**How many calls does it need before it starts answering?** At least 600 or so of the same question, and often a few thousand. Sorting real bank messages into 77 topics took about 5,000. At 100 calls a day the first needs a week and the second needs longer than the 30 days it learns from, so it suits questions that are asked often. `thinkless habits learn` tells you where each question stands.
+**How many calls does it need before it starts answering?** At least 600 or so of the same question, and often a few thousand. Sorting real bank messages into 77 topics took about 4,500. At 100 calls a day the first needs a week and the second needs longer than the 30 days it learns from, so it suits questions that are asked often. `thinkless habits learn` tells you where each question stands.
 
 **Do I have to rewrite my app?** No. Habits is one line around your LLM client. If you design your own decisions, you can move [one at a time](guides/migration.md) and keep your current code as the fallback.
 

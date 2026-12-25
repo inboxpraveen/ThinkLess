@@ -25,7 +25,7 @@ client = habits.wrap(OpenAI())      # the only change to your code
 
 | Your situation | Use | It starts answering |
 |---|---|---|
-| **Your app already asks an LLM** the same kind of question hundreds of times or more | [**Habits**](habits.md): wrap your LLM client, as above | After at least 600 calls or so. 77 topics of real bank messages took 5,000 |
+| **Your app already asks an LLM** the same kind of question hundreds of times or more | [**Habits**](habits.md): wrap your LLM client, as above | After at least 600 calls or so. 77 topics of real bank messages took 4,500 |
 | **You have no traffic yet**, or you want to choose what answers | [**Engine**](getting-started.md#write-the-questions-yourself): write the question, then pick rules, small local models or an LLM | From the first call |
 
 These docs use the two names throughout. You can start with one and add the other later.
@@ -45,7 +45,7 @@ It starts by itself when the tests are passed. To approve that first, use [shado
 
 | We tried | What happened |
 |---|---|
-| **Habits**, sorting 13,083 real bank messages into 77 topics | It answered 26% of the whole run and 44% of the last 500, with 98.3% agreement and no loss of accuracy. [Details](habits.md#results) |
+| **Habits**, sorting 13,083 real bank messages into 77 topics | It answered 28% of the whole run and 43% of the last 500, with 98.2% agreement and no loss of accuracy. [Details](habits.md#results) |
 | **Habits**, spotting toxic comments | It could not predict the LLM's answers well enough, so it answered none. [Details](habits.md#results) |
 | **Engine**, a support agent with its decisions set up by hand | With the small models on a laptop GPU, it cost 40 to 44% less with four hosted LLMs and solved at least as many of 53 made-up tickets. [Details](benchmarks.md) |
 

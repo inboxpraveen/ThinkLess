@@ -5,17 +5,17 @@
     "kind": "choice",
     "teacher": "cache:cache/banking77-qwen_qwen3.7-flash.jsonl",
     "calls": 13083,
-    "local": 3437,
-    "local_share": 0.26270733012306047,
-    "local_agreement": 0.9825429153331393,
-    "audits": 211,
-    "activated_at": 5014,
+    "local": 3661,
+    "local_share": 0.279828785446763,
+    "local_agreement": 0.9816989893471729,
+    "audits": 227,
+    "activated_at": 4503,
     "accuracy_teacher": 0.7317129098830544,
-    "accuracy_pipeline": 0.7321715202935106,
+    "accuracy_pipeline": 0.7328594359091951,
     "cost_teacher_usd": 0.0974736240000015,
-    "cost_pipeline_usd": 0.07207480400000046,
-    "local_latency_ms_median": 4.430600005434826,
-    "learn_seconds": 734.83,
+    "cost_pipeline_usd": 0.07040264600000037,
+    "local_latency_ms_median": 4.380899976240471,
+    "learn_seconds": 522.72,
     "timeline": [
       {
         "calls": 500,
@@ -86,141 +86,141 @@
         "local": 0,
         "agreed_local": 0,
         "status": [
-          "probation"
+          "active"
         ]
       },
       {
         "calls": 5000,
-        "local": 0,
-        "agreed_local": 0,
+        "local": 155,
+        "agreed_local": 151,
         "status": [
           "active"
         ]
       },
       {
         "calls": 5500,
-        "local": 117,
-        "agreed_local": 114,
+        "local": 333,
+        "agreed_local": 324,
         "status": [
           "active"
         ]
       },
       {
         "calls": 6000,
-        "local": 323,
-        "agreed_local": 317,
+        "local": 556,
+        "agreed_local": 543,
         "status": [
           "active"
         ]
       },
       {
         "calls": 6500,
-        "local": 498,
-        "agreed_local": 490,
+        "local": 720,
+        "agreed_local": 705,
         "status": [
           "active"
         ]
       },
       {
         "calls": 7000,
-        "local": 693,
-        "agreed_local": 678,
+        "local": 909,
+        "agreed_local": 887,
         "status": [
           "active"
         ]
       },
       {
         "calls": 7500,
-        "local": 908,
-        "agreed_local": 890,
+        "local": 1126,
+        "agreed_local": 1101,
         "status": [
           "active"
         ]
       },
       {
         "calls": 8000,
-        "local": 1115,
-        "agreed_local": 1094,
+        "local": 1343,
+        "agreed_local": 1316,
         "status": [
           "active"
         ]
       },
       {
         "calls": 8500,
-        "local": 1365,
-        "agreed_local": 1336,
+        "local": 1584,
+        "agreed_local": 1551,
         "status": [
           "active"
         ]
       },
       {
         "calls": 9000,
-        "local": 1616,
-        "agreed_local": 1585,
+        "local": 1811,
+        "agreed_local": 1777,
         "status": [
           "active"
         ]
       },
       {
         "calls": 9500,
-        "local": 1855,
-        "agreed_local": 1820,
+        "local": 2027,
+        "agreed_local": 1992,
         "status": [
           "active"
         ]
       },
       {
         "calls": 10000,
-        "local": 2081,
-        "agreed_local": 2038,
+        "local": 2260,
+        "agreed_local": 2217,
         "status": [
           "active"
         ]
       },
       {
         "calls": 10500,
-        "local": 2300,
-        "agreed_local": 2253,
+        "local": 2466,
+        "agreed_local": 2420,
         "status": [
           "active"
         ]
       },
       {
         "calls": 11000,
-        "local": 2513,
-        "agreed_local": 2464,
+        "local": 2702,
+        "agreed_local": 2650,
         "status": [
           "active"
         ]
       },
       {
         "calls": 11500,
-        "local": 2726,
-        "agreed_local": 2677,
+        "local": 2947,
+        "agreed_local": 2893,
         "status": [
           "active"
         ]
       },
       {
         "calls": 12000,
-        "local": 2946,
-        "agreed_local": 2894,
+        "local": 3181,
+        "agreed_local": 3123,
         "status": [
           "active"
         ]
       },
       {
         "calls": 12500,
-        "local": 3185,
-        "agreed_local": 3130,
+        "local": 3412,
+        "agreed_local": 3351,
         "status": [
           "active"
         ]
       },
       {
         "calls": 13000,
-        "local": 3403,
-        "agreed_local": 3343,
+        "local": 3629,
+        "agreed_local": 3562,
         "status": [
           "active"
         ]
@@ -231,53 +231,56 @@
         "name": "Decision",
         "verdict": "decision",
         "status": "active",
-        "threshold": 0.9643341305127664,
+        "threshold": 0.9604292923759101,
         "evidence": {
-          "calls": 9597,
-          "predictability": 0.7988,
-          "baseline": 0.0256,
+          "calls": 9371,
+          "inputs": 9353,
+          "predictability": 0.7895,
+          "baseline": 0.0251,
           "accepted": 2680,
-          "agreed": 2624,
-          "coverage": 0.2793,
-          "agreement": 0.9791,
-          "lower_bound": 0.974
+          "agreed": 2619,
+          "coverage": 0.2871,
+          "agreement": 0.9772,
+          "lower_bound": 0.9719
         },
-        "reason": "2624 of 2680 held-out answers agreed with the LLM; lower bound 97.4%"
+        "reason": "2619 of 2680 held-out answers agreed with the LLM; lower bound 97.2%"
       }
     ],
     "events": [
       {
         "event": "probation",
-        "threshold": 0.9765488274406176,
+        "threshold": 0.9667103060263613,
         "evidence": {
           "calls": 3000,
-          "predictability": 0.763,
+          "inputs": 2997,
+          "predictability": 0.7683,
           "baseline": 0.0317,
-          "accepted": 637,
-          "agreed": 626,
-          "coverage": 0.2123,
-          "agreement": 0.9827,
-          "lower_bound": 0.9716
+          "accepted": 772,
+          "agreed": 757,
+          "coverage": 0.2587,
+          "agreement": 0.9806,
+          "lower_bound": 0.9702
         },
         "audits": null,
         "agreed": null
       },
       {
         "event": "activated",
-        "threshold": 0.9765488274406176,
+        "threshold": 0.9667103060263613,
         "evidence": {
           "calls": 3000,
-          "predictability": 0.763,
+          "inputs": 2997,
+          "predictability": 0.7683,
           "baseline": 0.0317,
-          "accepted": 637,
-          "agreed": 626,
-          "coverage": 0.2123,
-          "agreement": 0.9827,
-          "lower_bound": 0.9716,
+          "accepted": 772,
+          "agreed": 757,
+          "coverage": 0.2587,
+          "agreement": 0.9806,
+          "lower_bound": 0.9702,
           "confirmation": {
             "calls": 394,
-            "agreed": 390,
-            "lower_bound": 0.9769
+            "agreed": 389,
+            "lower_bound": 0.9735
           }
         },
         "audits": null,
