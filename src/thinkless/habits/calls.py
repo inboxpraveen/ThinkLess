@@ -346,9 +346,30 @@ def _loads(line: str) -> Any:
         return None
 
 
-def _slim(
-    call: Call, output: Output | None, shared: dict[Any, Any] | None
-) -> tuple[Call, Output | None]:
+class _Shared:
+    """One copy of each text and schema that repeats across the calls of a read.
+
+    It starts afresh after ``MAX_CHARS``: long conversations never repeat, and
+    would otherwise stay in memory after their calls were dropped.
+    """
+
+    MAX_CHARS = 16_000_000
+
+    def __init__(self) -> None:
+        self._kept: dict[Any, Any] = {}
+        self._size = 0
+
+    def __call__(self, key: Any, value: Any, size: int) -> Any:
+        if key not in self._kept:
+            self._size += size
+            if self._size > self.MAX_CHARS:
+                self._kept.clear()
+                self._size = size
+            self._kept[key] = value
+        return self._kept[key]
+
+
+def _slim(call: Call, output: Output | None, shared: _Shared | None) -> tuple[Call, Output | None]:
     """Drop what learning never reads, and share what repeats across calls.
 
     A parsed call keeps the raw request and the raw response for building
@@ -360,18 +381,41 @@ def _slim(
         return call, output
     messages = call.messages
     schema = call.schema
-    if shared is not None:
-        if len(messages) > 1:
-            messages = (
-                tuple(Message(m.role, shared.setdefault(m.text, m.text)) for m in messages[:-1])
-                + messages[-1:]
-            )
-        if schema is not None:
-            schema = shared.setdefault(("schema", call.contract_id), schema)
+    if len(messages) > 1:
+        messages = (
+            tuple(Message(m.role, shared(m.text, m.text, len(m.text))) for m in messages[:-1])
+            + messages[-1:]
+        )
+    if schema is not None:
+        schema = shared(("schema", call.contract_id), schema, 1000)
     call = replace(call, body={}, messages=messages, schema=schema)
     if output is not None:
         output = replace(output, message={})
     return call, output
+
+
+def _stamp(value: Any) -> str | None:
+    """A record's time as text that sorts by time. Other tools' logs may hold a number."""
+    if isinstance(value, str):
+        return value
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return None
+    seconds = value / 1000 if value > 1e11 else value
+    try:
+        return datetime.fromtimestamp(seconds, timezone.utc).isoformat(timespec="milliseconds")
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def _scored(value: Any) -> Mapping[str, Any] | None:
+    """What a student answered, when the record holds that and not something else."""
+    if isinstance(value, Mapping) and isinstance(value.get("fields"), Mapping):
+        return value
+    return None
+
+
+def _name(value: Any) -> str | None:
+    return value if isinstance(value, str) else None
 
 
 def _latency(value: Any) -> float | None:
@@ -382,15 +426,12 @@ def _latency(value: Any) -> float | None:
         return None
 
 
-def _from_record(
-    record: Mapping[str, Any], shared: dict[Any, Any] | None = None
-) -> Observation | None:
+def _from_record(record: Mapping[str, Any], shared: _Shared | None = None) -> Observation | None:
     name = record.get("site_name")
     api = APIS.get(str(record.get("api") or "chat"), CHAT)
     call = api.parse_request(record.get("request"), {"x-thinkless-site": name} if name else {})
     if call is None:
         return None
-    site = record.get("site")
     response = record.get("response")
     output = completed_output(api, call, response)
     call, output = _slim(call, output, shared)
@@ -403,19 +444,17 @@ def _from_record(
     return Observation(
         call=call,
         output=output,
-        ts=record.get("ts"),
+        ts=_stamp(record.get("ts")),
         latency_ms=_latency(record.get("latency_ms")),
         cost_usd=cost,
-        host=record.get("host"),
+        host=_name(record.get("host")),
         answered_by=answered_by,
-        site=site,
-        local=record.get("local"),
+        site=_name(record.get("site")),
+        local=_scored(record.get("local")),
     )
 
 
-def _from_finetune(
-    record: Mapping[str, Any], shared: dict[Any, Any] | None = None
-) -> Observation | None:
+def _from_finetune(record: Mapping[str, Any], shared: _Shared | None = None) -> Observation | None:
     messages = list(record.get("messages") or [])
     if len(messages) < 2 or not isinstance(messages[-1], Mapping):
         return None
@@ -429,12 +468,10 @@ def _from_finetune(
         return None
     output = output_from_message(call, reply, model=record.get("model"))
     call, output = _slim(call, output, shared)
-    return Observation(call=call, output=output, ts=record.get("ts"))
+    return Observation(call=call, output=output, ts=_stamp(record.get("ts")))
 
 
-def _from_pair(
-    record: Mapping[str, Any], shared: dict[Any, Any] | None = None
-) -> Observation | None:
+def _from_pair(record: Mapping[str, Any], shared: _Shared | None = None) -> Observation | None:
     request = record.get("request")
     if isinstance(request, Mapping) and isinstance(request.get("body"), Mapping):
         request = request["body"]
@@ -450,13 +487,13 @@ def _from_pair(
     return Observation(
         call=call,
         output=output,
-        ts=record.get("ts") or record.get("timestamp"),
+        ts=_stamp(record.get("ts") or record.get("timestamp")),
         latency_ms=_latency(record.get("latency_ms")),
         cost_usd=output.cost_usd if output is not None else None,
     )
 
 
-def observation_from(record: Any, shared: dict[Any, Any] | None = None) -> Observation | None:
+def observation_from(record: Any, shared: _Shared | None = None) -> Observation | None:
     """Read one log line in any supported format. ``None`` if it is not a chat call.
 
     ``shared`` holds one copy of each repeated message text across a read;
@@ -512,7 +549,7 @@ def read_calls(paths: Iterable[str | Path], *, keep_raw: bool = False) -> Iterat
             repeated system prompts and schemas are shared, which is all
             learning needs and takes about half the memory.
     """
-    shared: dict[Any, Any] | None = None if keep_raw else {}
+    shared = None if keep_raw else _Shared()
     for path in iter_files(paths):
         skipped = 0
         # A write cut short by a full disk can leave half a character behind.

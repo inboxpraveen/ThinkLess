@@ -26,7 +26,7 @@ import tempfile
 import threading
 import time
 import uuid
-from collections import Counter
+from collections import Counter, deque
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
@@ -114,6 +114,8 @@ _HELD: set[str] = set()
 def _lock_is_stale(lock: Path) -> bool:
     """A lock left by a process that is gone, or older than :data:`LOCK_STALE_S`.
 
+    Whoever asks holds ``.learning.guard``, so no learner of this version is at work.
+
     A process that exits while learning (a daemon thread at interpreter exit,
     a killed container) never removes its lock. The lock holds the owner's
     process id and host name; when the owner ran on this host and that
@@ -130,8 +132,10 @@ def _lock_is_stale(lock: Path) -> bool:
     if not pid.isdigit():
         # Just created; the owner has not written its id yet.
         return age > 60.0
+    if age > LOCK_STALE_S:
+        return True  # another program may have the owner's process id by now
     if host != _host():
-        return age > LOCK_STALE_S
+        return False
     if int(pid) == os.getpid():
         # A restarted container often gets its old process id back (1, say).
         return str(lock) not in _HELD
@@ -210,9 +214,27 @@ def plan_lock(directory: Path) -> AbstractContextManager[None]:
     return _file_lock(directory / ".plan.lock")
 
 
+def leftovers(directory: Path) -> list[Path]:
+    """What a deletion or a write of the plan left behind when its process was killed."""
+    return [*directory.glob(".reset-calls-*"), *directory.glob(".plan-*.tmp")]
+
+
+def _tidy(directory: Path) -> None:
+    """Finish what a killed process began. Needs the learning lock and the plan lock."""
+    for path in leftovers(directory):
+        try:
+            if path.is_dir():
+                shutil.rmtree(path)
+            else:
+                path.unlink(missing_ok=True)
+        except OSError as exc:  # open in another process: the next run tries again
+            logger.warning("could not delete %s: %s", path, exc)
+
+
 def reset_plan(directory: Path, *, calls: bool) -> None:
     """Forget a plan before removing its students, without racing a publisher."""
     with _learning_lock(directory), plan_lock(directory):
+        _tidy(directory)
         (directory / "plan.json").unlink(missing_ok=True)
         sync_directory(directory)
         models = directory / "models"
@@ -258,7 +280,8 @@ class LearnOptions:
         confirm_calls: New calls a student on probation is tested on before
             it answers any. ``None`` uses the size of the gate's first test
             (394 at the default target and confidence); ``0`` skips probation,
-            so a site answers as soon as it passes on held-out calls.
+            so a site answers as soon as it passes on held-out calls. Fewer than
+            can show the target (99 at the defaults) count as that many.
         seed: Seed for fold assignment and training order.
     """
 
@@ -283,6 +306,14 @@ class LearnOptions:
             raise ValueError("max_text_chars must be positive")
         if self.confirm_calls is not None and self.confirm_calls < 0:
             raise ValueError("confirm_calls cannot be negative")
+        fewest = min_evidence(self.target, self.confidence)
+        if self.confirm_calls and self.confirm_calls < fewest:
+            logger.warning(
+                "confirm_calls=%d cannot show %.0f%% agreement, even if all agree; using %d",
+                self.confirm_calls,
+                self.target * 100,
+                fewest,
+            )
         if self.max_calls < 1 or self.max_observations < 1 or self.min_calls < 1:
             raise ValueError("min_calls, max_calls and max_observations must be positive")
         if self.folds < 2:
@@ -425,6 +456,21 @@ def _serving(entry: Mapping[str, Any]) -> bool:
     )
 
 
+def _readable(root: Path, entry: Mapping[str, Any]) -> bool:
+    """Whether the student of a plan entry can be loaded.
+
+    One that cannot answers nothing, so its probation would never end.
+    """
+    if not entry.get("student"):
+        return False
+    try:
+        SiteModel.load(root / "models" / str(entry["student"]))
+    except Exception as exc:  # a damaged file raises whatever its format does
+        logger.warning("could not load the student %s: %s", entry["student"], exc)
+        return False
+    return True
+
+
 def _newest_within(
     site: SiteProfile, options: LearnOptions, needed: int
 ) -> tuple[list[Observation], list[str]]:
@@ -460,13 +506,14 @@ def _train_and_gate(
     """Train a new student for a decision site and fill in its plan entry."""
     needed = max(options.min_calls, min_evidence(options.target, options.confidence))
     answered, texts = _newest_within(site, options, needed)
+    # Kept until the site passes again, also when this round cannot tell.
     suspended_at = before.get("suspended_at")
+    entry["status"] = "suspended" if suspended_at else "learning"
+    if suspended_at:
+        entry["suspended_at"] = suspended_at
     if len(answered) < needed:
-        entry["status"] = "suspended" if suspended_at else "learning"
         entry["reason"] = f"{len(answered)} of {needed} answered calls needed"
         entry["evidence"] = {"calls": len(answered)}
-        if suspended_at:
-            entry["suspended_at"] = suspended_at
         return
     labels = {
         name: [o.output.fields.get(name, "~missing") for o in answered if o.output is not None]
@@ -484,7 +531,6 @@ def _train_and_gate(
     except TrainingStopped:
         raise LearningCancelledError("learning was stopped") from None
     if measured is None or model is None:
-        entry["status"] = "learning"
         entry["reason"] = "a field could not be learned from its answers"
         return
     scores, agreed = measured
@@ -511,15 +557,13 @@ def _train_and_gate(
     baseline = max(joint.values()) / len(answered) if joint else None
     entry["evidence"] = _evidence(gate, agreed, baseline)
     if gate is None:
-        entry["status"] = "suspended" if suspended_at else "learning"
-        if suspended_at:
-            entry["suspended_at"] = suspended_at
         entry["reason"] = (
             f"agreement with the LLM has not reached {options.target:.0%} "
             f"at {options.confidence:.0%} confidence yet"
         )
         return
     entry["status"] = "active"
+    entry.pop("suspended_at", None)
     entry["threshold"] = gate.threshold
     entry["activated_at"] = _now()
     entry["reason"] = (
@@ -530,7 +574,9 @@ def _train_and_gate(
 
 def confirmation_size(options: LearnOptions) -> int:
     if options.confirm_calls is not None:
-        return options.confirm_calls
+        # Fewer than this could not pass, so the site would stay on probation for good.
+        fewest = min_evidence(options.target, options.confidence)
+        return max(options.confirm_calls, fewest) if options.confirm_calls else 0
     return first_candidate(options.target, options.confidence)
 
 
@@ -600,7 +646,10 @@ def _prune_models(root: Path, entries: Mapping[str, Any]) -> None:
     for path in folder.iterdir():
         stem = path.name.split(".", 1)[0]
         if stem not in keep:
-            path.unlink(missing_ok=True)
+            try:
+                path.unlink(missing_ok=True)
+            except OSError as exc:  # open in another process, or not ours: the next run tries
+                logger.debug("could not delete %s: %s", path, exc)
 
 
 def learn_sites(
@@ -619,10 +668,7 @@ def learn_sites(
     root = Path(directory)
     entries: dict[str, Any] = {}
     earlier = (previous or {}).get("sites", {})
-    stricter = previous is not None and (
-        options.target > previous.get("target", options.target)
-        or options.confidence > previous.get("confidence", options.confidence)
-    )
+    stricter = previous is not None and _stricter(options, previous)
     for site in sites:
         if cancel is not None and cancel.is_set():
             raise LearningCancelledError("learning was stopped")
@@ -654,16 +700,17 @@ def learn_sites(
         # a student that qualified under the old one. Keep suspensions.
         if stricter and before.get("status") in ("active", "probation"):
             before = {}
-        on_probation = before.get("status") == "probation" and before.get("student")
-        if on_probation and _confirm(site, entry, before, options):
-            continue
+        on_probation = before.get("status") == "probation" and _readable(root, before)
         try:
+            if on_probation and _confirm(site, entry, before, options):
+                continue
             _train_and_gate(site, entry, before, root, options, cancel)
         except LearningCancelledError:
             raise
         except Exception as exc:
             logger.exception("could not train a student for site %s", site.id)
-            entry.update(status="learning", reason=f"training failed: {type(exc).__name__}: {exc}")
+            entry["status"] = "suspended" if entry.get("suspended_at") else "learning"
+            entry["reason"] = f"training failed: {type(exc).__name__}: {exc}"
         if entry["status"] == "active" and not _serving(before) and confirmation_size(options):
             # Passing on past calls earns a trial, not the site: the student is
             # scored in shadow on new calls, still answered by the LLM, and
@@ -744,29 +791,69 @@ def save_plan(plan: Mapping[str, Any], directory: str | Path) -> Path:
 def _keep_suspensions(
     plan: dict[str, Any],
     current: Mapping[str, Any] | None,
-    since: str,
-    *,
-    previous: Mapping[str, Any] | None = None,
+    previous: Mapping[str, Any] | None,
 ) -> None:
     """Carry over suspensions written while a learning run was busy.
 
     A process whose audits fail writes ``suspended`` into the plan without
     waiting for a learning run elsewhere. A run that read the plan before
-    that must not save the site as active again with the same student.
+    that has judged the site on calls from before the suspension. The two
+    plans are compared, and not their times: another host's clock can be behind.
     """
+    known = (previous or {}).get("sites") or {}
     for site_id, now in ((current or {}).get("sites") or {}).items():
         entry = plan["sites"].get(site_id)
-        stamp = str(now.get("suspended_at") or "")
-        if entry is None or now.get("status") != "suspended" or stamp < since:
+        if entry is None or now.get("status") != "suspended":
             continue
-        before = ((previous or {}).get("sites") or {}).get(site_id, {})
-        if entry.get("status") == "active" and now.get("student") in (
-            entry.get("student"),
-            before.get("student"),
-        ):
+        if now.get("suspended_at") == (known.get(site_id) or {}).get("suspended_at"):
+            continue  # the run knew
+        if entry.get("status") in ("active", "probation", "learning"):
             entry["status"] = "suspended"
-            entry["suspended_at"] = now["suspended_at"]
+            entry["suspended_at"] = now.get("suspended_at") or _now()
             entry["reason"] = now.get("reason") or entry.get("reason")
+            entry.pop("probation_since", None)
+
+
+UNSEEN_DAYS = 90
+"""How long a site without a single call in the log keeps its place in the plan."""
+
+
+def _keep_unseen(
+    plan: dict[str, Any], previous: Mapping[str, Any] | None, options: LearnOptions
+) -> None:
+    """Carry over the sites that had none of their calls in this run.
+
+    They were quiet for a while, or a busy site filled the log, or the run was
+    given other logs to read. None of that says anything about their students.
+    A site whose prompt now reads as another one is replaced by that one.
+    """
+    if previous is None:
+        return
+    stricter = _stricter(options, previous)
+    oldest = (datetime.now(timezone.utc) - timedelta(days=UNSEEN_DAYS)).isoformat()
+    bases: dict[str, list[frozenset[str]]] = {}
+    for entry in plan["sites"].values():
+        bases.setdefault(entry["base"], []).append(frozenset(entry.get("template") or ()))
+    for site_id, before in (previous.get("sites") or {}).items():
+        status = before.get("status")
+        if site_id in plan["sites"] or status not in ("active", "probation", "suspended"):
+            continue
+        if stricter and status != "suspended":
+            continue  # it qualified under a target that no longer counts
+        template = frozenset(before.get("template") or ())
+        if any(t <= template or template <= t for t in bases.get(before["base"], ())):
+            continue
+        since = before.get("unseen_since") or _now()
+        if str(since) >= oldest:
+            plan["sites"][site_id] = {**before, "unseen_since": since}
+
+
+def _stricter(options: LearnOptions, previous: Mapping[str, Any]) -> bool:
+    """Whether a run asks for more than the plan before it."""
+    return bool(
+        options.target > previous.get("target", options.target)
+        or options.confidence > previous.get("confidence", options.confidence)
+    )
 
 
 def _set_aside(root: Path, reason: Exception) -> None:
@@ -869,10 +956,14 @@ def read_window(
     if calls is not None:
         # User exports need not have timestamps. Preserve the supplied order.
         for path in reversed(list(iter_files(calls))):
-            observations[:0] = list(read_calls([path]))
-            if len(observations) >= options.max_observations:
+            newest, used = _last(
+                read_calls([path]), options.max_observations - len(observations), room
+            )
+            observations[:0] = newest
+            room -= used
+            if len(observations) == options.max_observations or room <= 0:
                 break
-        return observations[-options.max_observations :]
+        return observations
     # Within a day the suffix is a process id. Combining workers before
     # applying the cap also puts probation calls in time order.
     files = _recent_files(root / "calls", options.window_days)
@@ -887,12 +978,29 @@ def read_window(
     return observations
 
 
+def _chars(observation: Observation) -> int:
+    return sum(len(m.text) for m in observation.call.messages)
+
+
+def _last(calls: Iterable[Observation], most: int, room: int) -> tuple[list[Observation], int]:
+    """The last calls of a file, at most this many and this much text."""
+    kept: deque[tuple[int, Observation]] = deque()
+    used = 0
+    for observation in calls:
+        size = _chars(observation)
+        kept.append((size, observation))
+        used += size
+        while len(kept) > most or (used > room and len(kept) > 1):
+            used -= kept.popleft()[0]
+    return [observation for _, observation in kept], used
+
+
 def _newest(calls: Iterable[Observation], most: int, room: int) -> tuple[list[Observation], int]:
     """The newest of one day's calls in time order, at most this many and this much text."""
     heap: list[tuple[str, int, int, Observation]] = []
     used = 0
     for position, observation in enumerate(calls):
-        size = sum(len(m.text) for m in observation.call.messages)
+        size = _chars(observation)
         heapq.heappush(heap, (str(observation.ts or ""), position, size, observation))
         used += size
         while len(heap) > most or (used > room and len(heap) > 1):
@@ -925,7 +1033,6 @@ def learn(
         observations = read_window(root, options, calls)
         if cancel is not None and cancel.is_set():
             raise LearningCancelledError("learning was stopped")
-        started = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
         try:
             previous = load_plan(root)
         except ValueError as exc:
@@ -936,11 +1043,13 @@ def learn(
         plan["learn_seconds"] = round(time.monotonic() - clock, 1)
         with plan_lock(root):
             current = load_plan(root)
-            _keep_suspensions(plan, current, started, previous=previous)
+            _keep_unseen(plan, previous, options)
+            _keep_suspensions(plan, current, previous)
             # An operator can change traffic while training is in progress.
             # Keep overrides even if a quiet site falls outside this window.
             if current and current.get("traffic_percent"):
                 plan["traffic_percent"] = current["traffic_percent"]
             save_plan(plan, root)
+            _tidy(root)
         _prune_models(root, plan["sites"])
     return plan
