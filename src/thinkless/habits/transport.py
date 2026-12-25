@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import threading
 from collections.abc import AsyncIterator, Callable, Iterator
 from functools import cache
 from types import ModuleType
@@ -98,14 +99,30 @@ async def _off_loop(fn: Callable[..., T], *args: Any) -> T:
     The limiter is Habits' own: the default one is shared with the
     application, whose blocking handlers could keep an answered call waiting.
     Shielded, so a caller that goes away does not lose the record of its call.
+    Where no thread runs ``fn``, it runs here: on a machine that can start no
+    more threads, and in a task that ``Task.cancel()`` ended, shield or not,
+    while it waited for one.
     """
     import anyio
     import anyio.to_thread
 
+    first = threading.Lock()  # taken by whoever runs fn, so that it runs once
+
+    def run() -> Any:
+        return fn(*args) if first.acquire(blocking=False) else None
+
     limiter = _off_loop_limiter()
-    with anyio.CancelScope(shield=True):
-        result = await anyio.to_thread.run_sync(fn, *args, limiter=limiter)
-    return result  # noqa: RET504 - mypy: a cancel scope may swallow an exception
+    try:
+        with anyio.CancelScope(shield=True):
+            result = await anyio.to_thread.run_sync(run, limiter=limiter)
+        return result  # noqa: RET504 - mypy: a cancel scope may swallow an exception
+    except BaseException as exc:
+        if not first.acquire(blocking=False):
+            raise  # it ran, or is running
+        done = fn(*args)
+        if isinstance(exc, RuntimeError):  # can't start new thread
+            return done
+        raise
 
 
 def _continued(habits: Habits, api: Api, body: Any) -> Any:
@@ -157,7 +174,12 @@ def transport_classes(module_name: str = "httpx") -> tuple[type, type]:
 
     def upstream(request: Any, content: bytes) -> Any:
         # The body may have been rewritten, so the length is computed again.
-        dropped = (SITE_HEADER.encode(), b"accept-encoding", b"content-length")
+        dropped = (
+            SITE_HEADER.encode(),
+            b"accept-encoding",
+            b"content-length",
+            b"transfer-encoding",
+        )
         headers = [(k, v) for k, v in request.headers.raw if k.lower() not in dropped]
         # Uncompressed bodies let ThinkLess read the answer without decoding twice.
         headers.append((b"accept-encoding", b"identity"))
@@ -300,10 +322,9 @@ def transport_classes(module_name: str = "httpx") -> tuple[type, type]:
 
         def handle_request(self, request: Any) -> Any:
             api = _api(request)
-            if api is None:
-                return self.inner.handle_request(request)
-            content = request.read()
-            if not concerns(self.habits, api, content):
+            content = request.read() if api is not None else b""
+            if api is None or not concerns(self.habits, api, content):
+                request.headers.pop(SITE_HEADER, None)  # a name for Habits, not for the provider
                 return self.inner.handle_request(request)
             outgoing, ticket, parts = prepare(self.habits, request, api, content)
             if parts is not None:
@@ -336,10 +357,9 @@ def transport_classes(module_name: str = "httpx") -> tuple[type, type]:
 
         async def handle_async_request(self, request: Any) -> Any:
             api = _api(request)
-            if api is None:
-                return await self.inner.handle_async_request(request)
-            content = await request.aread()
-            if not concerns(self.habits, api, content):
+            content = await request.aread() if api is not None else b""
+            if api is None or not concerns(self.habits, api, content):
+                request.headers.pop(SITE_HEADER, None)
                 return await self.inner.handle_async_request(request)
             # A changed plan means file reads, so does a follow-up to a local
             # response, and a long request takes a while to match. Each would

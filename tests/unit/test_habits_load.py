@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import random
 import threading
 import time
@@ -17,7 +18,7 @@ from tests.unit.test_habits import FakeLLM, _run, client_for, request_body
 from thinkless.habits import Habits, http_client
 from thinkless.habits import runtime as runtime_module
 from thinkless.habits import transport as transport_module
-from thinkless.habits.calls import CallLog
+from thinkless.habits.calls import CallLog, DailyLog, read_calls
 from thinkless.habits.learn import load_plan, save_plan
 from thinkless.habits.student import ShapeExtractor
 from thinkless.habits.transport import LONG_REQUEST_BYTES, async_http_client, transport_classes
@@ -319,3 +320,278 @@ def test_the_word_cache_stays_small() -> None:
     # A 500 character word has a thousand n-grams. Keeping those would add up.
     assert features.featurize("y" * 500)
     assert features._grams.cache_info().misses == info.misses
+
+
+def test_lines_written_at_the_same_time_share_one_write(tmp_path: Path, monkeypatch) -> None:
+    log, opened = DailyLog(tmp_path), []
+    real = Path.open
+
+    def slow(path: Path, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
+        if "a" in mode:
+            opened.append(path)
+            time.sleep(0.05)
+        return real(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", slow)
+    threads = [threading.Thread(target=log.append, args=({"n": n},)) for n in range(40)]
+    started = time.perf_counter()
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert time.perf_counter() - started < 1.0  # one write each took 2 s
+    assert len(opened) < 10
+    (path,) = tmp_path.glob("*.jsonl")
+    written = [json.loads(line)["n"] for line in path.read_text(encoding="utf-8").splitlines()]
+    assert sorted(written) == list(range(40))
+
+
+def test_every_line_of_a_failed_write_is_reported(tmp_path: Path, monkeypatch) -> None:
+    log = DailyLog(tmp_path)
+    log.append({"n": 0})
+    real = Path.open
+
+    def full(path: Path, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
+        if "a" in mode:
+            time.sleep(0.02)
+            raise OSError(28, "No space left on device")
+        return real(path, mode, *args, **kwargs)
+
+    failed: list[int] = []
+
+    def append(n: int) -> None:
+        try:
+            log.append({"n": n})
+        except OSError:
+            failed.append(n)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "open", full)
+        threads = [threading.Thread(target=append, args=(n,)) for n in range(1, 9)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+    assert sorted(failed) == list(range(1, 9))
+    log.append({"n": 9})
+    (path,) = tmp_path.glob("*.jsonl")
+    assert [json.loads(line)["n"] for line in path.read_text("utf-8").splitlines()] == [0, 9]
+
+
+def test_a_line_cut_by_a_crash_does_not_take_the_next_one_with_it(tmp_path: Path) -> None:
+    DailyLog(tmp_path).append({"n": 1})
+    (path,) = tmp_path.glob("*.jsonl")
+    with path.open("ab") as handle:
+        handle.write(b'{"n": 2, "te')  # the process died here; the next one has the same name
+    again = DailyLog(tmp_path)
+    again.append({"n": 3})
+    again.append({"n": 4})
+    lines = path.read_text(encoding="utf-8").splitlines()
+    assert [json.loads(line)["n"] for line in (lines[0], *lines[2:])] == [1, 3, 4]
+
+
+def _no_threads(monkeypatch: pytest.MonkeyPatch) -> None:
+    from anyio._backends._asyncio import WorkerThread
+
+    def start(self: threading.Thread) -> None:
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(WorkerThread, "start", start, raising=False)
+
+
+def test_an_answer_arrives_when_no_thread_can_start(tmp_path: Path, monkeypatch) -> None:
+    habits = Habits(tmp_path, learn_every=None)
+    llm = FakeLLM()
+    _, asynchronous = transport_classes("httpx")
+
+    async def ask() -> tuple[int, str]:
+        transport = asynchronous(habits, inner=httpx.MockTransport(llm))
+        async with httpx.AsyncClient(base_url="https://x.test", transport=transport) as client:
+            whole = await client.post("/chat/completions", json=request_body("refund"))
+            body = request_body("refund", stream=True)
+            streamed = await client.post("/chat/completions", json=body)
+            return whole.status_code, streamed.text
+
+    _no_threads(monkeypatch)
+    status, text = asyncio.run(ask())
+    assert status == 200
+    assert "[DONE]" in text
+    assert llm.calls == 2
+    assert len(list(read_calls([tmp_path / "calls"]))) == 2
+
+
+def test_learning_that_cannot_start_a_thread_waits_for_the_next_round(
+    tmp_path: Path, monkeypatch, caplog
+) -> None:
+    habits = Habits(tmp_path, learn_every=10, min_learn_interval_s=0)
+
+    def start(self: threading.Thread) -> None:
+        raise RuntimeError("can't start new thread")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(threading.Thread, "start", start)
+        _run(client_for(habits, FakeLLM()), random.Random(1), 12)
+    assert "could not start learning" in caplog.text
+    assert "could not record" not in caplog.text
+    _run(client_for(habits, FakeLLM()), random.Random(1), 12)
+    habits.wait(60)
+    assert load_plan(tmp_path) is not None
+    habits.close()
+
+
+def test_a_record_waiting_for_a_thread_survives_a_cancelled_task(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setattr(transport_module, "OFF_LOOP_THREADS", 1)
+    habits = Habits(tmp_path, learn_every=None)
+    real = habits._write
+
+    def slow(*args: Any, **kwargs: Any) -> None:
+        time.sleep(0.05)
+        real(*args, **kwargs)
+
+    monkeypatch.setattr(habits, "_write", slow)
+
+    async def ask() -> None:
+        client = async_http_client(
+            habits, library="httpx", transport=httpx.MockTransport(FakeLLM())
+        )
+        async with client:
+            url = "https://x.test/v1/chat/completions"
+            tasks = [
+                asyncio.create_task(client.post(url, json=request_body(f"refund {n}")))
+                for n in range(6)
+            ]
+            await asyncio.sleep(0.08)  # answered; all but one or two wait for the log
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    asyncio.run(ask())
+    assert len(list(read_calls([tmp_path / "calls"]))) == 6
+
+
+def test_a_body_sent_in_pieces_keeps_one_length(tmp_path: Path) -> None:
+    seen: list[httpx.Headers] = []
+
+    def upstream(request: httpx.Request) -> httpx.Response:
+        seen.append(request.headers)
+        return FakeLLM()(request)
+
+    data = json.dumps(request_body("refund")).encode()
+    with client_for(Habits(tmp_path, learn_every=None), upstream) as client:  # type: ignore[arg-type]
+        client.post("/chat/completions", content=iter([data[:40], data[40:]]))
+    assert "transfer-encoding" not in seen[0]
+    assert seen[0]["content-length"] == str(len(data))
+
+
+def test_requests_go_on_while_a_new_plan_is_read(tmp_path: Path, monkeypatch) -> None:
+    habits = _learned(tmp_path)
+    reading, go_on = threading.Event(), threading.Event()
+    real = habits._reload_plan
+
+    def slow(**kwargs: Any) -> None:
+        reading.set()
+        go_on.wait(10)
+        real(**kwargs)
+
+    monkeypatch.setattr(habits, "_reload_plan", slow)
+    monkeypatch.setattr(runtime_module, "PLAN_CHECK_S", 0.0)
+    first = threading.Thread(target=habits.refresh)
+    first.start()
+    assert reading.wait(5)
+    started = time.perf_counter()
+    with client_for(habits, FakeLLM()) as client:
+        response = client.post("/chat/completions", json=request_body("Hi, refund please"))
+    assert time.perf_counter() - started < 2.0
+    assert response.headers.get("x-thinkless-habit") == "local"  # with the plan it had
+    go_on.set()
+    first.join()
+
+
+def test_the_first_requests_wait_for_the_plan(tmp_path: Path, monkeypatch) -> None:
+    _learned(tmp_path).close()
+    habits = Habits(tmp_path, confirm_calls=0, learn_every=None, audit=0.0, seed=0)
+    real = habits._reload_plan
+
+    def slow(**kwargs: Any) -> None:
+        time.sleep(0.3)
+        real(**kwargs)
+
+    monkeypatch.setattr(habits, "_reload_plan", slow)
+    answers: list[Any] = []
+
+    def ask() -> None:
+        with client_for(habits, FakeLLM()) as client:
+            answers.append(client.post("/chat/completions", json=request_body("Hi, refund please")))
+
+    threads = [threading.Thread(target=ask) for _ in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert [a.headers.get("x-thinkless-habit") for a in answers] == ["local"] * 4
+
+
+def test_credentials_stay_out_of_the_log_and_the_site_name_stays_here(tmp_path: Path) -> None:
+    sent: list[httpx.Headers] = []
+    tool = {
+        "type": "mcp",
+        "server_url": "https://m.test/s?key=TOPSECRET",
+        "headers": {"a": "TOPSECRET"},
+    }
+    image = "https://bucket.test/cat.png?X-Amz-Signature=TOPSECRET"
+
+    def upstream(request: httpx.Request) -> httpx.Response:
+        sent.append(request.headers)
+        body = {"id": "r", "status": "completed", "tools": [tool], "output": []}
+        return httpx.Response(200, json=body)
+
+    habits = Habits(tmp_path, learn_every=None)
+    content = [{"type": "input_image", "image_url": image}]
+    site = {"x-thinkless-site": "refunds"}
+    with client_for(habits, upstream) as client:  # type: ignore[arg-type]
+        body = {"model": "m", "input": [{"role": "user", "content": content}], "tools": [tool]}
+        client.post("/responses", json=body, headers=site)
+        client.post("/embeddings", json={"input": "x"}, headers=site)
+        habits.mode = "off"
+        client.post("/responses", json=body, headers=site)
+    assert len(sent) == 3
+    assert not any("x-thinkless-site" in headers for headers in sent)
+    logged = "".join(p.read_text("utf-8") for p in (tmp_path / "calls").glob("*.jsonl"))
+    assert "bucket.test/cat.png" in logged
+    assert "TOPSECRET" not in logged
+
+
+def test_the_proxy_stays_inside_its_upstream(tmp_path: Path) -> None:
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+
+    from thinkless.habits.proxy import create_proxy
+
+    seen: list[httpx.Request] = []
+
+    def upstream(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={}, headers={"connection": "x-hop", "x-hop": "1"})
+
+    app = create_proxy(
+        "https://user:hunter2@gateway.test/team-a/v1",
+        Habits(tmp_path, learn_every=None),
+        transport=httpx.MockTransport(upstream),
+    )
+    with TestClient(app) as client:
+        for path in ("/v1/%2e%2e/%2e%2e/admin", "/v1/..%2f..%2fadmin", "/v1/x/%2e%2e%5cadmin"):
+            assert client.get(path).status_code == 400
+        assert not seen
+        headers = {"connection": "close, x-private", "x-private": "1", "x-kept": "1"}
+        reply = client.get("/v1/models/a..b", headers=headers)
+        assert reply.status_code == 200
+        assert "x-hop" not in reply.headers
+        status = client.get("/habits/status").text
+    (request,) = seen
+    assert request.url.path == "/team-a/v1/models/a..b"
+    assert "x-private" not in request.headers
+    assert request.headers["x-kept"] == "1"
+    assert "gateway.test" in status
+    assert "hunter2" not in status

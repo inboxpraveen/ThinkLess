@@ -19,11 +19,12 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
-from collections.abc import AsyncIterator
+import re
+from collections.abc import AsyncIterator, Iterable
 from contextlib import asynccontextmanager
 from http.cookiejar import CookieJar, DefaultCookiePolicy
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 import anyio
 import httpx
@@ -51,6 +52,18 @@ HOP_BY_HOP = {
     "trailer",
 }
 METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"]
+
+
+def _end_to_end(headers: Iterable[tuple[bytes, bytes]]) -> list[tuple[bytes, bytes]]:
+    """The headers that are not about one connection, by standard or by its own word."""
+    found = [(k.lower(), v) for k, v in headers]
+    named = {
+        name.strip().lower().decode("latin-1")
+        for k, v in found
+        if k == b"connection"
+        for name in v.split(b",")
+    }
+    return [(k, v) for k, v in found if k.decode("latin-1") not in HOP_BY_HOP | named]
 
 
 async def _body(response: httpx.Response) -> AsyncIterator[bytes]:
@@ -91,6 +104,7 @@ def create_proxy(
             a plain HTTP transport; tests pass a mock.
     """
     base = upstream.rstrip("/")
+    shown = str(httpx.URL(base).copy_with(userinfo=b"", query=None))  # without its credentials
     client = async_http_client(
         habits,
         library="httpx",
@@ -117,12 +131,12 @@ def create_proxy(
     app = FastAPI(title="ThinkLess Habits proxy", version=__version__, lifespan=lifespan)
 
     @app.get("/habits/status")
-    async def status() -> dict[str, Any]:
+    def status() -> dict[str, Any]:  # in a thread: it may read a changed plan
         plan = habits.plan or {}
         return {
             "version": __version__,
             "mode": habits.mode,
-            "upstream": base,
+            "upstream": shown,
             "counts": dict(habits.counts),
             "sites": {
                 site_id: {
@@ -144,9 +158,15 @@ def create_proxy(
         # them would turn %2F into a separator and merge what is repeated.
         raw = request.scope.get("raw_path") or quote(request.url.path).encode("ascii")
         target = raw.partition(b"?")[0].decode("ascii").lstrip("/").removeprefix("v1/")
+        if ".." in re.split(r"[/\\]", unquote(target)):
+            # The upstream's own path can be what keeps a caller to one team or tenant.
+            return JSONResponse(
+                {"error": {"message": "the path must not contain ..", "type": "proxy_error"}},
+                status_code=400,
+            )
         query = request.scope.get("query_string", b"").decode("ascii")
         url = f"{base}/{target}" + (f"?{query}" if query else "")
-        headers = [(k, v) for k, v in request.headers.raw if k.decode("latin-1") not in HOP_BY_HOP]
+        headers = _end_to_end(request.headers.raw)
         if "accept-encoding" not in request.headers:
             headers.append((b"accept-encoding", b"identity"))  # httpx would ask for gzip
         body = await request.body()
@@ -173,11 +193,7 @@ def create_proxy(
                 status_code=502,
             )
         reply = StreamingResponse(_body(response), status_code=response.status_code)
-        reply.raw_headers = [
-            (k.lower(), v)
-            for k, v in response.headers.raw
-            if k.lower().decode("latin-1") not in HOP_BY_HOP
-        ]
+        reply.raw_headers = _end_to_end(response.headers.raw)
         return reply
 
     return app

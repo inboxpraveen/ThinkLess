@@ -20,6 +20,7 @@ import json
 import os
 import socket
 import threading
+from collections import deque
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
@@ -98,13 +99,15 @@ def loggable(body: Mapping[str, Any], *, media: bool) -> dict[str, Any]:
     """The request as it is recorded: no credentials, and no images or audio.
 
     A call with an image can never be answered locally, so its data would only
-    fill the disk.
+    fill the disk. A link to one can carry a signature that opens it.
     """
 
     def bulky(key: str, value: Any) -> Any:
-        if isinstance(value, str) and len(value) > LONG_DATA and key not in ("text", "content"):
+        if not isinstance(value, str) or key in ("text", "content"):
+            return value
+        if len(value) > LONG_DATA:
             return f"[{len(value)} characters left out by ThinkLess]"
-        return value
+        return value.partition("?")[0] if "://" in value else value
 
     kept = redacted(body)
     if media:
@@ -127,6 +130,27 @@ def _backwards(path: Path, block: int = 1 << 20) -> Iterator[str]:
             for line in reversed(lines):
                 yield line.decode("utf-8", "replace")
         yield rest.decode("utf-8", "replace")
+
+
+@dataclass(eq=False)
+class _Line:
+    """A line on its way to the file, and what became of it."""
+
+    data: bytes
+    done: bool = False
+    error: Exception | None = None
+
+
+def _cut_off(path: Path) -> bool:
+    """Whether a file ends in the middle of a line, as after a crash."""
+    try:
+        with path.open("rb") as handle:
+            if handle.seek(0, os.SEEK_END) == 0:
+                return False
+            handle.seek(-1, os.SEEK_END)
+            return handle.read(1) != b"\n"
+    except FileNotFoundError:
+        return False
 
 
 class DailyLog:
@@ -156,6 +180,8 @@ class DailyLog:
         self._part = 0
         self._pruned_on: str | None = None
         self._lock = threading.Lock()
+        self._waiting: deque[_Line] = deque()
+        self._whole: Path | None = None  # the file known to end with a whole line
         name = socket.gethostname().encode("utf-8", "replace")
         self._host = hashlib.blake2b(name, digest_size=3).hexdigest()
 
@@ -192,25 +218,54 @@ class DailyLog:
                     logger.debug("could not delete %s: %s", path, exc)
 
     def append(self, record: Mapping[str, Any]) -> None:
-        line = encode_line(record)
+        """Write one line, and return once it is in the file.
+
+        Whoever gets the lock writes the lines of everyone waiting for it, so a
+        thread waits for two writes at most, however many threads there are.
+        """
+        line = _Line(encode_line(record).encode("utf-8") + b"\n")
+        self._waiting.append(line)
+        with self._lock:
+            if not line.done:
+                self._write_waiting()
+        if line.error is not None:
+            raise line.error
+
+    def _write_waiting(self) -> None:
+        # Other threads add to the end meanwhile. Taken off once written, so an
+        # interrupt (Ctrl-C) leaves the lines of the others to the others.
+        lines = [self._waiting[i] for i in range(len(self._waiting))]
+        error: Exception | None = None
+        try:
+            self._write(b"".join(line.data for line in lines))
+        except Exception as exc:
+            error = exc
+            self._whole = None  # it may have written half a line
+        for line in lines:
+            line.error, line.done = error, True
+            self._waiting.popleft()
+
+    def _write(self, data: bytes) -> None:
         today = _now()[:10]
         part = f"-{self._part}" if self._part else ""
         path = self.directory / f"{today}-{self._host}-{os.getpid()}{part}.jsonl"
+        self._prune(today)
+        if path != self._whole and _cut_off(path):
+            data = b"\n" + data
         # A reset can rotate the directory while workers run. Open for this append
         # so Windows releases it and a Unix worker never keeps writing an unlinked file.
-        with self._lock:
-            self._prune(today)
-            try:
-                handle = path.open("a", encoding="utf-8")
-            except FileNotFoundError:
-                self.directory.mkdir(parents=True, exist_ok=True)
-                handle = path.open("a", encoding="utf-8")
-            with handle:
-                handle.write(line + "\n")
-                size = handle.tell()
-            if self.max_bytes is not None and size > min(self.PART_BYTES, self.max_bytes // 4):
-                self._part += 1
-                self._shrink(self.max_bytes)
+        try:
+            handle = path.open("ab")
+        except FileNotFoundError:
+            self.directory.mkdir(parents=True, exist_ok=True)
+            handle = path.open("ab")
+        with handle:
+            handle.write(data)
+            size = handle.tell()
+        self._whole = path
+        if self.max_bytes is not None and size > min(self.PART_BYTES, self.max_bytes // 4):
+            self._part += 1
+            self._shrink(self.max_bytes)
 
     def follow(self, record_id: str) -> list[dict[str, Any]] | None:
         """The record with this ``id`` and those its ``previous`` leads to, oldest first.
