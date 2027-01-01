@@ -80,7 +80,7 @@ gliner = [
 ]
 # Laya releases after 0.4.22 need transformers 5 (through vegaml); with
 # transformers 4 pinned, pip resolves to 0.4.22.
-laya = ["laya>=0.4.17,<0.7", "transformers>=4.48,<6"]
+laya = ["laya>=0.4.17,<0.8", "transformers>=4.48,<6"]
 local-llm = ["transformers>=4.51,<6", "accelerate>=1.0", "torch>=2.1"]
 local = ["thinkless[gliner,laya,local-llm]"]
 # Hosted reasoning backends.
